@@ -1,0 +1,28 @@
+# Progress
+
+## Where things stand (2026-11-06)
+
+- Repo created (private). Plugin manifest only; no skills yet.
+- Research done and written up in `research.md`.
+- Principles decided in `decisions.md`.
+
+## Next
+
+1. Design the new orchestrator and the skill set, based on `research.md`. Open questions
+   below.
+2. Build the first skill: `make-verifier` (generates a project's verification skill), since
+   every source agrees verification matters most.
+3. Try it on a real project's tickets and compare with the old way (time, tokens, what each
+   catches).
+
+## Open questions
+
+- Loops: one coordinator mode used in several parallel chats (poteto), or separate build,
+  QA and planning loops? Research leans towards fewer loops.
+- Review: a separate adversarial reviewer agent (Cognition, Anthropic docs) or spend those
+  tokens on running the app and on formal checks (poteto, Nov 2026)?
+- Planning: written briefs/specs before building (HumanLayer, Harper Reed, spec-kit) or
+  prototypes as the spec (poteto)? Probably depends on the task.
+- How much of pstack to adopt (verification skill, `correct`, `autopilot-stack`) vs write my own.
+- Which ticket systems the adapter supports first.
+- Open-sourcing: license choice and a history check before making the repo public.

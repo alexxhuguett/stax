@@ -1,0 +1,30 @@
+# alexxhuguett-stack
+
+My personal Claude Code plugin: the way I work with coding agents, packaged so I can
+bring it to every new project or job.
+
+**Status:** design phase. No skills yet. See [`docs/progress.md`](docs/progress.md).
+
+## Idea in one paragraph
+
+Minimal orchestration, maximal verification. I decide what gets built and approve
+plans; agents build, check and fix on their own, in parallel, and leave their work for
+me to review. The effort goes into making work checkable (a verification skill per
+project, mistakes turned into lint rules and tests), not into elaborate pipelines. The
+research behind this is in [`docs/research.md`](docs/research.md).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `.claude-plugin/plugin.json` | Plugin manifest |
+| `skills/` | The workflow skills (to be designed) |
+| `docs/progress.md` | Where things stand and what's next. **Read first.** |
+| `docs/decisions.md` | Decisions with their reasons |
+| `docs/research.md` | What expert practitioners recommend, with sources |
+
+## Rules for this repo
+
+- Generic only: nothing about a specific employer, client, codebase or dataset.
+  Project-specific settings live in each project, through adapters.
+- Every design decision goes into `docs/decisions.md`; progress into `docs/progress.md`.
