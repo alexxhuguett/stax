@@ -107,7 +107,8 @@ Milestones: `claimed`, `built`, `verifying`, `verdict`, `merged`, `blocked`, `pa
 **Attach evidence (plain files):** the ≤15-line verdict summary goes into the ticket's
 milestone log, with a pointer to the full bundle in the run folder. The bundle itself is
 never committed. The summary lines follow the `verdict` line, indented by two spaces; the
-pointer is relative to the project's run folder (`run-folder.md`).
+pointer is relative to the project's run folder (`run-folder.md`). Summary format:
+`evidence.md`.
 
 ## Parents
 One parent ticket per Shape run; its children name it in `parent`. "What's next" = the
@@ -162,12 +163,19 @@ M
 ## Milestone log
 - 2026-11-10 approved
 - 2026-11-10T09:05Z claimed: t/ACME-12-search-box
+```
+The same ticket after verification and merge: `state: taste pending`, claim fields
+removed, and the milestone log continues:
+```markdown
 - 2026-11-10T11:40Z built: pushed 3f2a9c1
+- 2026-11-10T11:41Z pr: https://github.com/example-org/example-app/pull/34
 - 2026-11-10T11:41Z verifying
 - 2026-11-10T12:30Z verdict: pass, round 1; bundle evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
   ACME-12 pass on 3f2a9c1 (round 1, 48 min)
-  Done when: 1 pass, 1 taste item
-  Formal: 212 tests pass, lint clean; tampering: clean
-  Taste: empty-result message, try "zzz" on /orders
-- 2026-11-10T12:45Z taste pending: merged into dev, waiting for the owner
+  Done when: 1 pass, 0 fail, 0 not verified, 1 taste
+  Formal: 212 pass, 0 fail
+  Tampering: clean
+  Taste 2: the empty-result message reads well: type "zzz" on /orders
+  Bundle: evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
+- 2026-11-10T12:45Z taste pending: merged into dev as a71be04, waiting for the owner
 ```

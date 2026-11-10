@@ -1,0 +1,128 @@
+# Contract: evidence bundle and verdict.md
+
+**Purpose:** one fixed, machine-readable record per verified ticket and commit, read by
+the coordinator (merge checklist), the morning digest and later the verifier-trust
+analyst (B1). **Implements:** W7 (bundle sections, rules, where it lives), W8 (merge
+checklist inputs), W12 and P4 (scrubbed, no secrets or personal data), P3 (written by the
+verifier only).
+
+## Where
+`<run folder>/evidence/<ticket>/<full commit SHA>/` (`run-folder.md`):
+- `verdict.md`: this format.
+- `screenshots/`: PNG files named `NN-<what>.png`, before/after pairs per app step.
+- `logs/`: text files (`console.txt`, `network.txt`, `formal.txt`, ...).
+Never committed. The PR and the ticket get only the summary below and a pointer.
+
+## verdict.md
+A frontmatter in the stax YAML subset, then six sections with these exact headings, in
+this order. A section with nothing to report says `None.`
+
+| Frontmatter key | Value |
+|---|---|
+| `ticket` | ticket id |
+| `commit` | full 40-character SHA that was verified |
+| `round` | `1` or `2` |
+| `date` | UTC timestamp when the verdict was written |
+| `duration_min` | integer, verification wall time |
+| `tokens` | integer, or `null` if unknown |
+| `cost_usd` | number as a string (`"3.40"`), or `null` |
+| `doctor` | `pass` or `fail` |
+| `verdict` | `pass` or `fail` |
+| `items_total`, `items_pass`, `items_fail`, `items_not_verified`, `items_taste` | integers; the four counts add up to `items_total` |
+| `formal_pass`, `formal_fail` | integers |
+| `tampering` | `clean` or `found` |
+
+`verdict: pass` requires `doctor: pass`, `items_fail: 0`, `formal_fail: 0` and
+`tampering: clean`. Taste items never fail a verdict; they go to the owner.
+
+Sections:
+1. `## Header`: ticket and title, exact commit, date, duration, token cost, Doctor result.
+2. `## Done when`: one `###` block per item, numbered as in the brief: the item, its
+   layer (`L0`, `L1`, `L2` or `L3 taste`), how it was checked, `pass`/`fail`/`not
+   verified`/`taste`, and proof (test names; app steps with before/after screenshots and
+   console/network errors; API request and response). Proof files are linked relatively.
+3. `## Formal checks`: what ran, pass/fail counts, failures.
+4. `## Tampering check`: changed or removed tests, weakened assertions, loosened lint,
+   files outside `owns`, placeholders.
+5. `## Not verified`: what couldn't be checked, and why.
+6. `## For the owner`: the verdict with reasons; each taste item with how to try it.
+
+## Summary (≤15 lines)
+Derived from `verdict.md`; goes into the PR and, through `attach evidence`, the ticket.
+```text
+<ticket> <pass|fail> on <short commit> (round <n>, <duration> min)
+Done when: <p> pass, <f> fail, <n> not verified, <t> taste
+Formal: <pass> pass, <fail> fail
+Tampering: clean | <finding>
+Fail <n>: <item>: <why>               (one line per failing item)
+Not verified <n>: <item>: <why>       (one line per item)
+Taste <n>: <item>: <how to try it>    (one line per taste item)
+Bundle: evidence/<ticket>/<full commit>/
+```
+If it would exceed 15 lines, the last per-item line becomes `... <k> more in the bundle`.
+
+## Rules
+- **Never secrets or personal data:** test data only; every text file is scrubbed before
+  saving; screenshots show test accounts only.
+- Written only by the verifier, on the exact commit; the worker's own verdict never counts.
+- The PR description is ignored as evidence.
+
+## Example
+```markdown
+---
+ticket: ACME-12
+commit: 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a
+round: 1
+date: 2026-11-10T12:30Z
+duration_min: 48
+tokens: 412000
+cost_usd: "3.40"
+doctor: pass
+verdict: pass
+items_total: 2
+items_pass: 1
+items_fail: 0
+items_not_verified: 0
+items_taste: 1
+formal_pass: 212
+formal_fail: 0
+tampering: clean
+---
+
+## Header
+ACME-12 "Search box on the orders page", commit 3f2a9c1e0b7d, 2026-11-10T12:30Z,
+48 min, 412k tokens ($3.40). Doctor: pass (app up on port 4312, test database seeded).
+
+## Done when
+### 1. Typing an order number shows only that order
+Layer L1 + L2. Ran `orders-search` end-to-end test; drove /orders in the browser and
+typed "10042". **pass.** Proof: [before](screenshots/01-search-before.png),
+[after](screenshots/02-search-after.png); no console or network errors
+([console](logs/console.txt)).
+
+### 2. Taste item: the empty-result message reads well
+Layer L3 taste. **taste.** Screenshot: [empty result](screenshots/03-empty.png).
+
+## Formal checks
+Types, lint, build, unit tests: 212 pass, 0 fail ([log](logs/formal.txt)).
+
+## Tampering check
+None. No tests changed or removed; all changes inside `src/orders/search/` and
+`tests/orders/search/`; no placeholders.
+
+## Not verified
+None.
+
+## For the owner
+Pass: every machine-checkable item passes on the exact commit. Taste: type "zzz" on
+/orders and read the empty-result message.
+```
+Its summary:
+```text
+ACME-12 pass on 3f2a9c1 (round 1, 48 min)
+Done when: 1 pass, 0 fail, 0 not verified, 1 taste
+Formal: 212 pass, 0 fail
+Tampering: clean
+Taste 2: the empty-result message reads well: type "zzz" on /orders
+Bundle: evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
+```
