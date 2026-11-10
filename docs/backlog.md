@@ -48,3 +48,22 @@ such as Cursor or GitHub Copilot.
   per-agent adapters, and whether cross-agent support is worth it (pstack's ports are a
   reference).
 - Added 2026-11-10.
+
+## B5. A UI for the system
+Once the system is up and running, build a UI for it so it's more pleasant to work with:
+the inbox, ticket states and waves, running workers, evidence bundles, the morning digest,
+taste reviews, and the trust report from B1.
+- **To decide then:** what it shows first, whether it's read-only or also lets me approve,
+  pick prototypes and give taste feedback, and where it runs.
+- Added 2026-11-10.
+
+## B6. Context across projects, accounts and domains (question)
+How will we keep the context of each project, and manage several projects that belong to
+different accounts or domains (several projects for one employer, plus other
+organisations I work with)?
+- **Questions:** where each project's context lives and how a session finds it; how
+  per-domain settings are kept apart (Claude configuration, git identity, GitHub account,
+  ticket system, trusted repos, data rules); how nothing leaks between domains; how to
+  switch domains; what is shared across all of them (this plugin, my personal rules).
+- Partly answered by W10 (memory and docs) and P5 (adapters); revisit together.
+- Added 2026-11-10.

@@ -29,7 +29,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How agents claim work without collisions.
 - Sizing rule (one session, ~30 min of my review).
 
-### W4. Planning and decomposition ⬜
+### W4. Planning and decomposition 🟨
 - Who breaks big work into tickets (me, a planning agent, together), and when I approve.
 - Dependency graph: what must be serial (foundations, contracts) vs parallel.
 - How shared files are owned so parallel work doesn't collide.

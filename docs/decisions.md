@@ -192,3 +192,18 @@ one-question-at-a-time shaping; small tickets with checkable "done when" feed ve
   as choosing and connecting the ticket system. `/help` stays the one-line command list.
 **Why:** portability across employers and projects; Beads-style ready work and atomic
 claims; leases that survive long work without stuck tickets.
+
+## 2026-11-10: W4 planning and decomposition (mostly settled)
+- **Waves:** wave 0 foundations (contracts and shared types, schema, app shell, shared
+  state), small and in sequence; wave 1 parallel tickets coded against the wave-0
+  contracts; wave 2 one integration and polish ticket.
+- **Exclusive ownership:** every file or folder belongs to one ticket at a time; Shape checks
+  parallel tickets don't overlap. Shared hot files (router, global store, central config)
+  belong to the wave-0 or integration ticket. Lockfiles and generated files are regenerated
+  after a rebase, never hand-edited.
+- **Parallel-safety check:** the plan is shown as waves; the coordinator only starts a ticket
+  that is ready, owns nothing a running ticket owns, and fits the parallel limit.
+- **Scope found mid-build:** the worker stops and reports. The coordinator may approve a
+  follow-up itself only when it is strictly needed to finish an approved ticket, stays in the
+  parent's scope and has no taste impact; anything new is proposed to me.
+Still open: one UI ticket at a time per screen or flow (explanation pending).
