@@ -33,7 +33,8 @@ export function parseFrontmatter(text) {
   if (close === -1) {
     throw new FrontmatterError(1, 'unterminated frontmatter: no closing "---" line');
   }
-  const yaml = lines.slice(1, close).join('\n');
+  // CRLF files: drop the "\r" of each line, or the YAML reader sees a control character.
+  const yaml = lines.slice(1, close).map((l) => l.replace(/\r$/, '')).join('\n');
   const data = parseYaml(yaml, { startLine: 2 });
   if (data !== null && (typeof data !== 'object' || Array.isArray(data))) {
     throw new FrontmatterError(2, 'frontmatter must be a mapping of "key: value" lines');

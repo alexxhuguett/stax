@@ -264,9 +264,9 @@ describe('plain values other YAML readers would type', () => {
 
   test('still plain strings', () => {
     const strings = [
-      '0.1.0-dev', '2026-11-10', '2026-11-10T10:00:00Z', 't/**', 'ACME-12', 'v1', 'v1.5', '1a', 'a1_000',
-      '0x', '0xZZ', '0b2', '0X1F', 'x:30', 'nulls', 'trueish', 'Yesterday', 'e3', 'inf', 'nan',
-      'example-org', '1-2', '-x', '--', 'a-', '12px',
+      '0.1.0-dev', '2026-11-10', 't/**', 'ACME-12', 'v1', 'v1.5', 'a1_000',
+      'x:30', 'nulls', 'trueish', 'Yesterday', 'e3', 'inf', 'nan',
+      'example-org', 'a-',
     ];
     for (const s of strings) {
       assert.deepEqual(y([`v: ${s}`]), { v: s }, `"${s}" should stay a string`);
@@ -341,9 +341,9 @@ describe('key grammar: [A-Za-z_][A-Za-z0-9_-]*, not a typed word', () => {
 describe('plain-scalar grammar', () => {
   test('accepted at the boundaries', () => {
     const ok = [
-      'a', 'Z', '0a', '_a', '.env', '.claude-plugin/', '/usr/bin', '-x', '--', '-.x', 'é', 'ünï', '名前',
+      'a', 'Z', '_a', '.env', '.claude-plugin/', '/usr/bin', 'é', 'ünï', '名前',
       'a*b+c@d=e%f-g', 'a_b.c/d', 'a:b', 'a:b:c', 'https://example.org/a', 'one two', 'one  two',
-      't/**', 'ACME-12', 'v1', '2026-11-10', '2026-11-10T10:00:00Z', '0.1.0-dev', 'npm run migrate:prod',
+      't/**', 'ACME-12', 'v1', '2026-11-10', '0.1.0-dev', 'npm run migrate:prod',
     ];
     for (const v of ok) assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
   });
@@ -371,6 +371,138 @@ describe('plain-scalar grammar', () => {
     assert.deepEqual(y(['a: "a,b"', "b: 'it''s'", 'c: "a#b"', 'd: "(x)"', 'e: "~/x"', 'f: "Fix it: now"']), {
       a: 'a,b', b: "it's", c: 'a#b', d: '(x)', e: '~/x', f: 'Fix it: now',
     });
+  });
+});
+
+// Fix round 5: plain values are classified by their first character.
+describe('first character is a digit, "+" or "-"', () => {
+  test('(a) plain integers are numbers', () => {
+    assert.deepEqual(y(['a: 0', 'b: 7', 'c: -7', 'd: 10', 'e: 9007199254740991']), {
+      a: 0, b: 7, c: -7, d: 10, e: 9007199254740991,
+    });
+    rejects(['ok: 1', 'v: 9007199254740992'], 2, /out of range/);
+  });
+
+  test('(b) dates YYYY-MM-DD are strings', () => {
+    assert.deepEqual(y(['a: 2026-11-10', 'b: 0000-00-00', 'c:', '  - 1999-12-31']), {
+      a: '2026-11-10', b: '0000-00-00', c: ['1999-12-31'],
+    });
+  });
+
+  test('(c) suffixed versions are strings', () => {
+    const ok = ['0.1.0-dev', '1.2.3-rc.1', '1.2-x', '10.0.0-beta-2', '1.-dev', '1..2-a', '0.1.0-DEV.3'];
+    for (const v of ok) assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
+  });
+
+  test('everything else starting with a digit, "+" or "-" must be quoted', () => {
+    const bad = [
+      // numbers in every other format, whatever YAML would do with them
+      '1.5', '1.2.3', '007', '-007', '00', '-0', '+0', '+1', '1_000', '685_230', '1:30', '190:20:30.15',
+      '1e3', '1E3', '-1e-3', '0x1F', '-0x1F', '0o7', '0b1_0', '0_7', '1,000',
+      // the round-4 cases: "_" after the decimal point
+      '1.0_0', '1._5', '685.230_15e+03', '-1.0_0',
+      // near misses of the three allowed forms
+      '2026-1-10', '2026-11-1', '2026-11-10T10:00:00Z', '2026-11-10x', '2026/11/10',
+      '1-dev', '1.2.3-', '1.2.3-a_b', '1.2.3-a/b', '1.2.3+build', '1.2-dev!',
+      '1a', '0a', '12px', '1-2', '0x', '0X1F', '0b2', '-x', '--', '-.x', '-', '+', '+a', '-1.5', '1 2',
+    ];
+    for (const v of bad) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      // "- -" is a valid nested sequence, so the lone "-" is checked after a key only.
+      if (v !== '-') rejects(['- ok', `- ${v}`], 2, /quote/i);
+    }
+  });
+});
+
+describe('first character is "."', () => {
+  test('"." and an ASCII letter is a plain string', () => {
+    const ok = ['.env', '.env.test', '.vscode/settings.json', '.claude-plugin/', '.a', '.Z9', '.infinity', '.nano', '.iNf', '.Nan'];
+    for (const v of ok) assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
+  });
+
+  test('.inf and .nan in YAML spellings must be quoted', () => {
+    for (const v of ['.inf', '.Inf', '.INF', '.nan', '.NaN', '.NAN']) rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+  });
+
+  test('anything else starting with "." must be quoted', () => {
+    for (const v of ['.5', '.5_0', '.', '..', './x', '._x', '.-x', '.é', '.1a', '.a,b']) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+    }
+  });
+});
+
+describe('first character is a letter', () => {
+  test('exact lowercase true, false and null are typed', () => {
+    assert.deepEqual(y(['a: true', 'b: false', 'c: null']), { a: true, b: false, c: null });
+  });
+
+  test('every case variant of the closed word list must be quoted', () => {
+    const variants = [
+      'True', 'TRUE', 'tRuE', 'False', 'FALSE', 'fAlSe', 'Null', 'NULL', 'nUlL',
+      'yes', 'Yes', 'YES', 'yEs', 'no', 'No', 'NO', 'nO', 'on', 'On', 'ON', 'oN',
+      'off', 'Off', 'OFF', 'oFf', 'y', 'Y', 'n', 'N', '~',
+    ];
+    for (const v of variants) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      rejects(['- ok', `- ${v}`], 2, /quote/i);
+    }
+  });
+});
+
+describe('whitespace: U+0020 is the only whitespace outside quotes', () => {
+  const others = {
+    'U+0009': '\t', 'U+000B': '\v', 'U+000C': '\f', 'U+000D': '\r', 'U+0085': '\u0085', 'U+00A0': ' ',
+    'U+1680': ' ', 'U+2000': ' ', 'U+2007': ' ', 'U+200A': ' ', 'U+200B': '​',
+    'U+2028': ' ', 'U+2029': ' ', 'U+202F': ' ', 'U+205F': ' ', 'U+3000': '　',
+    'U+FEFF': '﻿', 'U+0000': '\u0000', 'U+0001': '\u0001', 'U+001F': '\u001f', 'U+007F': '\u007f',
+    'U+00AD': '­', 'U+200E': '‎',
+  };
+  for (const [code, ch] of Object.entries(others)) {
+    test(`${code} is rejected as a separator and inside a value`, () => {
+      const re = new RegExp(`character ${code.replace('+', '\\+')}`);
+      rejects(['ok: 1', `v:${ch}x`], 2, re); // after the colon
+      rejects(['ok: 1', `v: x${ch}y`], 2, re); // inside a plain value
+      rejects(['ok: 1', `v: x${ch}`], 2, re); // at the end of a value
+      rejects(['ok: 1', `-${ch}x`], 2, re); // after a sequence dash
+      rejects(['ok: 1', `${ch}v: x`], 2, re); // in the indentation
+      rejects(['ok: 1', `v: x ${ch}# c`], 2, re); // before a comment
+      rejects(['ok: 1', `v: x # c${ch}c`], 2, re); // inside a comment
+      rejects(['ok: 1', `# c${ch}c`], 2, re); // inside a whole-line comment
+      rejects(['ok: 1', `v: "x"${ch}`], 2, re); // after a quoted string
+    });
+  }
+
+  test('other whitespace is fine inside quotes', () => {
+    assert.deepEqual(y(['a: "x y　z"', "b: 'x\ty'"]), { a: 'x y　z', b: 'x\ty' });
+  });
+
+  test('exactly one space after "key:" before a value', () => {
+    rejects(['ok: 1', 'v:  x'], 2, /exactly one space/);
+    rejects(['ok: 1', 'v:   "x"'], 2, /exactly one space/);
+    rejects(['ok: 1', 'top:', '  v:  1'], 3, /exactly one space/);
+  });
+
+  test('exactly one space after "-" before a value', () => {
+    rejects(['- ok', '-  x'], 2, /exactly one space/);
+    rejects(['- ok', '-   k: v'], 2, /exactly one space/);
+  });
+
+  test('no trailing spaces on any line', () => {
+    rejects(['ok: 1', 'v: x '], 2, /trailing space/);
+    rejects(['ok: 1', 'v: "x" '], 2, /trailing space/);
+    rejects(['ok: 1', 'v: '], 2, /trailing space/);
+    rejects(['ok: 1', 'v:', '  - x '], 3, /trailing space/);
+    rejects(['ok: 1', '- '], 2, /trailing space/);
+    rejects(['ok: 1', '# comment '], 2, /trailing space/);
+    rejects(['ok: 1', '   ', 'b: 2'], 2, /trailing space/);
+  });
+
+  test('a comment needs one or more spaces before "#"', () => {
+    assert.deepEqual(y(['a: x # one', 'b: yz   # three', 'c: "z"  # two', 'd: # empty', 'e:   # spaces', 'f: 1']), {
+      a: 'x', b: 'yz', c: 'z', d: null, e: null, f: 1,
+    });
+    rejects(['ok: 1', 'v: x#c'], 2, /quote/i);
+    rejects(['ok: 1', 'v: "x"#c'], 2, /after the quoted string/);
   });
 });
 
