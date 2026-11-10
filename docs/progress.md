@@ -8,8 +8,8 @@
 
 ## Next
 
-1. Design the new orchestrator and the skill set, based on `research.md`. Open questions
-   below.
+1. Work through `design-map.md` component by component, starting with W1 (operating
+   model). Open questions below feed into it.
 2. Build the first skill: `make-verifier` (generates a project's verification skill), since
    every source agrees verification matters most.
 3. Try it on a real project's tickets and compare with the old way (time, tokens, what each

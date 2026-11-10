@@ -20,6 +20,7 @@ research behind this is in [`docs/research.md`](docs/research.md).
 | `.claude-plugin/plugin.json` | Plugin manifest |
 | `skills/` | The workflow skills (to be designed) |
 | `docs/progress.md` | Where things stand and what's next. **Read first.** |
+| `docs/design-map.md` | Every component to decide, with status |
 | `docs/decisions.md` | Decisions with their reasons |
 | `docs/research.md` | What expert practitioners recommend, with sources |
 
