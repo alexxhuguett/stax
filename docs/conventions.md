@@ -8,7 +8,7 @@ enforces the ones a machine can check; the rest are for whoever writes or review
 
 | Path | What goes there |
 |---|---|
-| `skills/<name>/SKILL.md` | One skill per folder. Reference files sit next to it, **one level deep** (`skills/<name>/<file>.md`), linked directly from `SKILL.md`. |
+| `skills/<name>/SKILL.md` | One skill per folder, plus its reference files (see "Reference files" below). |
 | `agents/<name>.md` | Subagent definitions: role, tools, model, effort and a pointer to their skill. No process. |
 | `hooks/<group>/` | Hook scripts, grouped so that two tickets never share a file. |
 | `scripts/` | Shared scripts; shared modules in `scripts/lib/`. |
@@ -36,9 +36,48 @@ enforces the ones a machine can check; the rest are for whoever writes or review
   evidence) crashes, it blocks. If a convenience hook (session start, heartbeat) crashes, it
   lets the action through and says so on stderr. Each hook has a test for its crash path.
   *Prevents: a bug turning a safety rule off, or a cosmetic hook blocking work.*
+- **How a hook is built so its crash path can be tested.** The hook file exports a
+  `handle(payload, deps)` function that does the work, with everything it reads from outside
+  (files, config, clock, environment) passed in `deps`. Its command-line entry reads the
+  payload as JSON from stdin, calls `handle`, and wraps both in one top-level `try`/`catch`
+  that applies the hook's crash policy: a safety hook exits with the "block" code and a
+  message on stderr, a convenience hook exits 0 and notes the error on stderr. Tests
+  simulate a crash in two ways, and both are required: (1) spawn the hook with stdin that is
+  not valid JSON and assert the exit code and stderr; (2) call `handle` with a `deps` stub
+  whose function throws and assert the same outcome. No environment variable or flag in a
+  hook may force a crash or a pass. The exit codes and payload fields come from the current
+  Claude Code hooks docs; name them as constants in one place per hook group. <!-- cc -->
+  *Prevents: a crash path that is never exercised, and a test-only switch an agent could
+  use to turn a safety hook off.*
 - **Read YAML only with [`scripts/lib/yaml.mjs`](../scripts/lib/yaml.mjs)** and Markdown
-  frontmatter only with [`scripts/lib/frontmatter.mjs`](../scripts/lib/frontmatter.mjs).
-  *Prevents: two readers that disagree about the same file.*
+  frontmatter only with [`scripts/lib/frontmatter.mjs`](../scripts/lib/frontmatter.mjs)
+  (APIs below). *Prevents: two readers that disagree about the same file.*
+
+### Reader APIs
+
+```js
+import { parseYaml, YamlError } from './lib/yaml.mjs';
+import { parseFrontmatter, FrontmatterError } from './lib/frontmatter.mjs';
+```
+
+- `parseYaml(text, { startLine = 1 } = {})` returns the parsed value: plain objects, arrays,
+  strings, integers, `true`/`false` and `null`. An empty document (blank or comments only)
+  returns `null`. `startLine` is the file line number of the first line of `text`, so errors
+  name the line in the whole file (the frontmatter reader passes 2).
+- Objects are ordinary objects (prototype `Object.prototype`) and **every key is an own,
+  enumerable property in file order**, including keys like `__proto__`, `constructor` and
+  `prototype`. Check for a key with `Object.hasOwn(data, key)`, never with `key in data`
+  or `data[key] !== undefined`, because inherited members such as `constructor` exist on
+  every object. *Prevents: a missing key read as present, or a key that changes the prototype.*
+- On anything outside the subset it throws `YamlError` (`err.name === 'YamlError'`) with
+  `err.line` (file line number), `err.reason` (what is wrong) and `err.message`
+  (`"line N: reason"`).
+- `parseFrontmatter(text)` returns `{ data, body, bodyLine }`: `data` is the frontmatter
+  mapping parsed with `parseYaml` (`{}` when the block is empty), `body` is the text after
+  the closing `---` line, and `bodyLine` is the file line number where the body starts. The
+  file must start with a `---` line and the frontmatter ends at the next `---` line. It
+  throws `FrontmatterError` (same `line`, `reason`, `message` fields) when the frontmatter
+  is missing, unterminated or not a mapping, and `YamlError` for YAML outside the subset.
 
 ## Skills
 
@@ -63,6 +102,27 @@ disable-model-invocation: true
   internal skills that write or merge). Only `help`, `status`, `triage` and `correct` may be
   used by the model on its own, since they only report or propose (P2). *Prevents: work
   starting without the engineer asking for it.*
+- **Other keys:** a skill may also use keys that the Claude Code skills docs define (for
+  example `allowed-tools`, `argument-hint`, `model`), only when the skill needs them, and
+  written in the stax YAML subset. No keys of our own invention: put stax data in the body
+  or a reference file. The whole frontmatter except `name` and `description` counts as
+  Claude-Code-specific, so frontmatter keys need no `<!-- cc -->` marker. The check does not
+  reject unknown keys; review does. *Prevents: silent keys no tool reads, and markers inside
+  YAML.*
+
+### Reference files
+
+- Detail goes in reference files inside the skill's own folder. They may sit next to
+  `SKILL.md` (`skills/<name>/checklist.md`) or in one subfolder
+  (`skills/<name>/references/checklist.md`); both are fine.
+- "One level deep" means **link depth**, not folder depth: every reference file the agent
+  must read is linked directly from `SKILL.md`. A reference file never sends the agent on to
+  another file it must read. *Prevents: the agent stopping partway down a chain of files
+  and missing the step that matters.*
+- Link only to files inside the skill's folder, or to shared docs by a path that resolves
+  from it. *Prevents: links that break when the skill folder is copied.*
+- The check verifies only that every relative link in `SKILL.md` resolves; link depth is
+  for review.
 
 ### Size and shape
 
@@ -87,17 +147,32 @@ pile up and are never removed.*
 
 ### Marking Claude-Code-specific lines (P1)
 
-Skills follow the open Agent Skills format so their text stays portable. Any line that only
+Skills follow the open Agent Skills format so their text stays portable. Text that only
 makes sense in Claude Code (a subagent type, a hook, a slash command, a tool name like
-`Agent` or `Task`, a settings key) ends with the marker `<!-- cc -->`:
+`Agent` or `Task`, a settings key) is marked in one of exactly two ways:
 
-```markdown
-3. Launch a `worker` subagent in its own worktree for each ticket. <!-- cc -->
-```
+1. **One line:** the line ends with ` <!-- cc -->` after its content.
 
-For several lines in a row, wrap them in `<!-- cc -->` and `<!-- /cc -->` on their own
-lines. A port to another tool searches for `<!-- cc` and replaces exactly those lines.
-*Prevents: a port that has to re-read every skill to find what is tool-specific.*
+   ```markdown
+   3. Launch a `worker` subagent in its own worktree for each ticket. <!-- cc -->
+   ```
+
+2. **Several lines:** a line that is exactly `<!-- cc:begin -->`, the lines, then a line
+   that is exactly `<!-- cc:end -->`. Blocks don't nest, and lines inside a block carry no
+   end-of-line marker.
+
+   ```markdown
+   <!-- cc:begin -->
+   - Use the `Agent` tool with `subagent_type: worker`.
+   - Pass `isolation: worktree`.
+   <!-- cc:end -->
+   ```
+
+A port replaces every line that ends in `<!-- cc -->`, and every line from `<!-- cc:begin -->`
+through `<!-- cc:end -->` (markers included). The three marker strings are distinct, so
+searching for `<!-- cc` finds all of them, and a line that is only `<!-- cc -->` is a mistake.
+Skill frontmatter is covered by the rule under "Other keys" above. *Prevents: a port that
+has to re-read every skill to find what is tool-specific.*
 
 ## Writing
 
@@ -131,8 +206,9 @@ Options: `--root <dir>` (check another tree), `--lint-only`, `--tests-only`
 Every YAML file and frontmatter block in stax (contracts, project and domain config, ticket
 files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. Anything
 outside it is **rejected with an error naming the line and what is unsupported**; the
-parser never guesses. The subset is chosen so that a standard YAML 1.2 parser reads a
-valid subset file the same way.
+parser never guesses. Values that other YAML parsers are known to read differently (see the
+last rejected item) are refused, but the reader has not been compared against any other
+parser: treat `scripts/lib/yaml.mjs` as the only reference for what a file means.
 
 **Accepted:**
 
@@ -141,6 +217,8 @@ valid subset file the same way.
 - Indentation with **spaces only**; nesting by indentation, consistent per level.
 - Comments with `#` on their own line, or after a value when preceded by a space.
 - Block mappings `key: value`. Keys match `[A-Za-z0-9_-]+`. Duplicate keys are rejected.
+  Every allowed key, including `__proto__`, `constructor` and `prototype`, is stored as an
+  ordinary own property (see "Reader APIs").
   A key with nothing after it holds the indented block below it, or `null` if there is none.
 - Block sequences `- value`, of scalars or of mappings (`- key: value` followed by more keys
   at the item's indentation). Under a key, items may be indented or at the key's
@@ -178,7 +256,8 @@ extra: {}
 - anchors `&` and aliases `*`; tags `!`;
 - block scalars `|` and `>` (use a quoted string with `\n`);
 - multiple documents (`---` after content, `...`) and directives (`%`);
-- flow mappings with content (`{a: 1}`), multi-line or nested flow sequences;
+- flow mappings with content (`{a: 1}`), multi-line or nested flow sequences, and comments
+  inside a flow sequence (`[a #note]`; put the comment after the `]`);
 - complex keys (`?`), quoted keys, keys outside `[A-Za-z0-9_-]`;
 - plain values containing `: `, or starting with a reserved indicator (`@`, `` ` ``);
 - values that other parsers would read as something else: floats and other number forms
