@@ -1,0 +1,313 @@
+// Tests for scripts/scrub.mjs. Every secret here is an obviously fake value, built from
+// parts so no complete token shape sits in the source.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  scrub,
+  marker,
+  BUILT_IN_PATTERNS,
+  compileExtraPatterns,
+  loadDomainPatterns,
+  formatReport,
+  DOMAIN_KEY,
+} from '../../scripts/scrub.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = path.resolve(here, '../../scripts/scrub.mjs');
+const README = path.resolve(here, '../../hooks/scrub/README.md');
+const FIXTURES = path.join(here, 'fixtures');
+
+const fake = (n) => 'FAKE0'.repeat(Math.ceil(n / 5)).slice(0, n);
+const S = {
+  ghp: 'gh' + 'p_' + fake(36),
+  gho: 'gh' + 'o_' + fake(36),
+  ghs: 'gh' + 's_' + fake(36),
+  pat: 'github' + '_pat_' + fake(22) + '_' + fake(30),
+  slack: 'xo' + 'xb-' + '0000-0000-' + fake(24),
+  slackUser: 'xo' + 'xp-' + fake(30),
+  sk: 's' + 'k-' + 'proj-' + fake(40),
+  skLive: 'sk' + '_live_' + fake(24),
+  rkLive: 'rk' + '_live_' + fake(24),
+  akia: 'AK' + 'IA' + 'FAKEFAKEFAKE0000',
+  aiza: 'AI' + 'za' + 'Sy' + fake(33),
+  jwt: 'ey' + 'JhbGciOiJIUzI1NiJ9' + '.' + 'ey' + 'JzdWIiOiJmYWtlIn0' + '.' + fake(20),
+  pem: '-----BEGIN ' + 'RSA PRIVATE KEY-----\n' + `${fake(64)}\n${fake(64)}\n` + '-----END ' + 'RSA PRIVATE KEY-----',
+};
+
+function only(id, text) {
+  const r = scrub(text);
+  assert.ok(r.report.length > 0, `${id}: nothing redacted in ${JSON.stringify(text)}`);
+  assert.ok(r.report.every((x) => x.id === id), `${id}: got ${JSON.stringify(r.report)}`);
+  return r;
+}
+
+function gone(r, secret) {
+  assert.ok(!r.text.includes(secret), `secret survived: ${r.text}`);
+  assert.ok(!JSON.stringify(r.report).includes(secret), 'secret in the report');
+}
+
+// ---- One test per built-in pattern ----
+
+test('pem-private-key: a whole block is redacted, also an unterminated one', () => {
+  const r = only('pem-private-key', `before\n${S.pem}\nafter\n`);
+  assert.equal(r.text, `before\n${marker('pem-private-key')}\nafter\n`);
+  gone(r, fake(64));
+  const open = '-----BEGIN ' + 'PRIVATE KEY-----\n' + fake(64);
+  const r2 = only('pem-private-key', `x\n${open}`);
+  assert.equal(r2.text, `x\n${marker('pem-private-key')}`);
+  // Escaped newlines, as in a JSON string.
+  const json = JSON.stringify({ key: S.pem });
+  gone(only('pem-private-key', json), fake(64));
+});
+
+test('pem-private-key: a public key or certificate is not a private key', () => {
+  const pub = '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----';
+  assert.equal(scrub(pub).text, pub);
+});
+
+test('github-token: ghp_, gho_ and ghs_ are redacted', () => {
+  for (const t of [S.ghp, S.gho, S.ghs]) {
+    const r = only('github-token', `token ${t} here`);
+    assert.equal(r.text, `token ${marker('github-token')} here`);
+    gone(r, t);
+  }
+  // Too short to be a token.
+  assert.equal(scrub('see ghp_abc').text, 'see ghp_abc');
+});
+
+test('github-pat: github_pat_ tokens are redacted', () => {
+  const r = only('github-pat', `use ${S.pat}`);
+  assert.equal(r.text, `use ${marker('github-pat')}`);
+});
+
+test('slack-token: xox?- tokens are redacted', () => {
+  for (const t of [S.slack, S.slackUser]) {
+    const r = only('slack-token', `"${t}"`);
+    assert.equal(r.text, `"${marker('slack-token')}"`);
+  }
+});
+
+test('live-key: sk_live_ and rk_live_ are redacted', () => {
+  for (const t of [S.skLive, S.rkLive]) {
+    const r = only('live-key', `key ${t}.`);
+    assert.equal(r.text, `key ${marker('live-key')}.`);
+  }
+});
+
+test('sk-key: sk- keys are redacted, words ending in sk- are not', () => {
+  const r = only('sk-key', `export ${S.sk}`);
+  assert.equal(r.text, `export ${marker('sk-key')}`);
+  const words = 'the desk-lamp-and-chair-and-table-set and task-sk-aaaaaaaaaaaaaaaaaaaaaaaaa';
+  assert.equal(scrub(words).text, words);
+});
+
+test('aws-access-key: AKIA ids are redacted', () => {
+  const r = only('aws-access-key', `id=${S.akia}`.replace('id=', 'id '));
+  assert.equal(r.text, `id ${marker('aws-access-key')}`);
+});
+
+test('google-api-key: AIza keys are redacted', () => {
+  const r = only('google-api-key', `maps ${S.aiza} end`);
+  assert.equal(r.text, `maps ${marker('google-api-key')} end`);
+});
+
+test('jwt: eyJ.eyJ. tokens are redacted', () => {
+  const r = only('jwt', `cookie ${S.jwt};`);
+  assert.equal(r.text, `cookie ${marker('jwt')};`);
+});
+
+test('authorization-header: the header value is redacted, the name kept', () => {
+  const r = only('authorization-header', 'GET /a\nAuthorization: Bearer fake-opaque-token-0000\nAccept: */*');
+  assert.equal(r.text, `GET /a\nAuthorization: ${marker('authorization-header')}\nAccept: */*`);
+  const curl = only('authorization-header', `curl -H "authorization: Basic ZmFrZTpmYWtl" https://example.org`);
+  assert.equal(curl.text, `curl -H "authorization: ${marker('authorization-header')}" https://example.org`);
+  const json = only('authorization-header', '{"Proxy-Authorization": "Bearer fake-value"}');
+  assert.equal(json.text, `{"Proxy-Authorization": "${marker('authorization-header')}"}`);
+});
+
+test('authorization-header: a JWT inside it is one redaction, not two', () => {
+  const r = scrub(`Authorization: Bearer ${S.jwt}`);
+  assert.equal(r.text, `Authorization: ${marker('authorization-header')}`);
+  assert.equal(r.report.length, 1);
+});
+
+test('url-credentials: user and password in a URL are redacted', () => {
+  const r = only('url-credentials', 'DB at postgres://app_user:fake-pass-0000@db.example.org:5432/app');
+  assert.equal(r.text, `DB at postgres://${marker('url-credentials')}@db.example.org:5432/app`);
+  gone(r, 'fake-pass-0000');
+  // A user without a password, and an SSH remote, are left alone.
+  for (const keep of ['https://jane@example.org/repo', 'ssh://example.org/x']) assert.equal(scrub(keep).text, keep);
+});
+
+test('secret-assignment: NAME=value with KEY, SECRET, TOKEN or PASSWORD in the name', () => {
+  const cases = [
+    ['API_KEY=fake-value-0000', `API_KEY=${marker('secret-assignment')}`],
+    ['export DB_PASSWORD="fake pass 0000"', `export DB_PASSWORD=${marker('secret-assignment')}`],
+    ["CLIENT_SECRET='fake'", `CLIENT_SECRET=${marker('secret-assignment')}`],
+    ['https://example.org/cb?access_token=fake000&state=1', `https://example.org/cb?access_token=${marker('secret-assignment')}&state=1`],
+    ['--api-key=fake000 --verbose', `--api-key=${marker('secret-assignment')} --verbose`],
+  ];
+  for (const [input, want] of cases) assert.equal(only('secret-assignment', input).text, want, input);
+  // Names without those words, and empty values, are left alone.
+  for (const keep of ['NODE_ENV=production', 'PASSWORD=', 'LOG_LEVEL=debug']) assert.equal(scrub(keep).text, keep);
+});
+
+test('secret-assignment: a token value is redacted once, under the token pattern', () => {
+  const r = scrub(`GITHUB_TOKEN=${S.ghp}`);
+  assert.equal(r.text, `GITHUB_TOKEN=${marker('github-token')}`);
+  assert.deepEqual(r.report, [{ id: 'github-token', line: 1 }]);
+});
+
+test('email: addresses are redacted', () => {
+  const r = only('email', 'contact jane.doe+test@mail.example.org today');
+  assert.equal(r.text, `contact ${marker('email')} today`);
+  // Package specs and scoped names are not addresses.
+  for (const keep of ['react@18.3.1', '@types/node', 'npm i @example/pkg@latest']) assert.equal(scrub(keep).text, keep);
+});
+
+test('every built-in pattern has a test above', () => {
+  const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  for (const p of BUILT_IN_PATTERNS) assert.ok(src.includes(`test('${p.id}:`), `no test for ${p.id}`);
+});
+
+// ---- The must-not-touch set ----
+
+test('must not touch: commit SHAs of 7 to 40 hex characters', () => {
+  for (let n = 7; n <= 40; n++) {
+    const sha = '3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a'.slice(0, n);
+    const t = `commit ${sha} and evidence/ACME-12/${sha}/`;
+    assert.equal(scrub(t).text, t, sha);
+  }
+  const upper = 'Merge 8BE41D0 into dev';
+  assert.equal(scrub(upper).text, upper);
+});
+
+test('must not touch: UUIDs, dates, timestamps and versions', () => {
+  const t = [
+    'session 5f0c2b1e-8d3a-4c6f-9e7b-1a2b3c4d5e6f',
+    'on 2026-11-10 at 2026-11-10T12:30Z and 2026-11-10T09:20:05Z',
+    'version 0.1.0-dev, 1.2.3, v22.11.0, 1.2.3-rc.1, node>=20',
+  ].join('\n');
+  assert.equal(scrub(t).text, t);
+});
+
+test('must not touch: file paths', () => {
+  const t = [
+    '/home/jane/.ssh/id_rsa',
+    '~/.claude/stax/runs/example-app/evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/logs/console.txt',
+    'src/auth/api_key_store.ts',
+    'src/tokens/refresh-token.test.mjs',
+    'C:\\work\\secrets-manager\\README.md',
+    'tests/scrub/fixtures/domain-extra/stax/domain.yml',
+  ].join('\n');
+  assert.equal(scrub(t).text, t);
+});
+
+test('must not touch: test names', () => {
+  const t = [
+    "test('redacts the API key from logs')",
+    'it("rejects an expired token", async () => {})',
+    'ok 12 - password reset sends one email',
+    'not ok 3 - secret rotation: keeps the old key for 1 hour',
+    'describe("Authorization header parsing")',
+  ].join('\n');
+  assert.equal(scrub(t).text, t);
+});
+
+// ---- The report ----
+
+test('the report names the pattern and line, never the secret', () => {
+  const secrets = [S.ghp, S.akia, S.jwt, 'fake-pass-0000', 'jane.doe@example.org'];
+  const input = `a ${S.ghp}\nb ${S.akia}\nc ${S.jwt}\nDB_PASSWORD=fake-pass-0000\nd jane.doe@example.org\n`;
+  const r = scrub(input);
+  assert.deepEqual(r.report, [
+    { id: 'github-token', line: 1 },
+    { id: 'aws-access-key', line: 2 },
+    { id: 'jwt', line: 3 },
+    { id: 'secret-assignment', line: 4 },
+    { id: 'email', line: 5 },
+  ]);
+  const printed = formatReport(r.report);
+  for (const s of secrets) {
+    assert.ok(!printed.includes(s), 'report text');
+    assert.ok(!r.text.includes(s), 'scrubbed text');
+  }
+  assert.match(printed, /scrub: 5 redactions in stdin$/);
+});
+
+test('line numbers refer to the original text, also after a multi-line block', () => {
+  const r = scrub(`${S.pem}\nx\n${S.ghp}`);
+  assert.deepEqual(r.report, [{ id: 'pem-private-key', line: 1 }, { id: 'github-token', line: 6 }]);
+});
+
+test('clean text comes back unchanged with an empty report', () => {
+  const t = 'Nothing secret here.\nJust prose, paths like src/a.ts and SHA 8be41d0.\n';
+  assert.deepEqual(scrub(t), { text: t, report: [] });
+});
+
+// ---- Extra patterns from domain.yml ----
+
+const depsFor = (dir) => ({ env: { CLAUDE_CONFIG_DIR: path.join(FIXTURES, dir) }, homedir: () => '/home/jane', readFile: (p) => fs.readFileSync(p, 'utf8') });
+
+test('an extra pattern from domain.yml is redacted', () => {
+  assert.equal(DOMAIN_KEY, 'secret_patterns');
+  const extra = loadDomainPatterns(depsFor('domain-extra'));
+  const token = 'ex' + 'm_' + fake(24);
+  const r = scrub(`internal ${token} end`, { extra });
+  assert.equal(r.text, `internal ${marker('example-internal-token')} end`);
+  assert.deepEqual(r.report, [{ id: 'example-internal-token', line: 1 }]);
+  // Without the domain pattern it is not a listed shape.
+  assert.equal(scrub(`internal ${token} end`).text, `internal ${token} end`);
+});
+
+test('no domain.yml, or no secret_patterns key, means no extra patterns', () => {
+  assert.deepEqual(loadDomainPatterns(depsFor('does-not-exist')), []);
+  assert.deepEqual(loadDomainPatterns({ ...depsFor('x'), readFile: () => 'version: 1\n' }), []);
+});
+
+test('a malformed secret_patterns entry fails loudly', () => {
+  assert.throws(() => loadDomainPatterns(depsFor('domain-bad')), /not a valid regular expression/);
+  assert.throws(() => compileExtraPatterns('x'), /must be a list/);
+  assert.throws(() => compileExtraPatterns([{ name: 'Bad Name', pattern: 'a' }]), /lowercase/);
+  assert.throws(() => compileExtraPatterns([{ name: 'email', pattern: 'a' }]), /already used/);
+  assert.throws(() => compileExtraPatterns([{ name: 'x', pattern: 'a*' }]), /matches empty text/);
+  assert.throws(() => compileExtraPatterns([{ name: 'x', pattern: 'a', flags: 'i' }]), /unknown key/);
+  assert.throws(() => loadDomainPatterns({ ...depsFor('x'), readFile: () => { const e = new Error('denied'); e.code = 'EACCES'; throw e; } }), /cannot read/);
+});
+
+// ---- The doc lists the same patterns ----
+
+test('hooks/scrub/README.md lists exactly the built-in patterns', () => {
+  const doc = fs.readFileSync(README, 'utf8');
+  const section = doc.split('## The secret patterns')[1].split('\n## ')[0];
+  const ids = [...section.matchAll(/^\| `([a-z0-9-]+)` \|/gm)].map((m) => m[1]);
+  assert.deepEqual(ids, BUILT_IN_PATTERNS.map((p) => p.id));
+});
+
+// ---- Command line ----
+
+test('CLI: stdin to stdout, report on stderr without the secret', () => {
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: path.join(FIXTURES, 'domain-extra') };
+  const token = 'ex' + 'm_' + fake(24);
+  const r = spawnSync(process.execPath, [SCRIPT], { input: `a ${S.ghp}\nb ${token}\n`, encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, `a ${marker('github-token')}\nb ${marker('example-internal-token')}\n`);
+  assert.match(r.stderr, /github-token at stdin line 1/);
+  assert.ok(!r.stderr.includes(S.ghp) && !r.stderr.includes(token));
+});
+
+test('CLI: a broken domain.yml exits 1; --no-domain skips it; bad option exits 2', () => {
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: path.join(FIXTURES, 'domain-bad') };
+  const bad = spawnSync(process.execPath, [SCRIPT], { input: 'x', encoding: 'utf8', env });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not a valid regular expression/);
+  assert.equal(bad.stdout, '');
+  const skip = spawnSync(process.execPath, [SCRIPT, '--no-domain'], { input: 'x', encoding: 'utf8', env });
+  assert.equal(skip.status, 0);
+  assert.equal(skip.stdout, 'x');
+  assert.equal(spawnSync(process.execPath, [SCRIPT, '--nope'], { input: '', encoding: 'utf8' }).status, 2);
+});

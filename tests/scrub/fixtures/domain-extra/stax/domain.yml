@@ -1,0 +1,7 @@
+version: 1
+domain: example-work
+never_read:
+  - "**/.env"
+secret_patterns:
+  - name: example-internal-token
+    pattern: 'exm_[A-Za-z0-9]{24}'
