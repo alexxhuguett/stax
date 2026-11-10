@@ -36,10 +36,15 @@ YAML between two `---` lines at the top of the file, stax YAML subset only.
 | `blocked_reason` | when `blocked` | one line: what blocks it, or the question for the owner |
 | `pr` | optional | PR URL, or the branch name when the project has no code host |
 
-- Lists may be block lists or one-line flow lists (`[T00, T01]`); `[]` is an empty list.
-- Strings may be plain or quoted. Quote a title that contains `: `, ` #`, or starts with
-  one of `` [ ] { } " ' & * ! | > % @ ` `` or `- `.
-- Timestamps: `YYYY-MM-DDTHH:MMZ` (seconds optional), always UTC, written plain.
+- Lists are block lists; the exact `[]` is an empty list. Flow lists such as `[T00, T01]`
+  are rejected (decision 2026-11-10, "block-only allow-list grammar").
+- Strings may be plain or quoted; a plain value must fit the first-character rules in
+  `docs/conventions.md` ("Plain values, by first character"). Quote a title with a comma,
+  `: `, ` #`, or any character outside that grammar.
+- `id`, `parent` and every entry of `blocked_by` are strings: an all-digit id is quoted
+  (`"34"`). A reader rejects an id that parsed as an integer instead of coercing it.
+- Timestamps: `YYYY-MM-DDTHH:MMZ` (seconds optional), always UTC, always quoted
+  (`"2026-11-10T09:05Z"`), because the subset rejects them plain.
 - Claim fields are either all present or all absent (`null` counts as absent).
 - Unknown keys are an error, so typos fail loudly.
 
@@ -124,15 +129,16 @@ parent: ACME-10
 owns:
   - src/orders/search/
   - tests/orders/search/
-blocked_by: [ACME-11]
+blocked_by:
+  - ACME-11
 size: M
 risk: normal
 taste: true
 surface: orders page
 claimed_by: t/ACME-12-search-box
-claimed_at: 2026-11-10T09:05Z
-heartbeat_at: 2026-11-10T10:20Z
-lease_until: 2026-11-10T11:20Z
+claimed_at: "2026-11-10T09:05Z"
+heartbeat_at: "2026-11-10T10:20Z"
+lease_until: "2026-11-10T11:20Z"
 ```
 Body, after the frontmatter:
 ```markdown

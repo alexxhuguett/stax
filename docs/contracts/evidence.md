@@ -20,9 +20,9 @@ this order. A section with nothing to report says `None.`
 | Frontmatter key | Value |
 |---|---|
 | `ticket` | ticket id |
-| `commit` | full 40-character SHA that was verified |
+| `commit` | full 40-character SHA that was verified, quoted |
 | `round` | `1` or `2` |
-| `date` | UTC timestamp when the verdict was written |
+| `date` | UTC timestamp when the verdict was written, quoted |
 | `duration_min` | integer, verification wall time |
 | `tokens` | integer, or `null` if unknown |
 | `cost_usd` | number as a string (`"3.40"`), or `null` |
@@ -71,9 +71,9 @@ If it would exceed 15 lines, the last per-item line becomes `... <k> more in the
 ```markdown
 ---
 ticket: ACME-12
-commit: 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a
+commit: "3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a"
 round: 1
-date: 2026-11-10T12:30Z
+date: "2026-11-10T12:30Z"
 duration_min: 48
 tokens: 412000
 cost_usd: "3.40"

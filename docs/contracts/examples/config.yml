@@ -21,7 +21,9 @@ branches:
   production: main
 
 worktree:
-  copy: [.env.test, .vscode/settings.json]
+  copy:
+    - .env.test
+    - .vscode/settings.json
 
 parallel_limit: 4
 

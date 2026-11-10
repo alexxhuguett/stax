@@ -21,8 +21,8 @@ headings, in this order, and one optional sixth. A section with nothing to say c
 |---|---|
 | `ticket` | ticket id |
 | `branch` | the ticket branch |
-| `base` | the integration-branch commit the branch is rebased on (short SHA) |
-| `date` | UTC timestamp |
+| `base` | the integration-branch commit the branch is rebased on (short SHA, quoted) |
+| `date` | UTC timestamp, quoted |
 
 1. `## Built`: what exists now, as a short list with paths.
 2. `## How to check it`: exact commands or steps, and what you should see.
@@ -41,8 +41,8 @@ Keep it under ~60 lines; link to files instead of repeating them.
 ---
 ticket: ACME-12
 branch: t/ACME-12-search-box
-base: 8be41d0
-date: 2026-11-10T11:40Z
+base: "8be41d0"
+date: "2026-11-10T11:40Z"
 ---
 
 # Hand-off: ACME-12 Search box on the orders page

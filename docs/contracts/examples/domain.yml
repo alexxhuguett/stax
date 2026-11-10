@@ -10,7 +10,8 @@ identity:
 
 # Orgs and repos agents may touch; anything else is blocked by the repo-limits hook.
 allowed:
-  orgs: [example-org]
+  orgs:
+    - example-org
   repos:
     - partner-org/shared-config
 

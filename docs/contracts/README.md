@@ -13,13 +13,23 @@ the decisions in `docs/decisions.md` it implements; when they disagree, the deci
 - [digest.md](digest.md): the morning digest's sections, order and data sources.
 
 ## The stax YAML subset
-Every YAML block, frontmatter and example file here uses only this subset (the parser is
-`scripts/lib/yaml.mjs`):
-- Spaces only; `#` comments.
-- Block mappings with keys `[A-Za-z0-9_-]+`, no duplicate keys.
-- Block sequences of scalars or of mappings.
-- Scalars: plain, single- or double-quoted, integers, `true`/`false`, `null`/`~`. Plain
-  strings such as dates, timestamps and versions stay strings.
-- One-line flow sequences of scalars (`[a, b]`) and empty `[]` / `{}`.
-- Not allowed: anchors and aliases, tags, block scalars (`|`, `>`), multiple documents,
-  flow mappings with content, multi-line flow sequences, complex keys.
+Every YAML block, frontmatter and example file here uses only the stax YAML subset, read
+by `scripts/lib/yaml.mjs`. Its grammar is defined once, in
+[`docs/conventions.md`](../conventions.md#the-stax-yaml-subset); that file and the parser
+are the reference, and this summary never overrides them. In short (decisions 2026-11-10
+"The stax YAML subset is a block-only allow-list grammar", "Typed scalars in the stax YAML
+subset" and "Plain values are classified by first character"):
+- Block style only: block mappings and block sequences, spaces only, `#` comments. The
+  only flow form is the exact token `[]`, an empty list; write every other list as a block
+  sequence.
+- The only typed plain scalars are plain integers, `true`, `false` and `null` (exact
+  lowercase). `~` is not null and must be quoted, like every other spelling a YAML reader
+  would type as a number, bool or null.
+- Plain values are classified by their first character. Dates (`2026-11-10`) and suffixed
+  versions (`0.1.0-dev`) stay plain strings; timestamps, bare versions and anything else
+  starting with a digit, `+` or `-` must be quoted.
+- **Ids and commit SHAs are always strings.** Quote any ticket id or SHA that the grammar
+  would not read as a plain string: all-digit ids (`"34"`, a GitHub issue number), and
+  every SHA that starts with a digit (`"8be41d0"`, `"3f2a9c1e..."`). Writers quote every
+  SHA, whatever its first character, so the rule needs no thinking; readers reject an id
+  or SHA that parsed as anything but a string, never coerce it.
