@@ -400,7 +400,7 @@ export function renderSkill(rawSpec, target = DEFAULT_TARGET, { templates = TEMP
     dir,
     helpers,
     description: quoteYaml(
-      `Verifies a ticket or change in ${spec.project} against its "done when" items: runs the doctor, starts the ${spec.type} on this worktree's own ports and test database, drives it like a user and captures evidence. Use when verifying a ticket, branch or change in ${spec.project} against its "done when" items.`,
+      `Verifies a ticket or change in ${spec.project} against its "done when" items: runs the doctor, ${server ? 'starts the app' : 'runs it'} with this worktree's own ${[spec.ports ? 'ports' : null, spec.database ? 'test database' : null].filter(Boolean).join(' and ') || 'environment'}, drives it like a user and captures evidence. Use when verifying a ticket, branch or change in ${spec.project} against its "done when" items.`,
     ),
     slot_desc: `${ports}; ${db}.`,
     doctor_app: server ? 'starts the app, waits until it answers, and stops it' : 'runs the smoke command',

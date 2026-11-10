@@ -174,6 +174,13 @@ describe('rendered verify skill', () => {
     });
   }
 
+  test('the description names only the slot parts the project has', () => {
+    const desc = (s) => parseFrontmatter(renderSkill(s)['SKILL.md']).data.description;
+    assert.match(desc(loadSpec('web-app')), /starts the app with this worktree's own ports and test database,/);
+    assert.match(desc(variant('api')), /starts the app with this worktree's own ports,/);
+    assert.match(desc(loadSpec('cli-tool')), /runs it with this worktree's own environment,/);
+  });
+
   test('each project type gets its own drive part', () => {
     assert.match(renderSkill(loadSpec('web-app'))['SKILL.md'], /Drive the app in a browser/);
     assert.match(renderSkill(variant('api'))['SKILL.md'], /Call the API the way a client would/);
