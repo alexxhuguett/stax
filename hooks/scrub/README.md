@@ -1,0 +1,105 @@
+# Safety hook: secret scrub
+
+**scrub-writes** keeps secrets and personal data out of the run folder: evidence bundles,
+logs and the run log (W7, W12, P4). The redaction itself is
+[`scripts/scrub.mjs`](../../scripts/scrub.mjs), which the evidence bundler
+(`scripts/evidence.mjs finish`) also runs over every text file in a bundle.
+
+**A guardrail, not a sandbox.** The scrub matches a written list of secret shapes. A
+secret in a shape not on the list (a bare password, an unprefixed key) passes through,
+and so does a secret written to the run folder by a script or a command built at run time.
+The bundler scrubs the whole bundle again before the summary is printed, as a second line.
+
+## Registration (done in `hooks/hooks.json` by T40)
+
+| Hook | Event | Matcher | Command |
+|---|---|---|---|
+| scrub-writes | `PreToolUse` | `^(Write\|Edit\|Bash)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/scrub/scrub-writes.mjs"` |
+
+The matcher is an anchored regular expression so that tools such as `BashOutput` stay out.
+
+## Scrub or block
+
+The Claude Code hooks reference (PreToolUse decision control) lets a PreToolUse hook
+return `hookSpecificOutput.updatedInput`, which **replaces the whole tool input** before
+the tool runs, and says command hooks from a plugin's hooks file may change Write, Edit and
+Bash calls. So:
+
+- **Write and Edit into the run folder: scrub.** The hook prints
+  `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {...}, "additionalContext": "..."}}`
+  with exit 0. `updatedInput` carries every field of the original input, with `content`
+  (Write) or `new_string` (Edit) scrubbed. There is **no `permissionDecision`**, so the
+  call still goes through the normal permission flow and nothing is auto-approved. The
+  context line tells Claude which patterns were redacted, never the secret.
+- **Bash: block.** Rewriting a shell command is not safe to do by text, so a Bash command
+  that names the run folder (or runs inside it) and contains a secret is blocked with
+  exit 2 and a reason on stderr.
+- **Fail closed.** Invalid JSON, a missing or wrong-typed field, an unreadable or invalid
+  `domain.yml` or `.stax/config.yml`, or any other error blocks with exit 2. No flag or
+  variable turns the hook off.
+
+Known edge, from the same reference: in auto mode, a changed input with no
+`permissionDecision` can be denied once ("a hook changed this call's input after auto mode
+reviewed it"); Claude then retries with the scrubbed input, which this hook allows
+unchanged. How several hooks' `updatedInput` combine on one call is not documented; only
+this hook should rewrite Write and Edit.
+
+## What counts as the run folder
+
+- `<config dir>/stax/runs/` (config dir is `$CLAUDE_CONFIG_DIR`, else `~/.claude`);
+- `run_folder` from the repo's `.stax/config.yml`, when it sets one;
+- any path containing `/stax/runs/`.
+
+Write and Edit are checked on `file_path` (resolved against the payload's `cwd`). Bash is
+checked when its text contains `stax/runs` or a run-folder path, or when `cwd` is inside the
+run folder. Everything else is allowed without a check.
+
+## The secret patterns
+
+The written list; `BUILT_IN_PATTERNS` in `scripts/scrub.mjs` implements it, one entry per
+row, in this order, and a test keeps the two in step. Each match becomes
+`[REDACTED:<id>]`. Where the table says "value", the text before it (the variable name,
+the header name, the URL scheme) is kept.
+
+| Id | Redacts |
+|---|---|
+| `pem-private-key` | A PEM private key block, `-----BEGIN ... PRIVATE KEY-----` to its END line, or to the end of the text when the END line is missing. |
+| `github-token` | `ghp_`, `gho_` or `ghs_` followed by 20 or more letters and digits. |
+| `github-pat` | `github_pat_` followed by 20 or more letters, digits and underscores. |
+| `slack-token` | `xox`, one letter or digit, `-`, then 10 or more letters, digits and hyphens (`xoxb-`, `xoxp-`, ...). |
+| `live-key` | `sk_live_` or `rk_live_` followed by 10 or more letters and digits. |
+| `sk-key` | `sk-` followed by 20 or more letters, digits, hyphens and underscores. |
+| `aws-access-key` | `AKIA` followed by exactly 16 capital letters and digits. |
+| `google-api-key` | `AIza` followed by exactly 35 letters, digits, hyphens and underscores. |
+| `jwt` | A JSON Web Token: three dot-separated base64url parts, the first two starting `eyJ`. |
+| `authorization-header` | The value of an `Authorization:` or `Proxy-Authorization:` header (any letter case, also as a quoted JSON key), to the end of the line or the closing quote. |
+| `url-credentials` | The `user:password` in `scheme://user:password@host`. |
+| `secret-assignment` | The value in `NAME=value` where NAME contains KEY, SECRET, TOKEN or PASSWORD in any letter case: environment lines, URL query strings, command options. |
+| `email` | An email address: local part, `@`, a domain with at least one dot and a letters-only last part (not the user part of a URL). |
+
+Token prefixes count only at the start of a word, so `desk-lamp` is not an `sk-` key.
+Overlapping matches merge into one redaction, so no part of a secret survives.
+
+**Never redacted** (tested): commit SHAs of 7 to 40 hex characters, UUIDs, dates and
+timestamps, versions, file paths and test names, unless they contain one of the shapes
+above (a test name with `API_KEY=value` in it is still redacted).
+
+**Extra patterns** come from `secret_patterns` in `<config dir>/stax/domain.yml`, added on
+top of this list, never replacing it. Each entry has a `name` (lowercase letters, digits,
+hyphens, not a built-in id) and a `pattern` (a JavaScript regular expression,
+case-sensitive, that must not match empty text). Quote patterns with single quotes, since
+double quotes in the stax YAML subset only allow `\"`, `\\`, `\n` and `\t` escapes:
+
+```yaml
+secret_patterns:
+  - name: example-internal-token
+    pattern: 'exm_[A-Za-z0-9]{24}'
+```
+
+A `domain.yml` that can't be read, or a malformed `secret_patterns`, makes the scrub CLI and
+the bundler exit 1 and the hook block protected writes until it is fixed.
+
+## The report
+
+The scrub reports each redaction as its pattern id and line number
+(`scrub: github-token at stdin line 3`), and a count. It never prints the secret.
