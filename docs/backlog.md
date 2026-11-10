@@ -39,3 +39,12 @@ code, duplication, inconsistent patterns, anti-patterns, outdated docs, missing 
   (large refactors, anything touching taste); how often it runs; how a repeated finding
   becomes a lint rule instead of a recurring fix.
 - Added 2026-11-10.
+
+## B4. Portability beyond Claude Code
+Analyse how tightly the stack is coupled to how Claude Code works (skills, subagents,
+hooks, `/loop`, permission modes, plugin format) and how it could work with other agents
+such as Cursor or GitHub Copilot.
+- **To decide then:** which parts are plain Agent Skills that port as-is, which need
+  per-agent adapters, and whether cross-agent support is worth it (pstack's ports are a
+  reference).
+- Added 2026-11-10.

@@ -22,7 +22,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   prototype, signatures with empty bodies? Per kind of task?
 - The minimum a brief must contain (goal, scope, done-when, owned files, out of scope).
 
-### W3. Work units and tracking ⬜
+### W3. Work units and tracking ✅
 - The unit: ticket, issue, or file in the repo?
 - Ticket format: owns, blocked-by, done-when, links to designs/specs.
 - States, including whether there is a "proposed" state that needs my approval.
@@ -87,8 +87,8 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How it's installed into each of my Claude configurations; versioning and updates.
 
 ### P2. Skill inventory and conventions ⬜
-- Which skills exist (follows from Part 1). So far: `/help`, `/triage`, `/explore`,
-  `/shape`, `/make-verifier`.
+- Which skills exist (follows from Part 1). So far: `/help`, `/onboard`, `/triage`,
+  `/explore`, `/shape`, `/make-verifier`.
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 

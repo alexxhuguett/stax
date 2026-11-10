@@ -169,3 +169,26 @@ taste gates production, where it matters; irreversible actions stay mine.
 - **A `/help` command** that lists every command of the plugin with a one-line explanation.
 **Why:** poteto's curated inbox and prototypes-as-spec; Matt Pocock's and Harper Reed's
 one-question-at-a-time shaping; small tickets with checkable "done when" feed verification.
+
+## 2026-11-10: W3 work units and tracking (settled)
+- **States:** proposed → approved → ready (computed: approved and every blocker merged) →
+  in progress → verifying → merged; plus taste pending (merged into dev, blocks production
+  until my review), blocked (with reason, I'm notified) and dropped.
+- **Claiming:** atomic (optimistic concurrency where the tracker supports it, a lock file
+  otherwise). A claim is a **lease** renewed by every heartbeat: milestone logs, pushes, or
+  a light heartbeat the worker sends every ~15 minutes during long steps. A claim is only
+  stale when there has been no heartbeat for ~1 hour **and** the coordinator can't see the
+  worker running; then it restarts the ticket from its branch. Long tickets are fine.
+- **No predefined ticket system.** The stack ships without a tracker choice. Per project I
+  tell Claude which tracker to use (a company tracker, GitHub Issues, Linear, Jira...) and it
+  sets up and adapts the connection. Each project can use a different one. **Plain markdown
+  files** (one per ticket in a folder) are the fallback when a project has none.
+- **One parent ticket per Shape run,** its tickets as children; "what's next" = the ready
+  children in order.
+- **Workers log only at milestones** (claimed, built, verifying, verdict, merged); this feeds
+  the morning digest and B1.
+- **An `/onboard` command** explains how the whole system works and how to work with it
+  (modes, states, gates, commands) and walks through the setup options for a project, such
+  as choosing and connecting the ticket system. `/help` stays the one-line command list.
+**Why:** portability across employers and projects; Beads-style ready work and atomic
+claims; leases that survive long work without stuck tickets.
