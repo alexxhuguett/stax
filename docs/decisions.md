@@ -363,3 +363,20 @@ per domain already keep identities and data apart.
 ## 2026-11-10: Repo renamed to stax
 - The repo is now `stax` (stack + ax). The plugin inside stays `ax`, so commands remain
   `/ax:...`.
+
+## 2026-11-10: P1 packaging and distribution (settled)
+- **Claude Code only for now.** Skills use the open Agent Skills format
+  (`skills/<name>/SKILL.md`) so their text stays portable; anything specific to Claude
+  Code lives in `agents/`, `hooks/` and clearly marked lines in skills (B4 covers other
+  tools later).
+- **Four axes, four places:** the process in `skills/`; the tool layer in `agents/` and
+  `hooks/`; the domain in each Claude config (identity, accounts, allowed repos, never-read
+  files); the project in its own repo (a small stax config file and its `verify` skill,
+  both made by `/onboard`).
+- **Install:** `claude --plugin-dir ~/Projects/stax` while building; a local marketplace
+  (`/plugin marketplace add ~/Projects/stax`) for daily use in all three configs. GitHub
+  marketplace only once it's public or shared.
+- **Versions:** semver in `plugin.json`, a git tag per release, a short `CHANGELOG.md`;
+  daily use runs tagged releases.
+**Why:** keeps work days on a stable version while the plugin changes, needs no extra
+account access, and keeps the path to other tools open.

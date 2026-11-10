@@ -82,7 +82,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 
 ## Part 2: the plugin (this repo)
 
-### P1. Packaging and distribution ⬜
+### P1. Packaging and distribution ✅
 - Claude Code plugin only, or also other agents (Codex, Cursor) via Agent Skills?
 - How it's installed into each of my Claude configurations; versioning and updates.
 
