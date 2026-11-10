@@ -1,0 +1,187 @@
+# Conventions
+
+The rules every skill, script, hook, adapter and test in this repo follows. They come from
+decisions P1, P2, P4, P7 and W9 in [`decisions.md`](decisions.md). `node scripts/check.mjs`
+enforces the ones a machine can check; the rest are for whoever writes or reviews the change.
+
+## Layout
+
+| Path | What goes there |
+|---|---|
+| `skills/<name>/SKILL.md` | One skill per folder. Reference files sit next to it, **one level deep** (`skills/<name>/<file>.md`), linked directly from `SKILL.md`. |
+| `agents/<name>.md` | Subagent definitions: role, tools, model, effort and a pointer to their skill. No process. |
+| `hooks/<group>/` | Hook scripts, grouped so that two tickets never share a file. |
+| `scripts/` | Shared scripts; shared modules in `scripts/lib/`. |
+| `adapters/<backend>/` | Code that maps generic verbs (tickets, docs, code host) to one backend. |
+| `tests/<area>/*.test.mjs` | Tests, one area per folder (`tests/lib/`, `tests/check/`, `tests/hooks/`, ...). |
+| `tests/<area>/fixtures/` | Fixture files for that area's tests. Never name a fixture `*.test.mjs`. |
+| `.claude-plugin/` | `plugin.json` (the `ax` plugin) and `marketplace.json` (the local `stax` marketplace). |
+
+## Scripts and hooks
+
+- **Node.js only, ESM (`.mjs`), Node >= 20, no dependencies.** Use built-ins (`node:fs`,
+  `node:path`, `node:child_process`, `node:test`, ...). Never add `dependencies` or
+  `devDependencies` to `package.json`. *Prevents: an install step, supply-chain risk and
+  version drift across machines.*
+- **Fail loudly.** On bad input or a broken assumption, print one clear message to stderr
+  saying what is wrong and what to do, and exit non-zero. Never return a guess. *Prevents:
+  an agent carrying on with a wrong value it can't see.*
+- **Every script and hook has a test** in `tests/<area>/`, fed fake inputs (for hooks: fake
+  payloads such as an AI trailer, a push to `main`, a verifier edit, a crash). *Prevents:
+  untested safety rules that silently stop working.*
+- **Hooks run well under a second.** No network calls, no full-repo scans. *Prevents:
+  slowing every tool call.*
+- **Safety hooks fail closed, convenience hooks fail open** (P4). If a safety hook (never-read,
+  repo limits, always-stop, no AI attribution, verifier can't edit, no finish without
+  evidence) crashes, it blocks. If a convenience hook (session start, heartbeat) crashes, it
+  lets the action through and says so on stderr. Each hook has a test for its crash path.
+  *Prevents: a bug turning a safety rule off, or a cosmetic hook blocking work.*
+- **Read YAML only with [`scripts/lib/yaml.mjs`](../scripts/lib/yaml.mjs)** and Markdown
+  frontmatter only with [`scripts/lib/frontmatter.mjs`](../scripts/lib/frontmatter.mjs).
+  *Prevents: two readers that disagree about the same file.*
+
+## Skills
+
+### Frontmatter
+
+```markdown
+---
+name: make-verifier
+description: Generates a project's verify skill from its code, scripts and CI. Use when onboarding a project, or when asked to "make a verifier" or "set up verification".
+disable-model-invocation: true
+---
+```
+
+- `name`: lowercase letters, digits and hyphens; a verb or verb-noun; **equal to the folder
+  name**. *Prevents: a command name that differs from where its files live.*
+- `description`: third person; says **what the skill does and when to use it**, with a
+  **"Use when"** clause naming concrete triggers (words the user would type, situations);
+  **at most 1024 characters**. *Prevents: a skill that never triggers, or triggers on the
+  wrong request.*
+- `disable-model-invocation: true` on **every skill that starts work or has side effects**
+  (onboard, make-verifier, explore, shape, build, ship, pause, resume, stop, retro, and the
+  internal skills that write or merge). Only `help`, `status`, `triage` and `correct` may be
+  used by the model on its own, since they only report or propose (P2). *Prevents: work
+  starting without the engineer asking for it.*
+
+### Size and shape
+
+- `SKILL.md` aims for **about 150 lines**; the check warns above 150 and **fails above
+  500**. Detail goes in reference files linked from `SKILL.md`, loaded on demand.
+  *Prevents: a large always-loaded context that drowns the steps.*
+- Every relative link in `SKILL.md` must point to a file that exists (checked).
+  *Prevents: a step that tells the agent to read a file it can't find.*
+- Steps are a **numbered checklist** the agent can tick off. One example beats a paragraph.
+  *Prevents: skipped steps in long prose.*
+- Anything deterministic is a **script with a test**, called from the skill (claims,
+  heartbeats, secret scrub, evidence bundles, parallel-safety, budget). *Prevents: the model
+  re-deriving, differently each time, what code can do exactly.*
+
+### Every instruction line names the mistake it prevents (W9)
+
+Write each instruction so a reader can tell what goes wrong without it, either in the same
+sentence or right after it (`... so that ...`, `... otherwise ...`, or a *Prevents:* note as
+in this file). Don't write lines that explain what the model already knows. A line whose
+mistake no longer happens is removed in the monthly prune. *Prevents: instructions that
+pile up and are never removed.*
+
+### Marking Claude-Code-specific lines (P1)
+
+Skills follow the open Agent Skills format so their text stays portable. Any line that only
+makes sense in Claude Code (a subagent type, a hook, a slash command, a tool name like
+`Agent` or `Task`, a settings key) ends with the marker `<!-- cc -->`:
+
+```markdown
+3. Launch a `worker` subagent in its own worktree for each ticket. <!-- cc -->
+```
+
+For several lines in a row, wrap them in `<!-- cc -->` and `<!-- /cc -->` on their own
+lines. A port to another tool searches for `<!-- cc` and replaces exactly those lines.
+*Prevents: a port that has to re-read every skill to find what is tool-specific.*
+
+## Writing
+
+- **English, written for a stranger** who has never seen this repo or its author's work.
+  *Prevents: text that only makes sense with context nobody else has.*
+- **Generic examples only:** organisations like `example-org`, ticket ids like `ACME-12`,
+  domains like `example.org`. No employer, client, product, codebase or dataset names.
+  Project-specific settings live in per-project config and adapters, never here.
+  *Prevents: leaking private details in a repo meant to be public.*
+- **No AI attribution** in commits, PRs, issues, code comments or docs. *Prevents: a
+  policy violation that a hook would otherwise have to catch.*
+
+## The check
+
+`node scripts/check.mjs` (also `npm run check`) is the one check, locally and in CI
+(`.github/workflows/check.yml`, Node 22, on pushes to `dev`, `main`, `t/**` and on pull
+requests).
+
+1. Runs every `tests/**/*.test.mjs` with `node --test`.
+2. Lints every `skills/*/SKILL.md`: frontmatter present and valid; `name` matches the folder
+   and the allowed characters; `description` present, at most 1024 characters, with a
+   "Use when" clause; at most 500 lines (warning above 150); relative links resolve.
+
+It prints one line per problem, `path:line: error|warning: message`, then a summary. It
+exits 1 on any error or failing test, 0 when there are only warnings, 2 on bad usage.
+Options: `--root <dir>` (check another tree), `--lint-only`, `--tests-only`
+(`npm test` runs `--tests-only`).
+
+## The stax YAML subset
+
+Every YAML file and frontmatter block in stax (contracts, project and domain config, ticket
+files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. Anything
+outside it is **rejected with an error naming the line and what is unsupported**; the
+parser never guesses. The subset is chosen so that a standard YAML 1.2 parser reads a
+valid subset file the same way.
+
+**Accepted:**
+
+- UTF-8 text, `\n` or `\r\n` line endings, an optional byte order mark, an optional single
+  `---` as the first line.
+- Indentation with **spaces only**; nesting by indentation, consistent per level.
+- Comments with `#` on their own line, or after a value when preceded by a space.
+- Block mappings `key: value`. Keys match `[A-Za-z0-9_-]+`. Duplicate keys are rejected.
+  A key with nothing after it holds the indented block below it, or `null` if there is none.
+- Block sequences `- value`, of scalars or of mappings (`- key: value` followed by more keys
+  at the item's indentation). Under a key, items may be indented or at the key's
+  indentation.
+- Scalars:
+  - plain strings, kept as written: `0.1.0-dev`, `2026-11-10`, `t/**` and
+    `https://example.org/a` stay strings (dates are not converted);
+  - single-quoted strings (`''` for a literal `'`) and double-quoted strings with the
+    escapes `\"`, `\\`, `\n`, `\t` only;
+  - integers (`42`, `-7`), `true` / `false`, `null` / `~`.
+- Flow sequences of scalars on one line, `[a, b, "c d"]`, and the empty `[]` and `{}`.
+
+```yaml
+# A ticket, as an example of everything the subset allows
+id: ACME-12
+title: "Fix the login page: keep the session"
+size: 3
+draft: false
+owner: ~
+labels: [frontend, "needs review"]
+owns:
+  - src/login/
+  - tests/login/
+checks:
+  - name: unit
+    command: npm test
+  - name: e2e
+    command: npm run e2e
+extra: {}
+```
+
+**Rejected, with an error:**
+
+- tabs in indentation;
+- anchors `&` and aliases `*`; tags `!`;
+- block scalars `|` and `>` (use a quoted string with `\n`);
+- multiple documents (`---` after content, `...`) and directives (`%`);
+- flow mappings with content (`{a: 1}`), multi-line or nested flow sequences;
+- complex keys (`?`), quoted keys, keys outside `[A-Za-z0-9_-]`;
+- plain values containing `: `, or starting with a reserved indicator (`@`, `` ` ``);
+- values that other parsers would read as something else: floats and other number forms
+  (`1.5`, `1e3`, `0x1F`, `.inf`), integers with a leading zero (`007`), and booleans or
+  nulls in other spellings (`yes`, `no`, `on`, `off`, `True`, `NULL`, `y`, `n`). Quote
+  them to keep them as text.
