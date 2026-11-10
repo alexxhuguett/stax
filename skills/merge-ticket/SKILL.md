@@ -1,15 +1,14 @@
 ---
 name: merge-ticket
-description: 'Merges one verified ticket into the integration branch for the coordinator: checks the merge checklist, rebases the verified commit onto the latest integration branch in a scratch worktree, re-runs the checks, fast-forwards and pushes, records the state and evidence, applies the hand-off note to the shared docs, and deletes the ticket branch and worktrees. Conflicts go back to the worker. Use when a ticket in verifying has a verifier verdict on its exact commit, or when asked to "merge <ticket>" into dev or the integration branch.'
-disable-model-invocation: true
+description: 'The coordinator''s merge step inside an active /ax:build run: merges one verified ticket into the integration branch by checking the merge checklist, rebasing the verified commit in a scratch worktree, re-running the checks and fast-forwarding, then records the state, applies the hand-off note and deletes the ticket branch and worktrees; conflicts go back to the worker. Use when the build coordinator has a ticket in verifying with a verifier verdict on its exact commit. Not for merging by hand outside a build run.'
+user-invocable: false
 argument-hint: '<ticket id>'
 ---
 
 # Merge ticket
 
-The coordinator's merge of **one** verified ticket into the integration branch (W8). Run it
-for one ticket at a time and finish (merged, sent back, or stopped) before the next, so
-that each rebase starts from a base no other merge is about to change.
+The coordinator's merge of **one** verified ticket into the integration branch (W8), one
+ticket at a time, so each rebase starts from a base no other merge is about to change.
 
 **Never**, whatever the step says: resolve a conflict or edit code (the worker does);
 commit to, rebase or push the worker's branch; force-push, reset or rewrite the
@@ -17,10 +16,8 @@ integration branch (fixes are new commits or reverts, because other workers buil
 touch the production branch (that is `/ax:ship`). A step that seems to need one of these
 stops and reports instead.
 
-Tickets, docs and the code host are reached only through the generic verbs (`get`,
-`set state`, `log milestone`, `attach evidence`, `create`, `write note`, `CI status`).
-Git is used directly for the local steps; the exact commands are in
-[commands.md](commands.md).
+Tickets, docs and the code host are reached only through the generic verbs; git is used
+directly for the local steps, with the exact commands in [commands.md](commands.md).
 
 ## Names
 
@@ -39,11 +36,15 @@ Git is used directly for the local steps; the exact commands are in
 
 ## Steps
 
-1. **Dev green first.** Call `CI status` on `INT`; `pass` or `none` goes on. On `fail`,
-   or when the run log's last `dev-broken` line has no later `dev-fixed`, follow
-   [dev-broken.md](dev-broken.md) and merge only its fix ticket, otherwise a second
-   merge lands on a broken base. On `pending`, stop and retry on the next pass, so that
-   a break is pinned to one merge.
+1. **Active build run, then dev green.** Read `RUN/run-log.md`. Of its run-level lines
+   (`run-start`, `run-end`, and `paused`, `resumed`, `stopped` with ticket `-`), the
+   last must be `run-start` or `resumed`. If the file is missing or the last is another
+   one, stop with `merge-ticket: no active build run; merges happen only inside
+   /ax:build`, so a misfired load never merges anything. Then call `CI status` on `INT`;
+   `pass` or `none` goes on. On `fail`, or when the run log's last `dev-broken` line has
+   no later `dev-fixed`, follow [dev-broken.md](dev-broken.md) and merge only its fix
+   ticket, otherwise a second merge lands on a broken base. On `pending`, stop and
+   retry on the next pass, so that a break is pinned to one merge.
 2. **Read the ticket.** `get ID`. Its state must be `verifying`; anything else means it
    is mid fix round, blocked or already merged, so stop and say which.
 3. **Pin the commit.** Fetch, then set `C` to the head of `BR` on the remote. Read
@@ -122,7 +123,8 @@ The coordinator never resolves a conflict, because it never writes code (P3).
    worktree. Aborting first loses the conflict the worker needs to see.
 2. **Every conflicting file is inside the ticket's `owns`:** `set state ID "in progress"`
    (actor `coordinator`, reason `rebase conflict on INT <BASE short>: <files>`), and
-   append `failed ID merge conflict rebasing <C short> onto <BASE short>: <files>`.
+   append `failed ID merge conflict rebasing <C short> onto <BASE short>: <files>`
+   (the run log has no conflict event; `failed` is the closest).
    Restart the ticket's worker from `BR` with the saved conflict attached and this
    instruction: rebase `BR` onto the latest `INT`, re-run the checks, push, hand off
    again. A new verifier then runs on the new commit; the conflict itself does not
