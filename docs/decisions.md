@@ -44,3 +44,19 @@ The repo stays private for now but is written as if public, so it can be opened 
 Before opening it: pick a license (MIT likely), check that nothing in the history is
 employer-, client- or data-specific, and keep quotes from others attributed and short.
 **Why:** I'd like to share it once it works.
+
+## 2026-11-10: W1 operating model (partly decided)
+- **Work happens in modes, each with its own gates and autonomy.** Today's flow is: explore
+  (many sessions, high autonomy) → a planning session that defines the design and the
+  tickets → a light coordinator that implements the tickets. Improving the step from
+  ideation to creation (poteto-style prototypes) is an explicit goal.
+- **Exploration sessions get a high level of autonomy:** they may decide a lot on their own.
+- **Gates are defined per mode,** and I can override them for a run with explicit permission.
+- **Merging:** after heavy verification passes, agents may merge into dev/integration
+  branches on their own. Production always needs my explicit approval.
+- **My time goes to the input side** (ideas, shaping, planning), with verification strong
+  enough that I don't review every PR.
+**Why:** my own way of working; matches where the research converges (strong verification,
+human at the high-leverage points, irreversible actions gated).
+Still open: the exact modes, each mode's gates, the coordinator's definition, and how much
+review remains (see `progress.md`).

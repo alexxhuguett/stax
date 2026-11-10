@@ -9,7 +9,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 
 ## Part 1: the workflow
 
-### W1. Operating model ⬜ (decide first: everything depends on it)
+### W1. Operating model 🟨 (decide first: everything depends on it)
 - What a normal day looks like: steering parallel chats myself, a coordinator working
   through tickets, or a mix?
 - Where I step in: approving work before it starts, reviewing before merge, both?
