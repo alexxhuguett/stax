@@ -266,3 +266,21 @@ Anthropic's long-running harness; docs locations differ per employer.
 - Gardener and trust analyst stay in the backlog; when added they only report into the inbox.
 **Why:** a coordinator that only coordinates keeps its context small (Cognition, Gas Town's
 Mayor); external state makes it restartable; I only run this while at work.
+
+## 2026-11-10: W9 learning loop (settled)
+- **Signals:** verifier failures by cause, my corrections in chat, reverts, recurring taste
+  critiques, repeated interventions.
+- **A mistake that happens twice gets a fix,** in this order: architecture (make it
+  impossible) → types, lint or CI (catch it mechanically) → a behaviour test → the
+  verification skill → an instruction line, as a last resort.
+- **`/correct`:** I say what's wrong and why; it records it, checks for repeats and proposes
+  a fix at the highest possible level, as a proposed ticket or a small immediate fix with my
+  OK. Project lessons go into the project; lessons about the stack become a PR in this
+  plugin's repo, which **always needs my approval** because it affects every project.
+- **`/retro` weekly:** reads the week's run logs, evidence bundles and my interventions;
+  reports the top repeated problems, proposed fixes and new skills worth drafting, all as
+  proposed items.
+- **Short instructions:** every instruction line names the mistake it prevents; a monthly
+  prune removes lines no longer needed.
+**Why:** pstack's `correct` and automate-me; Hashimoto, Klaassen and Cherny turning every
+mistake into a rule; Ronacher's "delete what you don't use".

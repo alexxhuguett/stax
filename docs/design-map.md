@@ -61,7 +61,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Irreversible actions that always stop for me (deploys, force-push, data deletion,
   messages to people).
 
-### W9. Learning loop ⬜
+### W9. Learning loop ✅
 - How a repeated mistake becomes a fix, and in which order (architecture → types/lint →
   tests → docs).
 - How often I review transcripts for repeated interventions, and who drafts new skills.
@@ -88,7 +88,8 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 
 ### P2. Skill inventory and conventions ⬜
 - Which skills exist (follows from Part 1). So far: `/help`, `/onboard`, `/triage`,
-  `/explore`, `/shape`, `/build`, `/pause`, `/resume`, `/make-verifier`.
+  `/explore`, `/shape`, `/build`, `/pause`, `/resume`, `/make-verifier`,
+  `/correct`, `/retro`.
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 
