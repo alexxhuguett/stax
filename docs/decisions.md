@@ -523,3 +523,14 @@ lookup order means every session finds its context the same way.
 - **Credits section in the README** naming every source of ideas.
 **Why:** the original pstack has no license, and copying anything means tracking notices;
 writing our own keeps the repo clean to open-source and fitted to these decisions.
+
+## 2026-11-10: P9 open-source readiness (agreed in principle, deferred)
+- Direction: MIT license; a README for strangers written at publish time, with the design
+  docs kept public; a light `CONTRIBUTING.md` and a `SECURITY.md` (hooks are guardrails,
+  not a sandbox); a pre-public checklist (history and content scans, a secrets scan of all
+  history, confirm the public commit email, no domain config or company adapter ever
+  committed).
+- **Not acted on now.** Open-sourcing is discussed again only once the system is finished
+  and every backlog item is done.
+- State at 2026-11-10: all commits from my personal email, no AI attribution, no employer
+  or client names.

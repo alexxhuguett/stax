@@ -119,7 +119,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - pstack, Matt Pocock's skills, others: depend on them, copy parts (licenses), or only
   take ideas?
 
-### P9. Open-source readiness ⬜
+### P9. Open-source readiness ✅ (deferred until the backlog is done)
 - License, README for strangers, contributing notes, history check before going public.
 
 ## Suggested order

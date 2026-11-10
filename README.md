@@ -3,7 +3,7 @@
 My personal Claude Code plugin (`ax`, commands typed as `/ax:...`): the way I work with coding agents, packaged so I can
 bring it to every new project or job.
 
-**Status:** design phase. No skills yet. See [`docs/progress.md`](docs/progress.md).
+**Status:** design complete. No skills yet; building starts with `make-verifier`. See [`docs/progress.md`](docs/progress.md).
 
 ## Idea in one paragraph
 
