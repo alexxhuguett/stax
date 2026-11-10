@@ -16,8 +16,13 @@ Run by hand from `docs/kickoff-v1.md`. Tickets are in `work/tickets/` (parent V1
 notes in `work/handoffs/`, and the run log and evidence in the run folder
 (`~/.claude/stax/runs/stax/`).
 
-- Wave 0: T01 contracts merged (`docs/contracts/`). T00 skeleton is being verified. T02
-  (contract fixes from the T01 verification) is approved.
+- Wave 0 merged: T01 contracts (`docs/contracts/`) and T00 skeleton, check script
+  (`node scripts/check.mjs`), CI, YAML reader and `docs/conventions.md`. T00 took five
+  verification rounds on the YAML reader; it merged over the last FAIL by the owner's
+  decision, with follow-up T03. The YAML grammar is now block-only and allow-listed
+  (`decisions.md`).
+- Wave 1 started: T10 (`make-verifier`), T02 (contract fixes), T14 and T15 (safety hooks).
+- README layout update is left to T42 (it owns `README.md`).
 
 ## Next
 

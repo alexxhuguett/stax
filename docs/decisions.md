@@ -596,3 +596,10 @@ skill's brief checks.
   starts without asking again.
 **Why:** four T00 rounds failed on corners of YAML's own patterns; classifying by first
 character closes the class instead of patching it.
+
+## 2026-11-10: Marking Claude-Code-specific lines in skills
+Lines in a skill that only make sense in Claude Code end with `<!-- cc -->`; a passage of
+several lines sits between `<!-- cc:begin -->` and `<!-- cc:end -->`. A port to another
+agent replaces exactly those lines (P1). Details in `docs/conventions.md`.
+**Why:** P1 asks for Claude-specific lines to be marked; one fixed marker makes them
+mechanically findable.
