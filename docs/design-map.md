@@ -34,7 +34,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Dependency graph: what must be serial (foundations, contracts) vs parallel.
 - How shared files are owned so parallel work doesn't collide.
 
-### W5. Execution (one worker) 🟨
+### W5. Execution (one worker) ✅
 - Isolation: worktree per worker, clone, or shared folder.
 - The worker's routine: get up to speed → build → verify → hand off.
 - Context handoff: what a worker reads at start and writes at the end.
@@ -107,7 +107,8 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 
 ### P6. Project onboarding ⬜
 - What `/onboard` asks and generates in a new repo (agent instructions, verification
-  skill, adapter config).
+  skill, adapter config), including the ticket system and the docs location (repo,
+  Obsidian, Confluence, Notion...).
 
 ### P7. Testing the plugin itself ⬜
 - How skills are evaluated (eval suites, dogfooding on real projects, before/after

@@ -67,3 +67,19 @@ organisations I work with)?
   switch domains; what is shared across all of them (this plugin, my personal rules).
 - Partly answered by W10 (memory and docs) and P5 (adapters); revisit together.
 - Added 2026-11-10.
+
+## B7. Tuning model and effort from data
+Test how model choice and effort level affect results per role and per kind of task, and
+let the system adjust them itself based on data.
+- **Working assumption to test:** the model sets the ceiling of how hard a task it can
+  solve; effort sets how much it thinks per step, which costs time and tokens but also
+  affects quality on hard steps (it isn't only speed). If so, effort is the cheaper knob:
+  lower it where quality has headroom (mechanical work), keep or raise it where quality is
+  the bottleneck (verifier, Shape, hard tickets), and change the model only when effort
+  isn't enough.
+- **Self-adjustment:** within bounds and a budget I set, the system lowers or raises model
+  and effort per role from the B1 signals (bugs caught, reverts, retries, cost, time) and
+  reports every change with its reason. It never exceeds the budget on its own.
+- **To decide then:** the experiment design (same tickets at different settings), the
+  bounds, and how often settings change.
+- Added 2026-11-10.

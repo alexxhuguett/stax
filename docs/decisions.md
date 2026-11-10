@@ -214,3 +214,27 @@ claims; leases that survive long work without stuck tickets.
   them apart.
 **Why:** contracts first made parallel work safe before; parallel agents on one screen make
 conflicting taste choices, in sequence the second builds on the first.
+
+## 2026-11-10: W5 execution (settled)
+- **Isolation:** one git worktree per ticket from the latest dev, removed after the merge.
+  Untracked files a worker needs (env files, local workspace files) are copied in, never
+  committed; the adapter lists them. Each worker gets its own ports and test database from
+  the verification skill.
+- **Routine (one ticket per fresh session):** get up to speed → claim and worktree →
+  baseline check on clean dev (Doctor + fast formal checks; report if dev is already
+  broken) → build in small commits, tests first for "done when" behaviour → self-check
+  L0–L2 → rebase, push, PR → verifier (at most two fix rounds) → after merge: hand-off
+  note, delete branch and worktree. Hard rules: no placeholders; never edit or remove tests
+  to pass; stay inside the ticket's files; stop and report out-of-scope needs.
+- **Hand-off:** reads the brief, project instructions, linked decisions and earlier
+  progress; writes milestone logs, the PR summary, a short hand-off note (built, not built,
+  follow-ups, what the project docs need) and a report of at most 15 lines. When decisions,
+  architecture or other project docs need updating, they are written to the project's
+  **docs location**, which can be the repo, an Obsidian vault, Confluence, Notion, etc.
+  `/onboard` sets that location up per project, like the ticket system. (Who may edit shared
+  docs is W10.)
+- **Model and effort per role** (Explore, Shape, coordinator, worker, verifier), set per
+  project. Start with the strongest model and high effort; lower them only where data shows
+  it's safe (see B1 and B7). A different model for the verifier is an option to test.
+**Why:** isolation lets workers run the app side by side; the baseline check is from
+Anthropic's long-running harness; docs locations differ per employer.
