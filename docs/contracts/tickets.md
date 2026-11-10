@@ -130,7 +130,7 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    overwrites a lock in place. **Remaining race** (W3): re-read and remove are two
    steps, so two writers that both find the same abandoned lock can interleave. Writer A
    re-reads the old content and is about to remove it; writer B removes it first and
-   creates a fresh lock; A's remove then deletes B's fresh lock, and a third writer could
+   creates a fresh lock; A's remove then deletes B's fresh lock, and A or another writer can
    take the lock while B is still inside it. **The rule that keeps it safe:** a writer
    removes a lock only when it is abandoned and its content is unchanged after
    re-reading, never otherwise; after removing, it does not write the ticket but goes
