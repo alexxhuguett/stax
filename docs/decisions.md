@@ -561,6 +561,8 @@ writing our own keeps the repo clean to open-source and fitted to these decision
   error asking for quotes. Strings no reader types, such as `0.1.0-dev` and `2026-11-10`,
   stay plain.
 - `null` stays because the contracts use it for "not set".
+- The check follows the specs literally: bare versions such as `1.2.3` match the YAML 1.1
+  float pattern, so they must be quoted (`"1.2.3"`); `0.1.0-dev` stays plain.
 **Why:** the parser must never guess, and a file must mean the same thing to any YAML
 reader. Two verification rounds of T00 failed on number forms the brief never listed;
 briefs for parsers and validators now list their reject cases (W9).
