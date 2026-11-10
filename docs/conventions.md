@@ -46,7 +46,7 @@ enforces the ones a machine can check; the rest are for whoever writes or review
   not valid JSON and assert the exit code and stderr; (2) call `handle` with a `deps` stub
   whose function throws and assert the same outcome. No environment variable or flag in a
   hook may force a crash or a pass. The exit codes and payload fields come from the current
-  Claude Code hooks docs; name them as constants in one place per hook group. <!-- cc -->
+  Claude Code hooks docs; name them as constants in one place per hook group.
   *Prevents: a crash path that is never exercised, and a test-only switch an agent could
   use to turn a safety hook off.*
 - **Read YAML only with [`scripts/lib/yaml.mjs`](../scripts/lib/yaml.mjs)** and Markdown
@@ -119,8 +119,10 @@ disable-model-invocation: true
   must read is linked directly from `SKILL.md`. A reference file never sends the agent on to
   another file it must read. *Prevents: the agent stopping partway down a chain of files
   and missing the step that matters.*
-- Link only to files inside the skill's folder, or to shared docs by a path that resolves
-  from it. *Prevents: links that break when the skill folder is copied.*
+- Relative links in a skill point only to files inside that skill's own folder. A shared
+  script is run by its command (for example `node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"`), not
+  linked; shared text that several skills need lives in an internal skill, not in a link
+  to `docs/`. *Prevents: links that break when the skill folder is copied or ported.*
 - The check verifies only that every relative link in `SKILL.md` resolves; link depth is
   for review.
 
@@ -151,13 +153,18 @@ Skills follow the open Agent Skills format so their text stays portable. Text th
 makes sense in Claude Code (a subagent type, a hook, a slash command, a tool name like
 `Agent` or `Task`, a settings key) is marked in one of exactly two ways:
 
-1. **One line:** the line ends with ` <!-- cc -->` after its content.
+Here "line" always means **one source line** of the Markdown file, never a wrapped
+paragraph or a list item as rendered.
+
+1. **One source line:** the line ends with ` <!-- cc -->` after its content. Only that
+   source line is Claude-Code-specific. A paragraph or list item that spans several source
+   lines uses the block form instead, so that no part of it is left unmarked.
 
    ```markdown
    3. Launch a `worker` subagent in its own worktree for each ticket. <!-- cc -->
    ```
 
-2. **Several lines:** a line that is exactly `<!-- cc:begin -->`, the lines, then a line
+2. **Several source lines:** a line that is exactly `<!-- cc:begin -->`, the lines, then a line
    that is exactly `<!-- cc:end -->`. Blocks don't nest, and lines inside a block carry no
    end-of-line marker.
 
@@ -206,9 +213,25 @@ Options: `--root <dir>` (check another tree), `--lint-only`, `--tests-only`
 Every YAML file and frontmatter block in stax (contracts, project and domain config, ticket
 files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. Anything
 outside it is **rejected with an error naming the line and what is unsupported**; the
-parser never guesses. Values that other YAML parsers are known to read differently (see the
-last rejected item) are refused, but the reader has not been compared against any other
-parser: treat `scripts/lib/yaml.mjs` as the only reference for what a file means.
+parser never guesses. Treat `scripts/lib/yaml.mjs` as the only reference for what a file
+means; it has not been compared against any other parser.
+
+**Typed plain scalars.** The allowed typed plain (unquoted) scalars are plain integers,
+`true`, `false` and `null`; everything else a YAML reader would type as a number, bool or
+null must be quoted, or it is rejected.
+
+- A plain integer is `0`, or an optional `-` followed by digits with no leading zero
+  (`42`, `-7`). `true`, `false` and `null` are exact lowercase words.
+- "Everything else a YAML reader would type" is decided from the resolution patterns of the
+  YAML 1.2 core schema and the YAML 1.1 type repository (null, bool, int, float), plus the
+  bool and null words in any letter case and comma-grouped numbers. So these are rejected
+  until quoted: `~`, `Null`, `NULL`; `yes`, `no`, `on`, `off`, `y`, `n` in any case,
+  `True`, `FALSE`; signed forms (`+1`, `-0`); leading zeros and octal (`007`, `0o7`,
+  `0_7`); hex (`0x1F`, `-0x1F`); binary (`0b1_0`); `_` separators (`1_000`); base 60
+  (`1:30`, `190:20:30.15`); commas (`1,000`); floats (`1.5`, `.5`, `1e3`, `1.2.3`, `.`,
+  `.inf`, `-.Inf`, `.nan`).
+- Values that no reader types stay plain strings: `0.1.0-dev`, `2026-11-10` (dates are
+  not converted), `t/**`, `ACME-12`, `v1`, `0X1F`.
 
 **Accepted:**
 
@@ -228,7 +251,7 @@ parser: treat `scripts/lib/yaml.mjs` as the only reference for what a file means
     `https://example.org/a` stay strings (dates are not converted);
   - single-quoted strings (`''` for a literal `'`) and double-quoted strings with the
     escapes `\"`, `\\`, `\n`, `\t` only;
-  - integers (`42`, `-7`), `true` / `false`, `null` / `~`.
+  - plain integers (`42`, `-7`), `true`, `false` and `null` (see "Typed plain scalars").
 - Flow sequences of scalars on one line, `[a, b, "c d"]`, and the empty `[]` and `{}`.
 
 ```yaml
@@ -237,7 +260,7 @@ id: ACME-12
 title: "Fix the login page: keep the session"
 size: 3
 draft: false
-owner: ~
+owner: null
 labels: [frontend, "needs review"]
 owns:
   - src/login/
@@ -259,8 +282,8 @@ extra: {}
 - flow mappings with content (`{a: 1}`), multi-line or nested flow sequences, and comments
   inside a flow sequence (`[a #note]`; put the comment after the `]`);
 - complex keys (`?`), quoted keys, keys outside `[A-Za-z0-9_-]`;
-- plain values containing `: `, or starting with a reserved indicator (`@`, `` ` ``);
-- values that other parsers would read as something else: floats and other number forms
-  (`1.5`, `1e3`, `0x1F`, `.inf`), integers with a leading zero (`007`), and booleans or
-  nulls in other spellings (`yes`, `no`, `on`, `off`, `True`, `NULL`, `y`, `n`). Quote
-  them to keep them as text.
+- plain values containing `: `, starting with a reserved indicator (`@`, `` ` ``), or
+  starting with a flow indicator (`]`, `}`, `,`), and a plain value that is only `-`;
+- plain values that a YAML 1.1 or 1.2 reader would type as a number, bool or null, other
+  than plain integers, `true`, `false` and `null` (see "Typed plain scalars"). Quote them
+  to keep them as text.
