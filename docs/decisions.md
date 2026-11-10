@@ -566,3 +566,20 @@ writing our own keeps the repo clean to open-source and fitted to these decision
 **Why:** the parser must never guess, and a file must mean the same thing to any YAML
 reader. Two verification rounds of T00 failed on number forms the brief never listed;
 briefs for parsers and validators now list their reject cases (W9).
+
+## 2026-11-10: The stax YAML subset is a block-only allow-list grammar
+- Block style only: no flow collections, anchors, aliases, tags, block scalars,
+  multi-document markers or directives. The one flow form allowed is the exact token
+  `[]` (nothing inside), meaning an empty list.
+- Keys and plain scalars must match one written allow-list grammar (in
+  `docs/conventions.md`); anything else must be quoted or is rejected with a clear error.
+  Typed plain scalars remain only plain integers, `true`, `false` and `null`.
+**Why:** three T00 verification rounds each found a new edge case in a parser that
+rejected known-bad forms; an allow-list grammar ends that, and a verifier can check
+against it mechanically.
+
+## 2026-11-10: Proposed W9 fix (brief template)
+Parser and validator tickets define the accepted grammar in their "done when", never a
+list of bad cases. Status: proposed by the owner after the second occurrence of the
+signal (T00); to be built into the Shape brief template (T34) and the `work-ticket`
+skill's brief checks.
