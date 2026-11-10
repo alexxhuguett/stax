@@ -78,6 +78,50 @@ test('count: subagent transcript uses usage.iterations and the agent id as sessi
   assert.deepEqual(t.unpriced, ['model-b']);
 });
 
+// session-synthetic.jsonl is session-main.jsonl plus a zero-token "<synthetic>" API-error
+// message (the shape Claude Code writes on an API error) between the two real messages.
+const SYN = path.join(FX, 'session-synthetic.jsonl');
+
+test('count: a zero-token <synthetic> message costs nothing and keeps the total priced', () => {
+  const t = parseTranscript(fs.readFileSync(SYN, 'utf8'), SYN, JSON.parse(fs.readFileSync(PRICES, 'utf8')));
+  assert.equal(t.messages, 3);
+  assert.equal(t.tokens, 3815);
+  assert.equal(t.cost_usd, 0.014075);
+  assert.deepEqual(t.unpriced, []);
+});
+
+test('count: an unpriced message with tokens still makes the cost unknown', () => {
+  const text = fs.readFileSync(SYN, 'utf8').replace('"input_tokens":0,"output_tokens":0', '"input_tokens":0,"output_tokens":1');
+  const t = parseTranscript(text, SYN, JSON.parse(fs.readFileSync(PRICES, 'utf8')));
+  assert.equal(t.tokens, 3816);
+  assert.equal(t.cost_usd, null);
+  assert.deepEqual(t.unpriced, ['<synthetic>']);
+});
+
+test('record: a zero-token message does not poison later records of the session', () => {
+  const dir = tmp();
+  const tr = path.join(dir, 'transcript.jsonl');
+  const lines = fs.readFileSync(SYN, 'utf8').split('\n').filter(Boolean);
+  const cfg = writeConfig(dir, 'version: 1\nbudgets:\n  per_day_usd: 5\ntimezone: UTC\n');
+  const rec1 = (n, now) => {
+    fs.writeFileSync(tr, `${lines.slice(0, n).join('\n')}\n`);
+    const r = run(['record', '--transcript', tr, '--ticket', 'EX-1', '--role', 'worker', '--prices', PRICES, '--run-folder', dir, '--now', now, '--json']);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal(rec1(5, '2026-11-10T09:10:00Z').cost_usd, 0.01055); // msg_0001
+  const second = rec1(6, '2026-11-10T09:11:00Z'); // only the synthetic message is new
+  assert.equal(second.tokens, 0);
+  assert.equal(second.cost_usd, 0);
+  assert.equal(rec1(lines.length, '2026-11-10T09:20:00Z').cost_usd, 0.003525); // msg_0002
+  const r = run(['report', '--run-folder', dir, '--config', cfg, '--date', '2026-11-10', '--json']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.day.cost_known, true);
+  assert.equal(out.day.cost_usd, 0.014075);
+  assert.equal(out.status, 'under');
+});
+
 test('count: text output names the totals', () => {
   const r = run(['count', '--transcript', MAIN]);
   assert.equal(r.status, 0, r.stderr);

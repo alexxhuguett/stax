@@ -104,6 +104,8 @@ export function readPrices(file) {
 
 /** Cost in USD of one message's usage, or null when its model has no price. */
 function messageCost(m, prices) {
+  // A message with no tokens (e.g. a <synthetic> API-error message) costs nothing, priced or not.
+  if (COUNT_FIELDS.every((k) => m[k] === 0)) return 0;
   const p = prices && Object.hasOwn(prices, m.model) ? prices[m.model] : null;
   if (!p) return null;
   let write = m.cache_write_tokens * p.cache_write;

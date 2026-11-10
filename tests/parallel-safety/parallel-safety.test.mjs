@@ -220,6 +220,7 @@ test('CLI: plain-files folder, text report', () => {
   assert.match(r.stdout, /may start now: EX-3\n/);
   assert.match(r.stdout, /EX-10: parallel limit reached/);
   assert.match(r.stdout, /EX-4: blocker EX-2 is in progress/);
+  assert.match(r.stdout, /sequenced \(overlap ordered by blocked_by, not a conflict\): EX-2 and EX-4\n/);
   assert.match(r.stdout, /plan: OK/);
 });
 

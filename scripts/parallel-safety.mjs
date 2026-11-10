@@ -309,6 +309,9 @@ export function formatReport(r) {
   pairs('wave overlaps', r.overlaps, (o) => `wave ${o.wave}: ${o.tickets.join(' and ')} both own ${o.paths.map(([a, b]) => (a === b ? a : `${a} / ${b}`)).join(', ')}`);
   pairs('surface conflicts', r.surface_conflicts, (o) => `wave ${o.wave}: ${o.tickets.join(' and ')} share surface "${o.surface}"`);
   pairs('running conflicts', r.running_conflicts, (o) => `${o.tickets.join(' and ')} hold work at once: ${[...o.paths.map(([a, b]) => (a === b ? a : `${a} / ${b}`)), ...(o.surface ? [`surface "${o.surface}"`] : [])].join(', ')}`);
+  if (r.sequenced.length) {
+    lines.push(`sequenced (overlap ordered by blocked_by, not a conflict): ${r.sequenced.map((o) => o.tickets.join(' and ')).join(', ')}`);
+  }
   lines.push(`may start now: ${r.may_start.length ? r.may_start.join(', ') : 'none'}`);
   if (r.not_startable.length) {
     lines.push('ready but not startable:');
