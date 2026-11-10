@@ -51,8 +51,9 @@ so your own verdict never counts.
 
 ## Steps
 
-1. **Read the brief.** `get ID`. Read the project's `CLAUDE.md`, its start-here note
-   (`read start-here`; if the project has none, the reading order `CLAUDE.md` gives) and
+1. **Read the brief.** `get ID`. Read the project's agent instructions file (for
+   example `CLAUDE.md` or `AGENTS.md`), its start-here note (`read start-here`; if the
+   project has none, the reading order the instructions file gives) and
    every decision and doc the brief's References name, so that you build to what was
    decided, not to what seems likely.
 2. **Check the brief** against [brief-checks.md](brief-checks.md). Any failed check:
@@ -69,7 +70,7 @@ so your own verdict never counts.
    into your worktree. Never `git add` them: they may hold credentials.
 6. **Baseline check on clean code**, before any change: the Doctor and the fast formal
    checks from the project's verify skill (`verify_skill` in settings; for a repo
-   without one, the check command its `CLAUDE.md` or README names; if neither names
+   without one, the check command its instructions file or README names; if neither names
    one, stop and report rather than invent a baseline). If it fails, stop
    (step 13) with the reason "integration branch broken: <failing check>", so that your
    work is not blamed for it and the coordinator starts a fix.
