@@ -1,15 +1,16 @@
-#!/usr/bin/env node
-// scrub-writes: keeps secrets out of the run folder (evidence bundles, logs, the run log).
-// Write and Edit into the run folder are rewritten with the secrets redacted; a Bash
-// command that names the run folder and carries a secret is blocked. Rules, patterns and
-// limits: hooks/scrub/README.md. Safety hook: fails closed.
+// scrub-writes, the work: keeps secrets out of the run folder (evidence bundles, logs,
+// the run log). Write and Edit into the run folder are rewritten with the secrets
+// redacted; a Bash command that names the run folder and carries a secret is blocked.
+// Rules, patterns and limits: hooks/scrub/README.md. Safety hook: fails closed.
+//
+// The registered command is scrub-writes.mjs, a wrapper with no imports that loads this
+// file inside a try/catch, so even a failed import blocks (exit 2).
 //
 // Event: PreToolUse. Matcher: ^(Write|Edit|Bash)$
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../scripts/lib/yaml.mjs';
 import { scrub, loadDomainPatterns } from '../../scripts/scrub.mjs';
 import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
@@ -29,21 +30,74 @@ function expandHome(p, home) {
   return p === '~' || p.startsWith('~/') ? home + p.slice(1) : p;
 }
 
+/** The file's text, or null when it doesn't exist. Any other read error throws. */
+function readIfExists(file, deps) {
+  try {
+    return deps.readFile(file);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw new Error(`cannot read ${file}: ${err && err.message ? err.message : err}`);
+  }
+}
+
+/**
+ * The repo around cwd, found by reading `.git` upwards (no git process): `top` is the
+ * checkout cwd is in (a worktree or the main checkout) and `main` the main checkout,
+ * whose folder name is the project's repo name (docs/contracts/config.md). null outside
+ * a repo.
+ */
+export function findRepo(cwd, deps) {
+  let dir = path.resolve(cwd);
+  for (;;) {
+    const dotGit = path.join(dir, '.git');
+    let text = null;
+    try {
+      text = deps.readFile(dotGit);
+    } catch (err) {
+      if (err && err.code === 'EISDIR') return { top: dir, main: dir };
+      if (!err || err.code !== 'ENOENT') throw new Error(`cannot read ${dotGit}: ${err && err.message ? err.message : err}`);
+    }
+    if (text !== null) {
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+      if (!m) throw new Error(`${dotGit} is a file without a "gitdir:" line`);
+      const gitdir = path.resolve(dir, m[1]);
+      const common = readIfExists(path.join(gitdir, 'commondir'), deps);
+      // A worktree names its common dir (<main>/.git); a submodule has none and is its own repo.
+      return { top: dir, main: common === null ? dir : path.dirname(path.resolve(gitdir, common.trim())) };
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * The project settings file that applies, per the lookup order in config.md:
+ * <repo>/.stax/config.yml, else <config dir>/stax/projects/<repo>.yml. Outside a repo,
+ * <cwd>/.stax/config.yml. Returns { file, text } or null when neither exists.
+ */
+export function projectSettings(cwd, deps) {
+  const repo = findRepo(cwd, deps);
+  const candidates = repo
+    ? [path.join(repo.top, PROJECT_CONFIG), path.join(configDir(deps.env, deps.homedir()), 'stax', 'projects', `${path.basename(repo.main)}.yml`)]
+    : [path.join(cwd, PROJECT_CONFIG)];
+  for (const file of candidates) {
+    const text = readIfExists(file, deps);
+    if (text !== null) return { file, text };
+  }
+  return null;
+}
+
 /**
  * The folders whose writes are scrubbed: <config dir>/stax/runs, and `run_folder` from the
- * repo's .stax/config.yml when it sets one. Throws when that file exists but can't be used.
+ * project settings when they set one. Throws when the settings file can't be used.
  */
 export function protectedRoots(cwd, deps) {
   const home = deps.homedir();
   const roots = [path.resolve(configDir(deps.env, home), 'stax', 'runs')];
-  const file = path.join(cwd, PROJECT_CONFIG);
-  let text = null;
-  try {
-    text = deps.readFile(file);
-  } catch (err) {
-    if (!err || err.code !== 'ENOENT') throw new Error(`cannot read ${file}: ${err && err.message ? err.message : err}`);
-  }
-  if (text !== null) {
+  const settings = projectSettings(cwd, deps);
+  if (settings !== null) {
+    const { file, text } = settings;
     let data;
     try {
       data = parseYaml(text);
@@ -125,6 +179,7 @@ export const defaultDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runHook(NAME, handle, defaultDeps);
+/** The command-line run, called by the scrub-writes.mjs wrapper. Returns the exit code. */
+export function main() {
+  return runHook(NAME, handle, defaultDeps);
 }

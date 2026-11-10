@@ -12,11 +12,35 @@ The bundler scrubs the whole bundle again before the summary is printed, as a se
 
 ## Registration (done in `hooks/hooks.json` by T40)
 
-| Hook | Event | Matcher | Command |
-|---|---|---|---|
-| scrub-writes | `PreToolUse` | `^(Write\|Edit\|Bash)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/scrub/scrub-writes.mjs"` |
+| Hook | Event | Matcher | Command | Handler fields |
+|---|---|---|---|---|
+| scrub-writes | `PreToolUse` | `^(Write\|Edit\|Bash)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/scrub/scrub-writes.mjs"` | `"onFailure": "block"` |
 
-The matcher is an anchored regular expression so that tools such as `BashOutput` stay out.
+```json
+{
+  "matcher": "^(Write|Edit|Bash)$",
+  "hooks": [
+    {
+      "type": "command",
+      "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/scrub/scrub-writes.mjs\"",
+      "onFailure": "block"
+    }
+  ]
+}
+```
+
+- The matcher is an anchored regular expression so that tools such as `BashOutput` stay
+  out.
+- **`"onFailure": "block"` is required.** Per the Claude Code hooks reference, a PreToolUse
+  hook that can't start, exits with a code other than 0 or 2, times out or prints invalid
+  JSON is a non-blocking error, and the write goes ahead unscrubbed, unless the handler sets
+  `"onFailure": "block"`. That needs Claude Code v2.1.295 or later.
+- **Two layers of fail-closed.** `scrub-writes.mjs` is a wrapper with no imports. It loads
+  `handler.mjs` inside a try/catch and exits 2 on any failure: a missing or broken module, a
+  throw, an unhandled error or an unexpected exit code. `onFailure` covers what the wrapper
+  can't catch: node not starting, a syntax error in the wrapper itself, a timeout.
+- **Runtime.** Every built-in pattern runs in linear time, so a 300 KB line takes
+  milliseconds (tested). Leave `timeout` at its default.
 
 ## Scrub or block
 
@@ -47,7 +71,12 @@ this hook should rewrite Write and Edit.
 ## What counts as the run folder
 
 - `<config dir>/stax/runs/` (config dir is `$CLAUDE_CONFIG_DIR`, else `~/.claude`);
-- `run_folder` from the repo's `.stax/config.yml`, when it sets one;
+- `run_folder` from the project settings, when they set one. The lookup order is the one in
+  `docs/contracts/config.md`: `<repo>/.stax/config.yml`, else
+  `<config dir>/stax/projects/<repo>.yml`, where `<repo>` is the folder name of the main
+  checkout. The hook finds the main checkout by reading `.git` upwards from `cwd`,
+  following a worktree's `gitdir:` and `commondir`, without running git. Outside a repo it
+  reads `<cwd>/.stax/config.yml`.
 - any path containing `/stax/runs/`.
 
 Write and Edit are checked on `file_path` (resolved against the payload's `cwd`). Bash is
@@ -80,6 +109,12 @@ the header name, the URL scheme) is kept.
 Token prefixes count only at the start of a word, so `desk-lamp` is not an `sk-` key.
 Overlapping matches merge into one redaction, so no part of a secret survives.
 
+Every pattern runs in linear time. `secret-assignment` is a scan in code from each `=`,
+because a single regular expression for it backtracked super-linearly on long runs of name
+characters. `email` skips the user part of a URL by looking back at most 256 characters
+for `://`. A longer user part is treated as an address, which only redacts more. Tests
+compare both rewrites with the original expressions on 20,000 random short inputs.
+
 **Never redacted** (tested): commit SHAs of 7 to 40 hex characters, UUIDs, dates and
 timestamps, versions, file paths and test names, unless they contain one of the shapes
 above (a test name with `API_KEY=value` in it is still redacted).
@@ -87,7 +122,9 @@ above (a test name with `API_KEY=value` in it is still redacted).
 **Extra patterns** come from `secret_patterns` in `<config dir>/stax/domain.yml`, added on
 top of this list, never replacing it. Each entry has a `name` (lowercase letters, digits,
 hyphens, not a built-in id) and a `pattern` (a JavaScript regular expression,
-case-sensitive, that must not match empty text). Quote patterns with single quotes, since
+case-sensitive, that must not match empty text). Keep extra patterns linear: no nested or
+overlapping repeats such as `(a+)+` or `[a-z]*x[a-z]*=`. A slow pattern can make the hook
+time out, which blocks the write under `onFailure: "block"`. Quote patterns with single quotes, since
 double quotes in the stax YAML subset only allow `\"`, `\\`, `\n` and `\t` escapes:
 
 ```yaml

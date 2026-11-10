@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { handle, protectedRoots } from '../../hooks/scrub/scrub-writes.mjs';
+import { handle, protectedRoots, findRepo, projectSettings } from '../../hooks/scrub/handler.mjs';
 import { runHook } from '../../hooks/scrub/run.mjs';
 import { EXIT_ALLOW, EXIT_BLOCK } from '../../hooks/scrub/constants.mjs';
 
@@ -189,4 +189,146 @@ test('runtime: well under a second per call', () => {
   const s0 = Date.now();
   spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: TOKEN })), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: CONFIG } });
   assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+});
+
+// ---- The wrapper fails closed even when the hook can't load ----
+
+const WRAPPER_SRC = fs.readFileSync(HOOK, 'utf8');
+
+function wrapperWith(handlerSource) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-scrub-wrapper-'));
+  fs.writeFileSync(path.join(dir, 'scrub-writes.mjs'), WRAPPER_SRC);
+  if (handlerSource !== null) fs.writeFileSync(path.join(dir, 'handler.mjs'), handlerSource);
+  return path.join(dir, 'scrub-writes.mjs');
+}
+
+const WRITE_INPUT = JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: TOKEN }));
+
+test('the wrapper has no static imports', () => {
+  assert.doesNotMatch(WRAPPER_SRC, /^\s*import\s/m);
+});
+
+test('crash path 3: a missing module exits 2', () => {
+  for (const src of [null, "import './does-not-exist.mjs';\nexport function main() { return 0; }\n"]) {
+    const r = spawnSync(process.execPath, [wrapperWith(src)], { input: WRITE_INPUT, encoding: 'utf8' });
+    assert.equal(r.status, EXIT_BLOCK, String(src));
+    assert.match(r.stderr, /scrub-writes: blocked because the hook failed \(safety hooks fail closed\)/);
+    assert.equal(r.stdout, '');
+  }
+});
+
+test('crash path 4: a throw at load, in main, later, or an odd exit code exits 2', () => {
+  const sources = [
+    "throw new Error('broken at load');\n",
+    "export function main() { throw new Error('broken in main'); }\n",
+    "export function main() { setTimeout(() => { throw new Error('broken later'); }, 1); return 0; }\n",
+    "export function main() { Promise.reject(new Error('rejected later')); return 0; }\n",
+    'export function main() { return 1; }\n',
+    'export const notMain = 1;\n',
+  ];
+  for (const src of sources) {
+    const r = spawnSync(process.execPath, [wrapperWith(src)], { input: WRITE_INPUT, encoding: 'utf8' });
+    assert.equal(r.status, EXIT_BLOCK, src);
+    assert.match(r.stderr, /fail closed/, src);
+  }
+});
+
+// ---- Project settings lookup (config.md order) ----
+
+function repoLayout() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-scrub-repo-'));
+  const main = path.join(root, 'example-app');
+  const wt = path.join(root, 'wt', 'acme-12');
+  fs.mkdirSync(path.join(main, '.git', 'worktrees', 'acme-12'), { recursive: true });
+  fs.writeFileSync(path.join(main, '.git', 'worktrees', 'acme-12', 'commondir'), '../..\n');
+  fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(main, '.git', 'worktrees', 'acme-12')}\n`);
+  const config = path.join(root, 'config');
+  fs.mkdirSync(path.join(config, 'stax', 'projects'), { recursive: true });
+  return { root, main, wt, config };
+}
+
+function realDeps(config) {
+  return { env: { CLAUDE_CONFIG_DIR: config }, homedir: () => HOME, cwd: () => '/', readFile: (p) => fs.readFileSync(p, 'utf8') };
+}
+
+test('findRepo finds the main checkout from a worktree, and from the main checkout', () => {
+  const { main, wt, config } = repoLayout();
+  assert.deepEqual(findRepo(path.join(wt, 'src'), realDeps(config)), { top: wt, main });
+  assert.deepEqual(findRepo(main, realDeps(config)), { top: main, main });
+});
+
+test('run_folder from <config dir>/stax/projects/<repo>.yml is protected', () => {
+  const { root, wt, config } = repoLayout();
+  const custom = path.join(root, 'custom-runs');
+  fs.writeFileSync(path.join(config, 'stax', 'projects', 'example-app.yml'), `version: 1\nrun_folder: ${custom}\n`);
+  const d = realDeps(config);
+  assert.equal(projectSettings(path.join(wt, 'src'), d).file, path.join(config, 'stax', 'projects', 'example-app.yml'));
+  assert.ok(protectedRoots(wt, d).includes(custom));
+  const r = handle(payload('Write', { file_path: path.join(custom, 'run-log.md'), content: TOKEN }, wt), d);
+  assert.equal(r.decision, 'rewrite');
+});
+
+test('the repo file wins over the projects file', () => {
+  const { root, wt, config } = repoLayout();
+  fs.writeFileSync(path.join(config, 'stax', 'projects', 'example-app.yml'), `version: 1\nrun_folder: ${path.join(root, 'from-projects')}\n`);
+  fs.mkdirSync(path.join(wt, '.stax'));
+  fs.writeFileSync(path.join(wt, '.stax', 'config.yml'), `version: 1\nrun_folder: ${path.join(root, 'from-repo')}\n`);
+  const roots = protectedRoots(wt, realDeps(config));
+  assert.ok(roots.includes(path.join(root, 'from-repo')));
+  assert.ok(!roots.includes(path.join(root, 'from-projects')));
+});
+
+test('a broken projects file blocks protected writes', () => {
+  const { wt, config } = repoLayout();
+  fs.writeFileSync(path.join(config, 'stax', 'projects', 'example-app.yml'), 'run_folder: [x]\n');
+  assert.throws(() => handle(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: 'x' }, wt), realDeps(config)));
+});
+
+// ---- Runtime on pathological input: every pattern is linear ----
+
+const SIZE = 300 * 1024;
+const fill = (s) => s.repeat(Math.ceil(SIZE / s.length)).slice(0, SIZE);
+function b64url(n) {
+  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let x = 7;
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    out += abc[x % 64];
+  }
+  return out;
+}
+
+test('runtime: a 300 KB line of each pathological shape runs well under a second through the hook', () => {
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: CONFIG };
+  const shapes = {
+    'my-token-value-': fill('my-token-value-'),
+    'key.': fill('key.'),
+    base64url: b64url(SIZE),
+    'TOKEN-': fill('TOKEN-'),
+    'a:': fill('a:'),
+    'eyJa.': fill('eyJa.'),
+    'x://a + :b': `x://a${fill(':b')}`,
+    'a.b@': fill('a.b@'),
+    '@a.': fill('@a.'),
+    'a@ + b.': `a@${fill('b.')}`,
+    '-----BEGIN + A': `-----BEGIN ${fill('A')}`,
+    'KEY="': fill('KEY="'),
+    'a=': fill('a='),
+  };
+  for (const [name, content] of Object.entries(shapes)) {
+    const input = JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'logs', 'big.txt'), content }));
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env, timeout: 10000 });
+    const ms = Date.now() - t0;
+    assert.equal(r.status, EXIT_ALLOW, `${name}: ${r.stderr}`);
+    assert.ok(ms < 1000, `${name}: ${ms} ms`);
+  }
+});
+
+test('pathological shapes are redacted as before', () => {
+  assert.equal(handle(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: fill('my-token-value-') }), deps()).decision, 'allow');
+  const q = handle(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: 'KEY="KEY="KEY="' }), deps());
+  assert.equal(q.updatedInput.content, 'KEY=[REDACTED:secret-assignment]KEY="');
 });
