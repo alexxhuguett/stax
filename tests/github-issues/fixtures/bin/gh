@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+// A fake `gh` for the GitHub Issues adapter tests. It never touches the network: it
+// reads and writes one JSON state file ($FAKE_GH_STATE), records every call in
+// `state.calls`, and answers the subset of gh commands the adapter uses, with the
+// output shapes of gh 2.96. Anything else exits 1 with "fake gh: unsupported".
+//
+// State keys: repo, login, clock (ISO, the server time given to the next comment),
+// tick_ms, auth_ok, has_issues, labels [names], next_issue, next_comment,
+// issues { "<n>": { number, title, body, labels [names], state, stateReason,
+// assignees [logins], parent (number|null), blockedBy [numbers], comments [REST] } },
+// checks { "<target>": { exit, stdout, stderr } }, check_runs { "<sha>": [runs] },
+// barrier { need, arrived } (issue comment waits until `need` callers arrived),
+// inject_before_comment [{ issue, login, body }] (posted just before the next comment
+// on that issue, as if another writer got there first).
+
+import fs from 'node:fs';
+
+const STATE = process.env.FAKE_GH_STATE;
+if (!STATE) {
+  process.stderr.write('fake gh: FAKE_GH_STATE is not set\n');
+  process.exit(1);
+}
+const LOCK = `${STATE}.lock`;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function withState(fn) {
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      fs.mkdirSync(LOCK);
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST' || Date.now() > deadline) throw err;
+      sleep(5);
+    }
+  }
+  try {
+    const state = JSON.parse(fs.readFileSync(STATE, 'utf8'));
+    const out = fn(state);
+    fs.writeFileSync(STATE, JSON.stringify(state, null, 2));
+    return out;
+  } finally {
+    fs.rmdirSync(LOCK);
+  }
+}
+
+class Fail extends Error {
+  constructor(message, code = 1) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function opts(args, flags, bools = []) {
+  const o = { _: [] };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (bools.includes(a)) o[a] = true;
+    else if (flags.includes(a)) {
+      if (args[i + 1] === undefined) throw new Fail(`flag needs an argument: ${a}`);
+      (o[a] ||= []).push(args[++i]);
+    } else if (a.startsWith('-')) throw new Fail(`fake gh: unsupported flag ${a}`);
+    else o._.push(a);
+  }
+  return o;
+}
+const one = (o, f) => (o[f] ? o[f][o[f].length - 1] : undefined);
+
+function checkRepo(state, o) {
+  const repo = one(o, '--repo');
+  if (repo !== state.repo) throw new Fail(`GraphQL: Could not resolve to a Repository with the name '${repo}'.`);
+}
+
+function issueOf(state, n) {
+  const issue = state.issues[String(n)];
+  if (!issue) throw new Fail(`GraphQL: Could not resolve to an issue or pull request with the number of ${n}.`);
+  return issue;
+}
+
+const ISSUE_JSON = ['number', 'title', 'body', 'labels', 'state', 'stateReason', 'assignees', 'parent', 'blockedBy', 'url', 'subIssues'];
+
+function link(state, n) {
+  const i = issueOf(state, n);
+  return { id: `I_${n}`, number: i.number, title: i.title, url: `https://github.com/${state.repo}/issues/${n}`, state: i.state, repository: { nameWithOwner: state.repo } };
+}
+
+function exportIssue(state, issue, fields) {
+  const out = {};
+  for (const f of fields) {
+    if (!ISSUE_JSON.includes(f)) throw new Fail(`Unknown JSON field: "${f}"`);
+    if (f === 'labels') out.labels = issue.labels.map((name) => ({ id: `L_${name}`, name, description: '', color: 'ededed' }));
+    else if (f === 'assignees') out.assignees = issue.assignees.map((login) => ({ id: `U_${login}`, login, name: '' }));
+    else if (f === 'parent') out.parent = issue.parent == null ? null : link(state, issue.parent);
+    else if (f === 'blockedBy') out.blockedBy = { nodes: issue.blockedBy.map((b) => link(state, b)), totalCount: issue.blockedBy.length };
+    else if (f === 'subIssues') {
+      const kids = Object.values(state.issues).filter((i) => i.parent === issue.number).map((i) => link(state, i.number));
+      out.subIssues = { nodes: kids, totalCount: kids.length };
+    } else if (f === 'url') out.url = `https://github.com/${state.repo}/issues/${issue.number}`;
+    else out[f] = issue[f] ?? null;
+  }
+  return out;
+}
+
+function readStdin() {
+  return fs.readFileSync(0, 'utf8');
+}
+
+function bodyFrom(o) {
+  const f = one(o, '--body-file');
+  if (f === '-') return readStdin();
+  if (f) return fs.readFileSync(f, 'utf8');
+  const b = one(o, '--body');
+  if (b === undefined) throw new Fail('fake gh: a body is required');
+  return b;
+}
+
+function addComment(state, issue, login, body) {
+  const id = state.next_comment++;
+  issue.comments.push({ id, user: { login }, created_at: state.clock, body });
+  state.clock = new Date(Date.parse(state.clock) + (state.tick_ms ?? 1000)).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return id;
+}
+
+function waitAtBarrier() {
+  const need = withState((s) => {
+    if (!s.barrier) return 0;
+    s.barrier.arrived += 1;
+    return s.barrier.need;
+  });
+  if (!need) return;
+  const deadline = Date.now() + 10000;
+  while (withState((s) => s.barrier.arrived) < need) {
+    if (Date.now() > deadline) throw new Fail('fake gh: barrier timed out');
+    sleep(10);
+  }
+}
+
+function issueCmd(sub, args) {
+  if (sub === 'view') {
+    const o = opts(args, ['--repo', '--json']);
+    return withState((s) => {
+      checkRepo(s, o);
+      if (!one(o, '--json')) throw new Fail('fake gh: view needs --json');
+      return JSON.stringify(exportIssue(s, issueOf(s, o._[0]), one(o, '--json').split(',')));
+    });
+  }
+  if (sub === 'list') {
+    const o = opts(args, ['--repo', '--state', '--label', '--limit', '--json']);
+    return withState((s) => {
+      checkRepo(s, o);
+      const want = (one(o, '--state') || 'open').toUpperCase();
+      const labels = o['--label'] || [];
+      const limit = Number(one(o, '--limit') || 30);
+      const list = Object.values(s.issues)
+        .filter((i) => want === 'ALL' || i.state === want)
+        .filter((i) => labels.every((l) => i.labels.includes(l)))
+        .sort((a, b) => b.number - a.number)
+        .slice(0, limit);
+      return JSON.stringify(list.map((i) => exportIssue(s, i, one(o, '--json').split(','))));
+    });
+  }
+  if (sub === 'create') {
+    const o = opts(args, ['--repo', '--title', '--body-file', '--body', '--label', '--parent', '--blocked-by']);
+    const body = bodyFrom(o);
+    return withState((s) => {
+      checkRepo(s, o);
+      for (const l of o['--label'] || []) if (!s.labels.includes(l)) throw new Fail(`could not add label: '${l}' not found`);
+      const n = s.next_issue++;
+      const parent = one(o, '--parent');
+      if (parent) issueOf(s, parent);
+      const blockedBy = (one(o, '--blocked-by') || '').split(',').filter(Boolean).map(Number);
+      for (const b of blockedBy) issueOf(s, b);
+      s.issues[String(n)] = {
+        number: n, title: one(o, '--title'), body, labels: [...(o['--label'] || [])], state: 'OPEN', stateReason: null,
+        assignees: [], parent: parent ? Number(parent) : null, blockedBy, comments: [],
+      };
+      return `https://github.com/${s.repo}/issues/${n}`;
+    });
+  }
+  if (sub === 'edit') {
+    const o = opts(args, ['--repo', '--add-label', '--remove-label', '--add-assignee', '--remove-assignee']);
+    return withState((s) => {
+      checkRepo(s, o);
+      const issue = issueOf(s, o._[0]);
+      for (const l of o['--add-label'] || []) {
+        if (!s.labels.includes(l)) throw new Fail(`'${l}' not found`);
+        if (!issue.labels.includes(l)) issue.labels.push(l);
+      }
+      for (const l of o['--remove-label'] || []) issue.labels = issue.labels.filter((x) => x !== l);
+      const who = (v) => (v === '@me' ? s.login : v);
+      for (const a of o['--add-assignee'] || []) if (!issue.assignees.includes(who(a))) issue.assignees.push(who(a));
+      for (const a of o['--remove-assignee'] || []) issue.assignees = issue.assignees.filter((x) => x !== who(a));
+      return `https://github.com/${s.repo}/issues/${issue.number}`;
+    });
+  }
+  if (sub === 'comment') {
+    const o = opts(args, ['--repo', '--body-file', '--body']);
+    const body = bodyFrom(o);
+    waitAtBarrier();
+    return withState((s) => {
+      checkRepo(s, o);
+      const issue = issueOf(s, o._[0]);
+      const injected = (s.inject_before_comment || []).filter((c) => String(c.issue) === String(issue.number));
+      s.inject_before_comment = (s.inject_before_comment || []).filter((c) => String(c.issue) !== String(issue.number));
+      for (const c of injected) addComment(s, issue, c.login, c.body);
+      const id = addComment(s, issue, s.login, body);
+      return `https://github.com/${s.repo}/issues/${issue.number}#issuecomment-${id}`;
+    });
+  }
+  if (sub === 'close') {
+    const o = opts(args, ['--repo', '--reason', '--comment']);
+    return withState((s) => {
+      checkRepo(s, o);
+      const issue = issueOf(s, o._[0]);
+      const reason = one(o, '--reason') || 'completed';
+      if (!['completed', 'not planned', 'duplicate'].includes(reason)) throw new Fail(`invalid reason ${reason}`);
+      issue.state = 'CLOSED';
+      issue.stateReason = reason.toUpperCase().replace(' ', '_');
+      return '';
+    });
+  }
+  throw new Fail(`fake gh: unsupported command issue ${sub}`);
+}
+
+function apiCmd(args) {
+  const o = opts(args, [], ['--paginate', '--slurp']);
+  const endpoint = o._[0] || '';
+  return withState((s) => {
+    let m = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(endpoint);
+    if (m) {
+      if (m[1] !== s.repo) throw new Fail('HTTP 404: Not Found');
+      const comments = issueOf(s, m[2]).comments;
+      if (!o['--slurp']) return JSON.stringify(comments.slice(0, 30));
+      const pages = [];
+      for (let i = 0; i < comments.length; i += 2) pages.push(comments.slice(i, i + 2));
+      return JSON.stringify(pages.length ? pages : [[]]);
+    }
+    m = /^repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]+)\/check-runs$/.exec(endpoint);
+    if (m) {
+      const runs = (s.check_runs || {})[m[2]];
+      if (!runs) throw new Fail('HTTP 422: No commit found for SHA');
+      return JSON.stringify([{ total_count: runs.length, check_runs: runs }]);
+    }
+    throw new Fail(`fake gh: unsupported api endpoint ${endpoint}`);
+  });
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  withState((s) => {
+    (s.calls ||= []).push(argv);
+  });
+  const [cmd, sub, ...rest] = argv;
+  if (cmd === 'issue') return issueCmd(sub, rest);
+  if (cmd === 'api') return apiCmd([sub, ...rest]);
+  if (cmd === 'auth' && sub === 'status') {
+    return withState((s) => {
+      if (!s.auth_ok) throw new Fail('You are not logged into any GitHub hosts. To log in, run: gh auth login', 4);
+      return `github.com\n  Logged in to github.com account ${s.login}`;
+    });
+  }
+  if (cmd === 'repo' && sub === 'view') {
+    const o = opts(rest, ['--json']);
+    return withState((s) => {
+      if (o._[0] !== s.repo) throw new Fail(`GraphQL: Could not resolve to a Repository with the name '${o._[0]}'.`);
+      return JSON.stringify({ nameWithOwner: s.repo, hasIssuesEnabled: s.has_issues !== false });
+    });
+  }
+  if (cmd === 'label' && sub === 'list') {
+    const o = opts(rest, ['--repo', '--search', '--limit', '--json']);
+    return withState((s) => {
+      checkRepo(s, o);
+      const q = one(o, '--search') || '';
+      return JSON.stringify(s.labels.filter((l) => l.includes(q)).map((name) => ({ name })));
+    });
+  }
+  if (cmd === 'label' && sub === 'create') {
+    const o = opts(rest, ['--repo', '--color', '--description'], ['--force']);
+    return withState((s) => {
+      checkRepo(s, o);
+      const name = o._[0];
+      if (s.labels.includes(name) && !o['--force']) throw new Fail(`label with name "${name}" already exists; use \`--force\` to update its color and description`);
+      if (!s.labels.includes(name)) s.labels.push(name);
+      return '';
+    });
+  }
+  if (cmd === 'pr' && sub === 'checks') {
+    const o = opts(rest, ['--repo', '--json']);
+    const r = withState((s) => {
+      checkRepo(s, o);
+      return (s.checks || {})[o._[0]];
+    });
+    if (!r) throw new Fail(`no pull requests found for branch "${o._[0]}"`);
+    if (r.stderr) process.stderr.write(r.stderr);
+    if (r.stdout) process.stdout.write(r.stdout);
+    process.exit(r.exit);
+  }
+  throw new Fail(`fake gh: unsupported command ${argv.slice(0, 2).join(' ')}`);
+}
+
+try {
+  const out = main();
+  if (out) process.stdout.write(`${out}\n`);
+} catch (err) {
+  process.stderr.write(`${err.message}\n`);
+  process.exit(err instanceof Fail ? err.code : 1);
+}
