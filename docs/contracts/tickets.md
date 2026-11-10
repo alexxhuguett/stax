@@ -125,8 +125,10 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    read from the lock (`claim` fails with "lock busy after retry", `verbs.md`).
 6. **Claim:** allowed when the ticket is ready, or when it is `in progress` and its lease
    has expired (see Staleness). Sets the claim fields, `state: in progress` and appends a
-   `claimed` milestone; a takeover adds the old holder (`claimed: t/ACME-12-search-box,
-   took over from t/ACME-12-search-box, lease expired 2026-11-10T11:20Z`). A live claim
+   `claimed` milestone. A claim on an expired lease is a takeover, and its milestone names
+   the previous holder and when the lease expired (`claimed: t/ACME-12-search-box,
+   takeover from t/ACME-12-search-box, lease expired 2026-11-10T11:20Z`); a worker
+   restarted from its branch usually has the same holder. A live claim
    held by another holder fails loudly. A claim by the current holder renews the lease and
    succeeds. After writing, the claim re-reads the file and fails if `claimed_by` is not
    its holder.
