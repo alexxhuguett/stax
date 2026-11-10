@@ -90,18 +90,60 @@ Any other transition is rejected. Leaving `in progress`, `verifying` or `paused`
 ticket is never claimed.
 
 ## Claiming
-1. **Lock:** create `<id>.lock` with exclusive create (fails if it exists). It holds one
-   line, `<holder> <timestamp>`. Every frontmatter write (claim, heartbeat, set state,
-   log) takes the lock, re-reads the file, checks, writes, and removes the lock. A lock
-   older than 60 seconds is abandoned and may be removed.
-2. **Claim:** allowed when the ticket is ready, or `in progress` with a stale lease (the
-   coordinator restarting it from its branch). Sets the claim fields, `state: in progress`
-   and appends a `claimed` milestone. A live claim held by another holder fails loudly.
-3. **Lease and heartbeat:** every heartbeat sets `heartbeat_at` to now and `lease_until`
-   to now + 1 hour. Workers heartbeat about every 15 minutes during long steps; logging a
-   milestone counts as a heartbeat.
-4. **Stale:** `now > lease_until` **and** the coordinator cannot see the worker running.
-   Both must hold. Paused, verifying and blocked tickets are never stale.
+The lock is a short mutex around each frontmatter write; the lease lives in the
+frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files.
+
+1. **Holder:** a string matching `[A-Za-z0-9._/-]+`, no spaces. A worker's holder is its
+   ticket branch (`t/ACME-12-search-box`); writes by the coordinator use `coordinator`;
+   writes the owner makes through the script use `owner`.
+2. **Lock file:** `<tickets folder>/<id>.lock`, created with exclusive create (Node
+   `fs.openSync(path, 'wx')`; fails if it exists). It holds exactly one line,
+   `<holder> <timestamp>\n`, the timestamp in UTC with seconds (`2026-11-10T09:05:12Z`).
+   Every frontmatter write (claim, heartbeat, set state, log) takes the lock, re-reads the
+   ticket file, checks, writes the file, and removes the lock, also on failure. The work
+   inside the lock takes well under a second.
+3. **Lock age** is now minus the timestamp inside the lock file, not the file's mtime
+   (sync tools and copies change mtimes). A lock whose content is empty or malformed (a
+   writer crashed between create and write) is aged by its mtime instead.
+4. **Abandoned lock:** older than 60 seconds. The next writer re-reads it, removes it only
+   if its content is unchanged, and then retries the exclusive create; it never
+   overwrites a lock in place.
+5. **Retry:** when the lock exists and is not abandoned, retry every 200 ms for at most
+   5 seconds in all, then fail loudly with "lock busy" naming the holder and timestamp
+   read from the lock (`claim` fails with "lock busy after retry", `verbs.md`).
+6. **Claim:** allowed when the ticket is ready, or when it is `in progress` and its lease
+   has expired (see Staleness). Sets the claim fields, `state: in progress` and appends a
+   `claimed` milestone; a takeover adds the old holder (`claimed: t/ACME-12-search-box,
+   took over from t/ACME-12-search-box, lease expired 2026-11-10T11:20Z`). A live claim
+   held by another holder fails loudly. A claim by the current holder renews the lease and
+   succeeds. After writing, the claim re-reads the file and fails if `claimed_by` is not
+   its holder.
+7. **Lease and heartbeat:** every heartbeat sets `heartbeat_at` to now and `lease_until`
+   to now + 1 hour. W3 counts three things as heartbeats, and each renews the lease:
+   - logging a milestone (`log milestone` renews the holder's lease in the same write);
+   - pushing the ticket branch: the worker calls `heartbeat` right after each push (a
+     tracker adapter that sees pushes itself may count them directly);
+   - the light heartbeat, about every 15 minutes during long steps (sent by the
+     heartbeat hook or the worker).
+   A heartbeat by the current holder succeeds even after `lease_until` has passed, as long
+   as nobody has taken the claim over; a heartbeat by anyone else fails, and that worker
+   has lost the claim and stops.
+
+### Staleness (W3)
+W3 makes a claim stale only when **both** hold: no heartbeat for the lease time **and**
+the coordinator can't see the worker running. The two halves are decided by different
+parties:
+- **The script decides "lease expired":** `state: in progress` and now > `lease_until`
+  (no heartbeat for 1 hour). `stale` lists exactly these tickets, with holder,
+  `heartbeat_at` and `lease_until`. It never claims that a worker has stopped, because it
+  can't know.
+- **The coordinator decides "not running":** for each listed ticket it checks its own
+  view of running workers (the background agents it launched). If the worker is still
+  running, it does nothing; the worker's next heartbeat renews the lease. If not, the
+  claim is stale and the coordinator restarts the ticket from its branch: it launches a
+  worker, which calls `claim`. Only the coordinator starts that takeover; workers claim
+  only the tickets the coordinator gave them.
+- Paused, verifying and blocked tickets are never stale, and the script never lists them.
 
 ## Milestone log
 One line per milestone: `- <date or timestamp> <milestone>[: <detail>]`.
