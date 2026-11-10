@@ -22,11 +22,25 @@ section says `Nothing.` Each item is one line, at most two.
 
 | # | Heading | Contents | Data source |
 |---|---|---|---|
-| 1 | `## Needs you` | blocked tickets with their question; asks that went unanswered; plans and follow-ups waiting for approval; budget hits; dev broken | run log `blocked`, `needs-decision`, `budget-hit`, `dev-broken` events; `get` on each ticket for its `blocked_reason` |
+| 1 | `## Needs you` | blocked tickets with their question; asks that went unanswered; approvals (Shape plans and proposed tickets waiting for the owner); budget hits; dev broken | run log `blocked`, `needs-decision`, `budget-hit`, `dev-broken` events; `get` on each ticket for its `blocked_reason`; approvals: see below |
 | 2 | `## Taste to try` | each taste item: what, how to launch it, screenshots | run log `merged` events marked `taste pending`; the `## For the owner` section and screenshots of each `verdict.md` |
 | 3 | `## Merged` | one line per ticket: id, title, evidence link | run log `merged` events; `get` for the title; pointer to the evidence folder |
 | 4 | `## Proposed` | new proposed tickets and their source | run log `proposed` events; `get` for the title |
 | 5 | `## Numbers` | done, verifier failure rate, tokens and cost, slowest step | see below |
+
+Approvals (the "waiting for approval" item of Needs you):
+- **Source:** every ticket id with a `proposed` event in the whole run log (not only since
+  the last digest) and no later `approved` or `dropped` event for the same id; `get` on
+  each confirms it is still `proposed` and gives its title. A parent ticket in that list
+  is a Shape plan waiting for approval (one line, with its child count); a child is a
+  proposed ticket (agent finding or follow-up).
+- The coordinator writes a `proposed` event for every ticket it learns was created as
+  `proposed`: its own follow-ups, verifier and worker findings from hand-off notes, and a
+  Shape plan when `/ax:build` is pointed at a parent still `proposed` (it then stops
+  and asks for approval). A Shape plan the coordinator never sees is not in the
+  digest; `/ax:status` lists open Shape plans (W11).
+- An approval waiting since before the last digest is listed again, marked `(waiting
+  since <date>)`, so nothing waits silently.
 
 Numbers:
 - **Done:** count of `merged` events (taste pending included, shown separately).
