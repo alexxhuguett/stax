@@ -5,18 +5,19 @@
 - Repo created (private). Plugin manifest only; no skills yet.
 - Research done and written up in `research.md`.
 - Principles decided in `decisions.md`.
-- `design-map.md` lists every component to decide. Settled: W1 (operating model),
-  W2 (intake and shaping), W3 (work units and tracking), W4 (planning), W5 (execution), W6 (coordination), W7 (verification), W8 (review
-  and merge), W9 (learning loop), W10 (memory and docs), W11 (human interface), W12 (safety, permissions, cost). Part 1 and Part 2 are done: the design map is complete (P9 deferred until the
-  system is finished and the backlog is done).
+- The design map is complete: W1–W12 (the workflow) and P1–P8 (the plugin) are settled
+  in `decisions.md`. P9 (open-sourcing) is deferred until the system is finished and the
+  backlog is done.
 - Ideas for after the first version are in `backlog.md`.
 
 ## Next
 
 1. Build the first skill: `make-verifier` (generates a project's verification skill), since
    every source agrees verification matters most.
-2. Then the rest of the first version (P2 inventory), then try it on a real project's tickets and measure it (time, tokens, bugs caught by the
+2. Then the rest of the first version (the P2 inventory, agents, hooks, adapters).
+3. Try it on a real project's tickets and measure it (time, tokens, bugs caught by the
    verifier vs found later, interventions); those numbers become the baseline.
+4. After that, the backlog one by one, starting with B11.
 
 ## Open questions
 
