@@ -432,3 +432,22 @@ when work starts.
   from data (W5, B7).
 **Why:** a verifier that can't edit and doesn't see the worker's story stays independent
 (Anthropic, Cognition); a coordinator that never writes code keeps its context small.
+
+## 2026-11-10: P4 hooks (settled)
+- **The hooks:** always-stop (deploys, pushing to main, rewriting dev, deleting data,
+  messages to people → ask); never-read (secret files listed in the domain config → block);
+  repo limits (orgs or repos outside the domain list → block); verifier can't edit (only
+  its evidence folder is writable); no AI attribution (commit, PR and issue text → block);
+  no finish without evidence (hand-off note or `verdict.md` in the right format); secret
+  scrub before evidence or logs are written; session start (start-here note and run state);
+  heartbeat and budget (lease renewal and token count, rate-limited).
+- **Ask vs block:** "ask" for actions that are fine with my OK; Claude Code's own approval
+  prompt is how I give permission mid-conversation, and an agent can't fake it. In an
+  unattended run an unanswered ask blocks the ticket and goes into the digest. "Block" for
+  what must never happen whatever is said in chat. No agent-writable "allowed" flag files.
+- **When a hook crashes:** safety hooks fail closed, convenience hooks (session start,
+  heartbeat) fail open. Every hook script has a test and runs well under a second.
+- **Scripts in the plugin, lists outside it:** never-read files and allowed repos in the
+  domain config; deploy commands and branch names in the project config.
+**Why:** rules that must hold are enforced mechanically, not by instructions; real
+permission has to come from me, through a prompt the agent can't answer itself.

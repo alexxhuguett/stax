@@ -96,7 +96,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 ### P3. Agents ✅
 - Subagent definitions (worker, verifier, reviewer?), their tools and models.
 
-### P4. Hooks ⬜
+### P4. Hooks ✅
 - Which rules are enforced by hooks rather than instructions (e.g. no finishing without
   verification evidence, no AI attribution, session-start context).
 
