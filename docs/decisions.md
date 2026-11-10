@@ -603,3 +603,20 @@ several lines sits between `<!-- cc:begin -->` and `<!-- cc:end -->`. A port to 
 agent replaces exactly those lines (P1). Details in `docs/conventions.md`.
 **Why:** P1 asks for Claude-specific lines to be marked; one fixed marker makes them
 mechanically findable.
+
+## 2026-11-10: Plain-files tickets: evidence, readiness, location
+- **Screenshots:** plain-files tickets get only the ≤15-line verdict summary and a pointer
+  to the bundle in the run folder; trackers with attachments also get the key
+  screenshots (refines W7 "attached to the ticket").
+- **Ready (W3):** a blocker in **taste pending** counts as merged, since its code is on
+  dev. **Exception:** if the dependent ticket has the same `surface` as the blocker, it
+  waits until the taste check is cleared. A **dropped** blocker does not count: the
+  dependent moves to **blocked** with the reason "blocker dropped, needs replanning", so
+  it reaches the digest.
+- **Location:** plain-files tickets live in the main checkout only and are committed by
+  the coordinator to the integration branch. Workers read and update tickets only
+  through the tickets script at the main checkout path, and never commit ticket files on
+  their own branches.
+**Why:** W7 forbids committing evidence; taste on a shared surface must settle before
+the next ticket on it builds (W4); one copy of each ticket avoids divergent state across
+worktrees.
