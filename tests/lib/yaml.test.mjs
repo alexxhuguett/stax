@@ -257,6 +257,12 @@ describe('plain values other YAML readers would type', () => {
     });
   }
 
+  test('bare versions are rejected; quoted versions and 0.1.0-dev stay strings', () => {
+    rejects(['ok: 1', 'version: 0.1.0'], 2, /quote/i);
+    rejects(['ok: 1', 'version: 1.2.3'], 2, /quote/i);
+    assert.deepEqual(y(['a: "0.1.0"', "b: '1.2.3'", 'c: 0.1.0-dev']), { a: '0.1.0', b: '1.2.3', c: '0.1.0-dev' });
+  });
+
   test('quoting keeps any of them as text', () => {
     assert.deepEqual(y(['a: "~"', "b: 'yes'", 'c: "0x1F"', 'd: "1_000"', 'e: "1:30"', 'f: "1,000"', 'g: "+1"']), {
       a: '~', b: 'yes', c: '0x1F', d: '1_000', e: '1:30', f: '1,000', g: '+1',

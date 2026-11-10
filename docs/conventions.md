@@ -230,6 +230,8 @@ null must be quoted, or it is rejected.
   `0_7`); hex (`0x1F`, `-0x1F`); binary (`0b1_0`); `_` separators (`1_000`); base 60
   (`1:30`, `190:20:30.15`); commas (`1,000`); floats (`1.5`, `.5`, `1e3`, `1.2.3`, `.`,
   `.inf`, `-.Inf`, `.nan`).
+- A bare version such as `1.2.3` or `0.1.0` must be quoted (`"1.2.3"`); `0.1.0-dev` stays
+  plain.
 - Values that no reader types stay plain strings: `0.1.0-dev`, `2026-11-10` (dates are
   not converted), `t/**`, `ACME-12`, `v1`, `0X1F`.
 
