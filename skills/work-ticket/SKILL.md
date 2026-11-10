@@ -1,14 +1,13 @@
 ---
 name: work-ticket
-description: 'Builds one claimed ticket end to end as its worker: brief checks, claim, branch from the latest integration branch, baseline check, tests first, small commits, self-check, rebase, push, hand-off note and a short report. Use when you are the worker launched for one ticket in its own worktree, or when the coordinator sends that ticket back for a fix round, a merge conflict or a resume. Not for choosing, verifying or merging tickets.'
+description: 'Builds one claimed ticket end to end as its worker: brief checks, claim, branch from the latest integration branch, baseline check, tests first, small commits, self-check, rebase, push, hand-off note and a short report. Use when you are the worker agent the coordinator launched for one ticket in its own worktree, including when it sends that ticket back for a fix round, a merge conflict or a resume. Not for a main session, and not for choosing, verifying or merging tickets: it stops unless a ticket is claimed by this worker.'
 user-invocable: false
 ---
 
 # Work ticket
 
-The routine of one worker for one ticket, in a fresh session, inside the ticket's own git
-worktree. You build and self-check; an independent verifier decides whether it passes,
-so your own verdict never counts.
+One worker, one ticket, a fresh session, the ticket's own git worktree. You build and
+self-check; an independent verifier decides whether it passes.
 
 ## Names used below
 
@@ -51,15 +50,25 @@ so your own verdict never counts.
 
 ## Steps
 
-1. **Read the brief.** `get ID`. Read the project's agent instructions file (for
-   example `CLAUDE.md` or `AGENTS.md`), its start-here note (`read start-here`; if the
-   project has none, the reading order the instructions file gives) and
-   every decision and doc the brief's References name, so that you build to what was
-   decided, not to what seems likely.
-2. **Check the brief** against [brief-checks.md](brief-checks.md). Any failed check:
-   stop before claiming and report the gap, so that nobody builds an unverifiable ticket.
-3. **Claim.** `claim ID BRANCH`. A failure (not ready, held by someone else, lock busy)
-   means stop and report it; never edit the ticket to force a claim.
+1. **Guard: a claimed ticket held by you.** This skill only runs as the worker of one
+   ticket, so that a session that loaded it by mistake changes nothing. You need `ID`
+   and `BRANCH` from the coordinator; then `get ID`. If the ticket is `approved` and
+   ready, `claim ID BRANCH` and `get ID` again. Go on only if it is a child ticket,
+   `state: in progress` and `claimed_by` equals `BRANCH`. Otherwise (no `ID`, ticket
+   not found, claim refused, another holder, any other state) stop, change nothing and
+   tell the user, naming what was missing:
+   "work-ticket runs only as the worker of a claimed ticket; nothing was changed.
+   To build tickets, start a run with `/ax:build <parent ticket>`; <!-- cc -->
+   to see a ticket's state and holder, use `/ax:status <ticket>`." <!-- cc -->
+   Never edit the ticket to force a claim.
+2. **Read the brief** returned by `get ID`. Read the project's agent instructions file
+   (for example `CLAUDE.md` or `AGENTS.md`), its start-here note (`read start-here`; if
+   the project has none, the reading order the instructions file gives) and every
+   decision and doc the brief's References name, so that you build to what was decided,
+   not to what seems likely.
+3. **Check the brief** against [brief-checks.md](brief-checks.md). Any failed check:
+   stop (step 13) with the gap as the reason, so that nobody builds an unverifiable
+   ticket.
 4. **Branch from the latest integration branch.** A worktree may start on the
    production branch or an old commit. Run `git fetch origin`. If `origin/BRANCH`
    exists, this is a restart: follow [interruptions.md](interruptions.md) instead.
@@ -108,12 +117,12 @@ so your own verdict never counts.
     6. Send the report (format in [handoff.md](handoff.md)) and stop. Never start the
        verifier yourself or merge.
 13. **Stop and report** when you meet an out-of-scope need, a decision you can't build
-    as written, a wrong-looking test or a failed baseline. Write or update the hand-off
-    note (what is open goes under "Not built"), commit it with your work in progress on
-    `BRANCH` and push, so that the next session starts from the branch and the note, not
-    from this chat. Then `set state ID blocked BRANCH` with a one-line reason (required)
-    stating the question and your recommended answer, and send the report. A brief gap
-    found at step 2, before the claim, is only reported. Never widen the scope yourself:
+    as written, a wrong-looking test, a failed baseline or a failed brief check. Once
+    `BRANCH` exists (step 4), write or update the hand-off note ("Not built" says what is
+    open), commit it with your work in progress and push, so that the next session
+    starts from the branch and the note, not from this chat. Then `set state ID blocked BRANCH` with a one-line reason (required)
+    stating the question and your recommended answer, and send the report. Never widen
+    the scope yourself:
     anything new becomes a proposed ticket for the owner.
 
 ## Interruptions and later rounds
@@ -127,8 +136,8 @@ this session.
 
 Ticket `ACME-12`, holder `t/ACME-12-search-box`, integration branch `dev`:
 ```text
-get ACME-12                                  -> brief OK (2 done-when items, 1 taste)
-claim ACME-12 t/ACME-12-search-box           -> lease_until 10:05Z
+get ACME-12 -> approved; claim ACME-12 t/ACME-12-search-box; get -> in progress, yours
+brief checks pass (2 done-when items, 1 taste)
 git fetch origin && git checkout -b t/ACME-12-search-box origin/dev
 baseline: doctor pass, formal checks pass
 commit "Add orders-search tests" (fail as expected), "Add search box" (pass)

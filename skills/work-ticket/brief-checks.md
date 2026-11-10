@@ -1,8 +1,8 @@
 # Brief checks
 
-Run these at step 2, before claiming. Each check names the mistake it prevents. Any
-failed check: do not claim; report the ticket id, the failed check and a proposed fix in
-the report (at most 15 lines), so that the brief is fixed before anyone builds on it.
+Run these at step 3, right after the guard, before any code. Each check names the
+mistake it prevents. Any failed check: stop as in SKILL.md step 13, with the failed check
+and a proposed fix as the reason, so that the brief is fixed before anyone builds on it.
 
 1. **The required sections exist:** `Goal`, `Done when` and `Milestone log`, and
    `owns` is not empty. Without them there is nothing to build against or to stay inside.
@@ -15,9 +15,9 @@ the report (at most 15 lines), so that the brief is fixed before anyone builds o
    accepted (a grammar, an allow-list or an exact set of forms), and everything outside
    it is rejected. A list of bad cases alone is not enough: the verifier always finds one
    more case the list missed, and each find costs a full round.
-4. **The ticket is yours to build now:** it is not a parent ticket, its state is
-   `approved` (or `in progress` with you as holder, for a resume), and the coordinator
-   gave it to you. Claiming anything else races another worker.
+4. **The size fits one session:** `size` is `S`, `M` or `L`. A ticket that plainly
+   needs more than one session should have been split; building it anyway leaves it
+   half done when the session ends.
 5. **Out of scope is clear:** nothing in `Scope` or `Done when` needs a file outside
    `owns`. If it does, building it would break hard rule 3, so it must be fixed in the
    brief first.
