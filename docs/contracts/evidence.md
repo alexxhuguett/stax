@@ -7,7 +7,11 @@ checklist inputs), W12 and P4 (scrubbed, no secrets or personal data), P3 (writt
 verifier only).
 
 ## Where
-`<run folder>/evidence/<ticket>/<full commit SHA>/` (`run-folder.md`):
+`<run folder>/evidence/<ticket>/<full commit SHA>/` (`run-folder.md`). The folder name is
+always the **full 40-character lowercase SHA** (`git rev-parse <commit>`), never a short
+one, so two commits can never share a folder and a reader can build the path from
+`verdict.md`'s `commit` alone. Short SHAs appear only in human-facing text (the summary's
+first line, headers):
 - `verdict.md`: this format.
 - `screenshots/`: PNG files named `NN-<what>.png`, before/after pairs per app step.
 - `logs/`: text files (`console.txt`, `network.txt`, `formal.txt`, ...).
@@ -26,14 +30,25 @@ this order. A section with nothing to report says `None.`
 | `duration_min` | integer, verification wall time |
 | `tokens` | integer, or `null` if unknown |
 | `cost_usd` | number as a string (`"3.40"`), or `null` |
-| `doctor` | `pass` or `fail` |
+| `doctor` | `pass`, `fail` or `n/a` (see below) |
 | `verdict` | `pass` or `fail` |
 | `items_total`, `items_pass`, `items_fail`, `items_not_verified`, `items_taste` | integers; the four counts add up to `items_total` |
 | `formal_pass`, `formal_fail` | integers |
 | `tampering` | `clean` or `found` |
 
-`verdict: pass` requires `doctor: pass`, `items_fail: 0`, `formal_fail: 0` and
-`tampering: clean`. Taste items never fail a verdict; they go to the owner.
+`verdict: pass` requires `doctor: pass` or `doctor: n/a`, `items_fail: 0`,
+`formal_fail: 0` and `tampering: clean`. Taste items never fail a verdict; they go to the
+owner.
+
+**`doctor: n/a`** means there was no app to start, so no Doctor step ran. It is allowed
+only when both hold: (1) no "done when" item is checked at layer `L2` (driving the app),
+and (2) the project's `verify` skill has no Doctor step, or the ticket changes nothing the
+app runs (for example a docs-only or contracts-only ticket). The `## Header` says which,
+in one line (`Doctor: n/a (docs-only ticket, no app to start)`). If any item needs `L2`,
+the Doctor must run and `n/a` is invalid; a verdict with `doctor: n/a` and an `L2` item is
+rejected as malformed. *Prevents: a dishonest `pass` on tickets with no app, and a
+skipped Doctor on tickets that do need one.* (W7 header: "Doctor result"; P4 "no finish
+without evidence".)
 
 Sections:
 1. `## Header`: ticket and title, exact commit, date, duration, token cost, Doctor result.

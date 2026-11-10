@@ -32,7 +32,8 @@ runs/example-app/
           formal.txt
   budget.jsonl                                 # owned by the budget script
 ```
-- One evidence folder per ticket and exact commit. A second verification round on a new
+- One evidence folder per ticket and exact commit, named after the **full 40-character
+  SHA**, never a short one (`evidence.md`, "Where"). A second verification round on a new
   commit gets its own folder; a re-run on the same commit replaces the folder.
 - Scripts may keep their own state files at the top level, named after the script
   (`budget.jsonl`). Nothing else goes there.
