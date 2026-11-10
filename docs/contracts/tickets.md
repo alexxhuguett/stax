@@ -127,7 +127,19 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    writer crashed between create and write) is aged by its mtime instead.
 4. **Abandoned lock:** older than 60 seconds. The next writer re-reads it, removes it only
    if its content is unchanged, and then retries the exclusive create; it never
-   overwrites a lock in place.
+   overwrites a lock in place. **Remaining race** (W3): re-read and remove are two
+   steps, so two writers that both find the same abandoned lock can interleave. Writer A
+   re-reads the old content and is about to remove it; writer B removes it first and
+   creates a fresh lock; A's remove then deletes B's fresh lock, and a third writer could
+   take the lock while B is still inside it. **The rule that keeps it safe:** a writer
+   removes a lock only when it is abandoned and its content is unchanged after
+   re-reading, never otherwise; after removing, it does not write the ticket but goes
+   back to the exclusive create (and, for `claim`, the whole claim is retried from the
+   re-read of the ticket). A writer's own work is always checked against the file:
+   every write re-reads the ticket inside the lock before changing it, and `claim`
+   re-reads after writing and fails if `claimed_by` is not its holder (item 6). The race
+   needs a lock already more than 60 seconds old and two writers inside a window of a
+   few milliseconds, so it is accepted rather than closed.
 5. **Retry:** when the lock exists and is not abandoned, retry every 200 ms for at most
    5 seconds in all, then fail loudly with "lock busy" naming the holder and timestamp
    read from the lock (`claim` fails with "lock busy after retry", `verbs.md`).
