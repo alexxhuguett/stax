@@ -284,3 +284,25 @@ Mayor); external state makes it restartable; I only run this while at work.
   prune removes lines no longer needed.
 **Why:** pstack's `correct` and automate-me; Hashimoto, Klaassen and Cherny turning every
 mistake into a rule; Ronacher's "delete what you don't use".
+
+## 2026-11-10: W10 memory and docs (settled)
+- **Four layers of memory:** the stack (this plugin, plus the personal `CLAUDE.md` in each
+  Claude config); the domain (one Claude config per domain, holding identity, accounts,
+  trusted repos, data rules and personal memory); the project (its docs location: start-here
+  note, decisions, architecture, hand-off notes; agent instructions always in the repo next
+  to the code); the ticket (brief and milestone logs). Run logs and evidence bundles are
+  machine state in the run folder, not docs.
+- **One start-here note per project:** status, how to run, rules, open threads, reading
+  order. The project's `CLAUDE.md` points to it so every session starts there. It stays
+  short (a size limit, checked by `/retro`) and links to detail instead of repeating it.
+- **Who writes what:** workers write only their own hand-off note and the docs inside
+  folders their ticket owns, in the same PR as the code. The coordinator is the only agent
+  that writes shared notes (start-here status, decisions, architecture), applying what
+  hand-off notes flag after each merge, in one write per note, re-read afterwards. Shape
+  records decisions made with me. I can edit anything.
+- **Freshness:** hand-off notes name the shared docs that are now out of date; the weekly
+  `/retro` also looks for docs that drifted from the code.
+- **Transcripts are not memory.** Anything worth keeping is written into a layer above;
+  only `/retro` reads transcripts, to look for patterns.
+**Why:** state in files, not chat (Anthropic, HumanLayer); a single writer avoids lost edits
+in synced notes; short entry points keep context small.

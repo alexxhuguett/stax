@@ -66,7 +66,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   tests → docs).
 - How often I review transcripts for repeated interventions, and who drafts new skills.
 
-### W10. Memory and docs ⬜
+### W10. Memory and docs ✅
 - What persists between sessions: progress log, decisions/ADRs, dev logs per ticket.
 - Where: in the project repo, in a separate vault, in the ticket system?
 - Who may edit shared notes (only the coordinator? me?).
