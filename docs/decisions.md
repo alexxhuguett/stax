@@ -238,3 +238,31 @@ conflicting taste choices, in sequence the second builds on the first.
   it's safe (see B1 and B7). A different model for the verifier is an option to test.
 **Why:** isolation lets workers run the app side by side; the baseline check is from
 Anthropic's long-running harness; docs locations differ per employer.
+
+## 2026-11-10: W6 coordination (settled)
+- **The coordinator** picks ready tickets (respecting ownership, surfaces and the parallel
+  limit), starts workers, watches leases, starts a **separate verifier** when a worker is
+  done, runs the merge queue one at a time, handles failures, approves strictly-needed
+  follow-ups, updates shared docs, writes the morning digest and notifies me. It never writes
+  product code, approves new scope, changes a ticket's "done when", edits a worker's branch
+  or merges into main.
+- **`/build <parent ticket>`** runs the coordinator, self-paced with `/loop`: it wakes when a
+  worker or verifier finishes, with a 20–30 minute fallback check. All state lives in the
+  tickets and a run log, reread every pass, so it can be stopped and restarted at any time.
+  Workers and verifiers are background subagents, each in its own worktree.
+- **It stops starting new work** (running tickets finish) when every ticket under the parent
+  is merged or blocked, a budget is reached, dev is broken and the fix failed, I say stop,
+  or at the end of my workday (a time I set).
+- **Budgets:** a cap per ticket and per day; when hit, finish current work, start nothing
+  new, report.
+- **Push notifications** for: a blocked ticket, dev broken, a budget reached, a run finished,
+  taste items ready to try.
+- **`/pause` and `/resume`.** `/pause` is for when I have to leave the laptop or will lose
+  the network: no new work starts; every running worker reaches a safe checkpoint (commits
+  its work in progress to its own branch, pushes if the network allows, logs where it is);
+  its ticket is marked **paused** so the lease never goes stale; the loop stops and a resume
+  note is written to the run log. `/resume` rereads the run log and tickets, pushes anything
+  committed offline, and continues each paused ticket from its branch.
+- Gardener and trust analyst stay in the backlog; when added they only report into the inbox.
+**Why:** a coordinator that only coordinates keeps its context small (Cognition, Gas Town's
+Mayor); external state makes it restartable; I only run this while at work.

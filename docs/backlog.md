@@ -83,3 +83,17 @@ let the system adjust them itself based on data.
 - **To decide then:** the experiment design (same tickets at different settings), the
   bounds, and how often settings change.
 - Added 2026-11-10.
+
+## B8. Productive time off work, and a better morning brief
+Design how the hours when I'm not working can still be productive, and improve the morning
+brief.
+- **Ideas:** work that is safe to run unattended (research, Explore prototypes, report-only
+  sweeps, verification re-runs, preparing taste reviews), the end-of-day hand-off that sets
+  it up (Mitchell Hashimoto kicks off research and triage agents in his last 30 minutes),
+  limits for what may run without me (no merges? only into dev?), and where it runs (laptop
+  vs cloud agents, given data and access limits).
+- **Morning brief:** what happened overnight, what's waiting for me (approvals, prototypes
+  to choose, taste items), what's blocked and why, cost, and the one thing to look at first.
+- **To decide then:** what runs off-hours, the brief's contents and format, and how it
+  reaches me.
+- Added 2026-11-10.

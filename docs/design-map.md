@@ -40,7 +40,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Context handoff: what a worker reads at start and writes at the end.
 - Model and effort per role (worker, verifier, coordinator).
 
-### W6. Coordination ⬜
+### W6. Coordination ✅
 - Is there a coordinator at all, or one shared mode in parallel chats?
 - If yes: what it does and must not do (no code writing?), how it runs (`/loop`,
   self-paced, interval), concurrency cap, stop conditions, budgets.
@@ -88,7 +88,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 
 ### P2. Skill inventory and conventions ⬜
 - Which skills exist (follows from Part 1). So far: `/help`, `/onboard`, `/triage`,
-  `/explore`, `/shape`, `/make-verifier`.
+  `/explore`, `/shape`, `/build`, `/pause`, `/resume`, `/make-verifier`.
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 
