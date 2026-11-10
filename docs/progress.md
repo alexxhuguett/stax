@@ -23,7 +23,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   (`decisions.md`).
 - Wave 1 started. Merged: T02 (contract fixes: G1–G10, YAML grammar, plain-files ticket
   decisions), T15 (never-read and no-attribution hooks), T03 (YAML reader follow-up;
-  the reader now matches its written grammar exactly). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  the reader now matches its written grammar exactly), T04 (ticket contract gaps: `stale`,
+  actors, lease renewal on resume). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
