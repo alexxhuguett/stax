@@ -29,12 +29,12 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How agents claim work without collisions.
 - Sizing rule (one session, ~30 min of my review).
 
-### W4. Planning and decomposition 🟨
+### W4. Planning and decomposition ✅
 - Who breaks big work into tickets (me, a planning agent, together), and when I approve.
 - Dependency graph: what must be serial (foundations, contracts) vs parallel.
 - How shared files are owned so parallel work doesn't collide.
 
-### W5. Execution (one worker) ⬜
+### W5. Execution (one worker) 🟨
 - Isolation: worktree per worker, clone, or shared folder.
 - The worker's routine: get up to speed → build → verify → hand off.
 - Context handoff: what a worker reads at start and writes at the end.

@@ -206,4 +206,11 @@ claims; leases that survive long work without stuck tickets.
 - **Scope found mid-build:** the worker stops and reports. The coordinator may approve a
   follow-up itself only when it is strictly needed to finish an approved ticket, stays in the
   parent's scope and has no taste impact; anything new is proposed to me.
-Still open: one UI ticket at a time per screen or flow (explanation pending).
+- **One UI ticket at a time per surface.** Every UI ticket has a `surface` field (a screen
+  or flow). Shape makes tickets on the same surface block each other in a sensible order,
+  and the coordinator never runs two tickets with the same surface at once, even when their
+  files don't overlap. Shared UI parts (components, tokens) go in wave 0 or a small ticket
+  before the screens that use them. Backend tickets have no surface; file ownership keeps
+  them apart.
+**Why:** contracts first made parallel work safe before; parallel agents on one screen make
+conflicting taste choices, in sequence the second builds on the first.
