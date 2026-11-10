@@ -148,9 +148,9 @@ W3 makes a claim stale only when **both** hold: no heartbeat for the lease time 
 the coordinator can't see the worker running. The two halves are decided by different
 parties:
 - **The script decides "lease expired":** `state: in progress` and now > `lease_until`
-  (no heartbeat for 1 hour). `stale` lists exactly these tickets, with holder,
-  `heartbeat_at` and `lease_until`. It never claims that a worker has stopped, because it
-  can't know.
+  (no heartbeat for 1 hour). The `stale` verb (`verbs.md`, P5) lists exactly these
+  tickets, with holder, `heartbeat_at` and `lease_until`, evaluated at a given time
+  (default now). It never claims that a worker has stopped, because it can't know.
 - **The coordinator decides "not running":** for each listed ticket it checks its own
   view of running workers (the background agents it launched). If the worker is still
   running, it does nothing; the worker's next heartbeat renews the lease. If not, the

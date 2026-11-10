@@ -3,7 +3,7 @@
 **Purpose:** the only operations skills use to reach tickets, docs and the code host.
 Each adapter maps every verb to its backend (MCP tools, CLI, scripts) and says how it
 emulates what the backend lacks. A verb with no mapping stops and reports; it is never
-improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, milestones), W7
+improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, staleness, milestones), W7
 (attach evidence), W8 (merge), W10 (single writer, one write and re-read).
 
 ## Common rules
@@ -28,6 +28,7 @@ improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, milestones
 | `attach evidence` | `id`, bundle path, summary (≤15 lines) | the pointer as stored | summary over 15 lines; bundle has no valid `verdict.md` |
 | `link PR` | `id`, PR URL or branch | stored link | ticket not found |
 | `close` | `id`, outcome (`merged` or `dropped`) | final state | transition not allowed |
+| `stale` | ticket folder or tracker; time to evaluate at (UTC timestamp, default now) | every child ticket in `in progress` whose lease has expired at that time: id, holder (`claimed_by`), `heartbeat_at`, `lease_until`; an empty list when there are none | tracker or folder unreachable; a ticket is malformed; the time is not a valid UTC timestamp |
 
 Notes:
 - `log milestone` also renews the lease of the ticket's holder. After each push of the
@@ -46,6 +47,11 @@ Notes:
 - `claim` on an `in progress` ticket with an expired lease is a takeover; only the
   coordinator starts one, after deciding the old worker is not running (`tickets.md`,
   Staleness).
+- `stale` decides only "lease expired" (`state: in progress` and the evaluation time is
+  after `lease_until`); it never says a worker has stopped. The coordinator decides "not
+  running" from its own view of the workers it launched, and only then starts a takeover
+  (W3, `tickets.md`, Staleness). `stale` reads only; it changes no ticket and takes no
+  lock. It never lists a parent, `paused`, `verifying` or `blocked` ticket.
 - Emulating an atomic claim: a lock file (plain files) or assign-then-re-read (a tracker
   without atomic updates); if the re-read shows another holder, the claim failed.
 
