@@ -21,7 +21,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   verification rounds on the YAML reader; it merged over the last FAIL by the owner's
   decision, with follow-up T03. The YAML grammar is now block-only and allow-listed
   (`decisions.md`).
-- Wave 1 started: T10 (`make-verifier`), T02 (contract fixes), T14 and T15 (safety hooks).
+- Wave 1 started. Merged: T02 (contract fixes: G1–G10, YAML grammar, plain-files ticket
+  decisions). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
