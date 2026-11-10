@@ -119,8 +119,9 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    `fs.openSync(path, 'wx')`; fails if it exists). It holds exactly one line,
    `<holder> <timestamp>\n`, the timestamp in UTC with seconds (`2026-11-10T09:05:12Z`);
    for a write other than `claim` and `heartbeat`, `<holder>` is that write's actor.
-   Every frontmatter write (claim, heartbeat, set state, log) takes the lock, re-reads the
-   ticket file, checks, writes the file, and removes the lock, also on failure. The work
+   Every frontmatter write (claim, heartbeat, set state, log milestone, link PR, close)
+   takes the lock, re-reads the ticket file, checks, writes the file, and removes the
+   lock, also on failure. The work
    inside the lock takes well under a second.
 3. **Lock age** is now minus the timestamp inside the lock file, not the file's mtime
    (sync tools and copies change mtimes). A lock whose content is empty or malformed (a
@@ -130,8 +131,8 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    overwrites a lock in place. **Remaining race** (W3): re-read and remove are two
    steps, so two writers that both find the same abandoned lock can interleave. Writer A
    re-reads the old content and is about to remove it; writer B removes it first and
-   creates a fresh lock; A's remove then deletes B's fresh lock, and A or another writer can
-   take the lock while B is still inside it. **The rule that keeps it safe:** a writer
+   creates a fresh lock; A's remove then deletes B's fresh lock, and A or another
+   writer can take the lock while B is still inside it. **The rule that keeps it safe:** a writer
    removes a lock only when it is abandoned and its content is unchanged after
    re-reading, never otherwise; after removing, it does not write the ticket but goes
    back to the exclusive create (and, for `claim`, the whole claim is retried from the
@@ -191,8 +192,8 @@ parties:
   claim is stale and the coordinator restarts the ticket from its branch: it launches a
   worker, which calls `claim`. Only the coordinator starts that takeover; workers claim
   only the tickets the coordinator gave them.
-- Paused, verifying and blocked tickets are never stale, and the script never lists them. When
-  one goes back to `in progress`, its lease starts fresh (Claiming, item 8).
+- Paused, verifying and blocked tickets are never stale, and the script never lists
+  them. When one goes back to `in progress`, its lease starts fresh (Claiming, item 8).
 
 ## Milestone log
 One line per milestone: `- <date or timestamp> <milestone>[: <detail>][ (by <actor>)]`.
