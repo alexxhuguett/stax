@@ -1,0 +1,165 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { handle } from '../../hooks/safety-commands/repo-limits.mjs';
+import { makeDeps, bash, mcp, MAIN, WORKTREE, OTHER_REPO, NOT_A_REPO, CONFIG_DIR, OWN } from './helpers.mjs';
+
+const DOMAIN_FILE = `${CONFIG_DIR}/stax/domain.yml`;
+
+function decide(command, opts = {}) {
+  return handle(bash(command, opts.cwd || WORKTREE), makeDeps(opts.deps));
+}
+
+describe('repo-limits: allowed', () => {
+  const cases = [
+    ['push own branch to an allowed org', `git push -u origin ${OWN}`],
+    ['push with the default remote', 'git push'],
+    ['fetch from origin', 'git fetch origin'],
+    ['fetch with no remote', 'git fetch'],
+    ['fetch all remotes', 'git fetch --all'],
+    ['clone an allowed org repo', 'git clone https://github.com/example-org/lib.git', { cwd: NOT_A_REPO }],
+    ['clone an allowed extra repo', 'git clone git@github.com:partner-org/shared-config.git', { cwd: NOT_A_REPO }],
+    ['owner names are not case-sensitive', 'git clone https://github.com/Example-Org/lib', { cwd: NOT_A_REPO }],
+    ['gh with -R in an allowed org', 'gh pr list -R example-org/app'],
+    ['gh with --repo=', 'gh issue view 3 --repo=partner-org/shared-config'],
+    ['gh in the current repo', 'gh pr view 12'],
+    ['gh api on the current repo', 'gh api repos/{owner}/{repo}/pulls'],
+    ['gh api on an allowed repo', 'gh api repos/example-org/app/pulls'],
+    ['a local remote path', 'git fetch ../mirror.git'],
+    ['git commands that touch no remote', 'git status && git log --oneline -3 && git commit -m x'],
+    ['commands that are not git or gh', 'npm test && ls'],
+    ['gh commands that touch no repo', 'gh auth status && gh search repos stax'],
+  ];
+  for (const [name, command, opts] of cases) {
+    test(name, () => {
+      const r = decide(command, opts);
+      assert.equal(r.decision, 'allow', `${command}\n${r.reason}`);
+    });
+  }
+  test('commands with no hosted repo target need no domain.yml', () => {
+    const deps = makeDeps({ files: { [DOMAIN_FILE]: null } });
+    assert.equal(handle(bash('npm test && git status'), deps).decision, 'allow');
+  });
+  test('an unparsable command is left to always-stop (which asks)', () => {
+    assert.equal(decide('(git push https://github.com/outside-org/x main)').decision, 'allow');
+  });
+});
+
+describe('repo-limits: out-of-list repo blocks', () => {
+  const cases = [
+    ['push to a URL outside the list', `git push git@github.com:outside-org/tool.git ${OWN}`, /outside-org\/tool/],
+    ['clone outside the list', 'git clone https://github.com/outside-org/tool', /outside-org\/tool/, { cwd: NOT_A_REPO }],
+    ['fetch from a remote that points outside', 'git fetch upstream', /outside-org\/upstream-app/],
+    ['push via git -C into a repo outside the list', `git -C ${OTHER_REPO} push origin main`, /outside-org\/tool/],
+    ['cd into a repo outside the list, then push', `cd ${OTHER_REPO} && git push`, /outside-org\/tool/],
+    ['gh -R outside the list', 'gh pr list -R outside-org/tool', /outside-org\/tool/],
+    ['GH_REPO outside the list', 'GH_REPO=outside-org/tool gh issue list', /outside-org\/tool/],
+    ['gh with HOST/OWNER/REPO', 'gh pr view 1 -R github.com/outside-org/tool', /outside-org\/tool/],
+    ['gh with a URL argument', 'gh pr view https://github.com/outside-org/tool/pull/3', /outside-org\/tool/],
+    ['gh repo clone outside the list', 'gh repo clone outside-org/tool', /outside-org\/tool/],
+    ['gh api on a repo outside the list', 'gh api repos/outside-org/tool/issues', /outside-org\/tool/],
+    ['gh api on an org outside the list', 'gh api orgs/outside-org/repos', /outside-org/],
+    ['gh in a repo whose remote is outside the list', 'gh pr list', /outside-org\/tool/, { cwd: OTHER_REPO }],
+    ['adding a remote outside the list', 'git remote add evil https://github.com/outside-org/tool.git', /outside-org\/tool/],
+    ['one bad part blocks the whole compound command', `git fetch origin && git clone https://github.com/outside-org/tool`, /outside-org\/tool/],
+    ['an extra repo does not open its whole org', 'git clone https://github.com/partner-org/other', /partner-org\/other/, { cwd: NOT_A_REPO }],
+    ['push to a remote whose push URL is outside', `git push mirror ${OWN}`, /outside-org\/mirror/],
+  ];
+  const repos = {
+    [WORKTREE]: {
+      common: `${MAIN}/.git`,
+      branch: OWN,
+      config: {},
+      remotes: {
+        origin: { fetch: 'git@github.com:example-org/app.git', push: 'git@github.com:example-org/app.git' },
+        upstream: { fetch: 'https://github.com/outside-org/upstream-app.git', push: 'https://github.com/outside-org/upstream-app.git' },
+        mirror: { fetch: 'git@github.com:example-org/app.git', push: 'git@github.com:outside-org/mirror.git' },
+      },
+    },
+  };
+  for (const [name, command, re, opts = {}] of cases) {
+    test(name, () => {
+      const r = decide(command, { ...opts, deps: { repos } });
+      assert.equal(r.decision, 'block', `${command}\n${r.reason}`);
+      assert.match(r.reason, re);
+      assert.match(r.reason, /outside this domain's allowed orgs and repos/);
+    });
+  }
+  test('fetch --all blocks when any remote is outside', () => {
+    const r = decide('git fetch --all', { deps: { repos } });
+    assert.equal(r.decision, 'block');
+  });
+});
+
+describe('repo-limits: unresolvable targets fail closed', () => {
+  test('a remote name that does not exist blocks', () => {
+    const r = decide('git fetch nowhere');
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /"nowhere" is not a remote/);
+  });
+  test('gh repo clone without an owner blocks', () => {
+    const r = decide('gh repo clone tool');
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /write OWNER\/REPO/);
+  });
+});
+
+describe('repo-limits: MCP tools', () => {
+  test('owner and repo fields outside the list block', () => {
+    const r = handle(mcp('mcp__github__create_issue', { owner: 'outside-org', repo: 'tool', title: 'x' }), makeDeps());
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /outside-org\/tool/);
+  });
+  test('a repository slug field outside the list blocks', () => {
+    assert.equal(handle(mcp('mcp__tracker__link_repo', { repository: 'outside-org/tool' }), makeDeps()).decision, 'block');
+  });
+  test('allowed owner and repo pass', () => {
+    assert.equal(handle(mcp('mcp__github__get_issue', { owner: 'example-org', repo: 'app', number: 1 }), makeDeps()).decision, 'allow');
+  });
+  test('tools with no repo fields pass without reading domain.yml', () => {
+    const deps = makeDeps({ files: { [DOMAIN_FILE]: null } });
+    assert.equal(handle(mcp('mcp__mail__get_message', { id: '1' }), deps).decision, 'allow');
+  });
+});
+
+describe('repo-limits: domain settings fail closed', () => {
+  test('missing domain.yml blocks with a clear reason', () => {
+    const r = handle(bash('git fetch origin'), makeDeps({ files: { [DOMAIN_FILE]: null } }));
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /no domain settings at .*domain\.yml/);
+    assert.match(r.reason, /fail closed/);
+  });
+  const malformed = [
+    ['YAML outside the subset', 'version: 1\nallowed:\n  orgs: [example-org]\n', /line 3/],
+    ['no allowed mapping', 'version: 1\ndomain: example-work\n', /"allowed" must be a mapping/],
+    ['orgs not a list', 'version: 1\nallowed:\n  orgs: example-org\n', /"allowed\.orgs" must be a list/],
+    ['org with a slash', 'version: 1\nallowed:\n  orgs:\n    - example-org/app\n', /item 1 must be an org name/],
+    ['repo without an owner', 'version: 1\nallowed:\n  orgs: []\n  repos:\n    - app\n', /"owner\/repo"/],
+    ['wrong version', 'version: 3\nallowed:\n  orgs: []\n', /"version" must be 1/],
+    ['empty file', '', /must be a mapping/],
+  ];
+  for (const [name, text, re] of malformed) {
+    test(`malformed domain.yml blocks: ${name}`, () => {
+      const r = handle(bash('git fetch origin'), makeDeps({ files: { [DOMAIN_FILE]: text } }));
+      assert.equal(r.decision, 'block');
+      assert.match(r.reason, re);
+    });
+  }
+  test('an empty allowed list blocks every hosted repo', () => {
+    const r = handle(bash('git fetch origin'), makeDeps({ files: { [DOMAIN_FILE]: 'version: 1\nallowed:\n  orgs: []\n' } }));
+    assert.equal(r.decision, 'block');
+  });
+});
+
+describe('repo-limits: crash fails closed', () => {
+  test('a throwing dependency blocks', () => {
+    const deps = makeDeps();
+    deps.git = () => { throw new Error('simulated failure'); };
+    const r = handle(bash('git fetch origin'), deps);
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /repo-limits hook failed.*fail closed.*simulated failure/);
+  });
+  test('a malformed payload blocks', () => {
+    assert.equal(handle(undefined, makeDeps()).decision, 'block');
+    assert.equal(handle({ tool_name: 'Bash', tool_input: { command: 7 }, cwd: WORKTREE }, makeDeps()).decision, 'block');
+  });
+});

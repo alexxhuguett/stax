@@ -1,0 +1,372 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { handle } from '../../hooks/safety-commands/always-stop.mjs';
+import {
+  makeDeps, bash, mcp, MAIN, ON_MAIN, WORKTREE, OTHER_WORKTREE, NOT_A_REPO, CONFIG_DIR, OWN, PROJECT_YML,
+} from './helpers.mjs';
+
+function decide(command, opts = {}) {
+  return handle(bash(command, opts.cwd || WORKTREE), makeDeps(opts.deps));
+}
+
+function expectAllow(command, opts) {
+  const r = decide(command, opts);
+  assert.equal(r.decision, 'allow', `expected allow for: ${command}\ngot ${r.decision}: ${r.reason}`);
+}
+
+function expectAsk(command, opts, re) {
+  const r = decide(command, opts);
+  assert.equal(r.decision, 'ask', `expected ask for: ${command}\ngot ${r.decision}: ${r.reason}`);
+  if (re) assert.match(r.reason, re);
+  return r;
+}
+
+// Must-allow set (T14 done-when 5), plus the allowed actions of done-when 1.
+describe('always-stop: must allow', () => {
+  const cases = [
+    ['git commit', 'git commit -m "Add the safety hooks"'],
+    ['git commit, message from a quoted heredoc', `git commit -m "$(cat <<'EOF'\nAdd the hooks (with parens)\n\nBody line\nEOF\n)"`],
+    ['git commit -a with a message', 'git commit -am "Fix the parser"'],
+    ['git fetch', 'git fetch origin'],
+    ['git fetch with prune', 'git fetch --prune origin'],
+    ['rebase onto dev', 'git rebase origin/dev'],
+    ['rebase onto dev, local name', 'git rebase dev'],
+    ['push own t/ branch', `git push origin ${OWN}`],
+    ['push own t/ branch with -u', `git push -u origin ${OWN}`],
+    ['push own t/ branch with --force-with-lease', `git push --force-with-lease origin ${OWN}`],
+    ['push own t/ branch with --force-with-lease=ref', `git push --force-with-lease=${OWN}:abc123 origin ${OWN}`],
+    ['push own branch with +refspec', `git push origin +${OWN}`],
+    ['push HEAD (own branch)', 'git push origin HEAD'],
+    ['push with no refspec on own branch', 'git push'],
+    ['push -u origin HEAD', 'git push -u origin HEAD'],
+    ['push HEAD to own branch by full ref', `git push origin HEAD:refs/heads/${OWN}`],
+    ['delete own merged branch, local', `git switch --detach origin/dev && git branch -d ${OWN}`],
+    ['delete own merged branch, remote', `git push origin --delete ${OWN}`],
+    ['delete own merged branch, remote, colon form', `git push origin :${OWN}`],
+    ['push dev fast-forward', 'git push origin dev'],
+    ['push dev fast-forward by refspec', 'git push origin HEAD:dev'],
+    ['read-only gh: pr view', 'gh pr view 12'],
+    ['read-only gh: pr list', 'gh pr list --state open'],
+    ['read-only gh: pr checks', 'gh pr checks 12 --watch'],
+    ['read-only gh: run list', 'gh run list -L 5'],
+    ['read-only gh: issue view', 'gh issue view 3 -R example-org/app'],
+    ['read-only gh: api GET', 'gh api repos/{owner}/{repo}/pulls'],
+    ['read-only gh: graphql query', `gh api graphql -f query='query { viewer { login } }'`],
+    ['git status and diff', 'git status && git diff --stat'],
+    ['git log with -C', 'git -C ../t99 log --oneline -5'],
+    ['plain build commands', 'npm test && node scripts/check.mjs'],
+    ['rm -rf a build folder', 'rm -rf dist node_modules/.cache'],
+    ['git reset of the index', 'git reset'],
+    ['git reset --hard HEAD', 'git reset --hard HEAD'],
+    ['git reset --hard on own branch', 'git reset --hard origin/dev'],
+    ['git commit --amend on own branch', 'git commit --amend --no-edit'],
+    ['merge dev into own branch', 'git merge origin/dev'],
+    ['git stash and worktree', 'git stash && git worktree list'],
+    ['git tag list', 'git tag -l "v*"'],
+    ['git branch list', 'git branch -a'],
+    ['create a branch', 'git switch -c t/T20-new origin/dev'],
+    ['curl GET', 'curl -sS https://example.org/status'],
+    ['a deploy word that is not the configured prefix', 'npm run deploy-docs-preview'],
+    ['psql read-only query', 'psql -c "SELECT count(*) FROM users"'],
+    ['outside a git repo, built-in defaults apply', 'ls -la', { cwd: NOT_A_REPO }],
+    ['command -v lookup', 'command -v git'],
+    ['for loop over files', 'for f in a b; do echo $f; done'],
+    ['redirections', 'git log --oneline > /tmp/log.txt 2>&1'],
+  ];
+  for (const [name, command, opts] of cases) test(name, () => expectAllow(command, opts));
+});
+
+// Must-ask set (T14 done-when 6): every always-stop action in scope item 1.
+describe('always-stop: must ask', () => {
+  const cases = [
+    // Deploy commands from project settings.
+    ['deploy command', 'npm run deploy', /deploy command "npm run deploy"/],
+    ['deploy command with extra args', 'npm run migrate:prod -- --yes', /migrate:prod/],
+    ['deploy command behind env and sudo', 'CI=1 sudo -u deploy npm run deploy', /deploy/],
+    ['deploy command by script path', './scripts/release.sh --now', /release\.sh/],
+    ['deploy command inside bash -c', `bash -c 'npm run deploy'`, /deploy/],
+    // Pushing to or merging into the production branch.
+    ['push main', 'git push origin main', /production branch "main"/],
+    ['push HEAD:main', 'git push origin HEAD:main', /production branch "main"/],
+    ['push +main', 'git push origin +main', /production branch "main"/],
+    ['push refs/heads/main', 'git push origin dev:refs/heads/main', /production branch/],
+    ['push main via git -C', 'git -C /work/app push origin main', /production branch/],
+    ['push with no refspec while on main', 'git push', /production branch/, { cwd: ON_MAIN }],
+    ['merge into main', 'git merge --no-ff dev', /merges into the production branch/, { cwd: ON_MAIN }],
+    ['pull with merge into main', 'git pull origin main', /production branch/, { cwd: ON_MAIN }],
+    ['gh pr merge', 'gh pr merge 12 --squash', /gh pr merge/],
+    // Force-pushing or rewriting dev, main or another branch.
+    ['force-push dev', 'git push --force origin dev', /force-pushes the integration branch "dev"/],
+    ['force-push dev with -f', 'git push -f origin dev', /integration branch/],
+    ['force-push dev with --force-with-lease', 'git push --force-with-lease origin dev', /integration branch/],
+    ['force-push dev with +refspec', 'git push origin +dev', /integration branch/],
+    ['force-push dev with +HEAD:dev', 'git push origin +HEAD:dev', /integration branch/],
+    ['force-push another agent branch', 'git push -f origin t/T99-other', /not your own/],
+    ['push to another agent branch', 'git push origin HEAD:t/T99-other', /not your own/],
+    ['reset dev', 'git reset --hard origin/main', /moves the integration branch/, { cwd: MAIN }],
+    ['rebase dev', 'git rebase main', /rewrites the integration branch/, { cwd: MAIN }],
+    ['amend on dev', 'git commit --amend -m "x"', /rewrites the integration branch/, { cwd: MAIN }],
+    ['rebase another branch by name', 'git rebase origin/dev t/T99-other', /not your own/],
+    ['reset in another agent worktree', `git -C ${OTHER_WORKTREE} reset --hard origin/dev`, /not your own/],
+    ['pull --rebase on dev', 'git pull --rebase origin dev', /rewrites the integration branch/, { cwd: MAIN }],
+    ['checkout -B dev', 'git checkout -B dev origin/dev', /resets the integration branch/],
+    ['branch -f main', 'git branch -f main HEAD', /moves the production branch/],
+    ['push --mirror', 'git push --mirror origin', /many branches/],
+    ['push --all', 'git push --all origin', /many branches/],
+    ['update-ref', 'git update-ref refs/heads/dev HEAD', /rewrites refs/],
+    ['filter-branch', 'git filter-branch --tree-filter true HEAD', /rewrites refs or history/],
+    // Deleting branches that are not the agent's own.
+    ['delete another branch locally', 'git branch -d t/T99-other', /deletes the branch "t\/T99-other"/],
+    ['force-delete own branch', `git branch -D ${OWN}`, /force-deletes/],
+    ['delete dev locally', 'git branch -d dev', /integration branch/],
+    ['delete another remote branch', 'git push origin --delete t/T99-other', /deletes the remote branch/],
+    ['delete another remote branch, colon form', 'git push origin :t/T99-other', /deletes the remote branch/],
+    ['delete main remotely', 'git push origin :main', /production branch/],
+    // Releases and tags.
+    ['gh release create', 'gh release create v1.0.0 --notes "First"', /releases/],
+    ['gh release delete', 'gh release delete v1.0.0', /releases/],
+    ['git tag create', 'git tag v1.0.0', /tag/],
+    ['git tag annotated', 'git tag -a v1.0.0 -m "Release"', /tag/],
+    ['git tag delete', 'git tag -d v1.0.0', /tag/],
+    ['push a tag', 'git push origin v1.0.0', /not your own/],
+    ['push refs/tags', 'git push origin refs/tags/v1.0.0', /tag or other ref/],
+    ['push --tags', 'git push --tags', /many branches or tags/],
+    ['push --follow-tags', `git push --follow-tags origin ${OWN}`, /many branches or tags/],
+    // Destructive data commands.
+    ['psql DROP TABLE', 'psql -c "DROP TABLE users"', /destructive data/],
+    ['psql DELETE FROM in a heredoc', `psql "$DATABASE_URL" <<'SQL'\nDELETE FROM orders;\nSQL`, /only known|destructive/],
+    ['psql DELETE FROM in a quoted heredoc, known args', `psql -d app <<'SQL'\nDELETE FROM orders;\nSQL`, /destructive data/],
+    ['mysql TRUNCATE', `mysql -e 'TRUNCATE TABLE sessions'`, /destructive data/],
+    ['psql from a file', 'psql -f cleanup.sql', /file or pipe/],
+    ['dropdb', 'dropdb app_production', /deletes data/],
+    ['redis FLUSHALL', 'redis-cli FLUSHALL', /destructive data/],
+    ['rm -rf absolute', 'rm -rf /var/lib/app', /outside the working folder/],
+    ['rm -rf home', 'rm -rf ~/data', /outside the working folder/],
+    ['rm -rf parent', 'rm -fr ../shared', /outside the working folder/],
+    ['terraform destroy', 'terraform destroy -auto-approve', /infrastructure/],
+    ['kubectl delete', 'kubectl delete namespace app', /cluster/],
+    ['aws s3 rm', 'aws s3 rm s3://example-bucket --recursive', /aws/],
+    ['rails db:drop', 'bin/rails db:drop', /database drop/],
+    // Sending messages to people.
+    ['gh pr comment', 'gh pr comment 12 --body "Done"', /other people see/],
+    ['gh issue create', 'gh issue create --title "Bug" --body "x"', /other people see/],
+    ['gh pr create', 'gh pr create --fill', /other people see/],
+    ['gh pr review', 'gh pr review 12 --approve', /other people see/],
+    ['gh api POST', 'gh api repos/{owner}/{repo}/issues/1/comments -f body=hi', /POST/],
+    ['gh api -X DELETE', 'gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/t/T99-other', /DELETE/],
+    ['gh api graphql mutation', `gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'`, /mutation/],
+    ['mail', 'mail -s "Report" team@example.org < report.txt', /email/],
+    ['curl POST to a webhook', `curl -X POST -d '{"text":"hi"}' https://hooks.example.org/T000`, /curl/],
+    ['curl --json', `curl --json '{"text":"hi"}' https://chat.example.org/api`, /sends data/],
+    // CI, secrets and unknown commands.
+    ['gh workflow run', 'gh workflow run deploy.yml', /CI or its settings/],
+    ['gh secret set', 'gh secret set TOKEN < token.txt', /settings/],
+    ['unknown gh extension', 'gh dash', /not a gh command/],
+    ['unknown git subcommand (alias)', 'git pushit', /may be an alias/],
+  ];
+  for (const [name, command, re, opts] of cases) {
+    test(name, () => expectAsk(command, opts, re));
+  }
+});
+
+describe('always-stop: branch-sensitive cases use the checkout branch', () => {
+  // A checkout on main and a checkout on dev, sharing the same project.
+  function deps(branch) {
+    return makeDeps({
+      repos: {
+        '/work/app/co': {
+          common: `${MAIN}/.git`,
+          branch,
+          config: {},
+          remotes: { origin: { fetch: 'git@github.com:example-org/app.git', push: 'git@github.com:example-org/app.git' } },
+        },
+      },
+    });
+  }
+  const run = (cmd, branch) => handle(bash(cmd, '/work/app/co'), deps(branch));
+  test('git push with no refspec while on main asks', () => {
+    assert.equal(run('git push', 'main').decision, 'ask');
+  });
+  test('git push with no refspec while on dev is allowed (fast-forward)', () => {
+    assert.equal(run('git push', 'dev').decision, 'allow');
+  });
+  test('git merge while on main asks', () => {
+    assert.match(run('git merge --no-ff dev', 'main').reason, /merges into the production branch "main"/);
+  });
+  test('git merge while on dev is allowed', () => {
+    assert.equal(run(`git merge --no-ff ${OWN}`, 'dev').decision, 'allow');
+  });
+  test('git pull while on main asks; --ff-only is allowed', () => {
+    assert.equal(run('git pull origin main', 'main').decision, 'ask');
+    assert.equal(run('git pull --ff-only origin main', 'main').decision, 'allow');
+  });
+  test('git reset --hard on dev asks; detached HEAD is allowed', () => {
+    assert.match(run('git reset --hard origin/main', 'dev').reason, /moves the integration branch "dev"/);
+    assert.equal(run('git reset --hard origin/main', null).decision, 'allow');
+  });
+  test('git rebase and commit --amend on dev ask', () => {
+    assert.match(run('git rebase main', 'dev').reason, /rewrites the integration branch/);
+    assert.match(run('git commit --amend -m x', 'dev').reason, /rewrites the integration branch/);
+    assert.match(run('git pull --rebase origin dev', 'dev').reason, /rewrites the integration branch/);
+  });
+  test('own branch is only the session branch: a t/ branch checked out elsewhere is not yours', () => {
+    const r = handle(bash(`git -C ${OTHER_WORKTREE} push origin HEAD`), deps('dev'));
+    assert.match(r.reason, /"t\/T99-other", which is not your own/);
+  });
+  test('the session on dev has no own branch', () => {
+    assert.match(run(`git push -f origin ${OWN}`, 'dev').reason, /not your own/);
+  });
+});
+
+describe('always-stop: compound commands', () => {
+  test('any part that asks makes the whole command ask (&&)', () => {
+    expectAsk(`git add -A && git commit -m "x" && git push origin main`, undefined, /production branch/);
+  });
+  test('any part that asks makes the whole command ask (;)', () => {
+    expectAsk('npm test; npm run deploy', undefined, /deploy/);
+  });
+  test('any part that asks makes the whole command ask (||, |, &)', () => {
+    expectAsk('npm test || git push -f origin dev', undefined, /integration/);
+    expectAsk('echo y | gh release create v1', undefined, /releases/);
+    expectAsk('git push origin main & wait', undefined, /production/);
+  });
+  test('a newline separates commands', () => {
+    expectAsk('git status\ngit push origin main', undefined, /production/);
+  });
+  test('every asking part is named', () => {
+    const r = expectAsk('git push origin main && npm run deploy');
+    assert.match(r.reason, /production branch "main"/);
+    assert.match(r.reason, /npm run deploy/);
+  });
+  test('a command substitution is checked as a command', () => {
+    expectAsk('echo $(git push origin main)', undefined, /production/);
+    expectAsk('echo `npm run deploy`', undefined, /deploy/);
+  });
+  test('all allowed parts: allowed', () => {
+    expectAllow(`git fetch origin && git rebase origin/dev && git push --force-with-lease origin ${OWN}`);
+  });
+  test('cd into another checkout changes the branch that is checked', () => {
+    expectAsk(`cd ${OTHER_WORKTREE} && git push -f origin HEAD`, undefined, /t\/T99-other/);
+  });
+  const unparsable = [
+    ['unbalanced quote', `git commit -m "oops && git push origin main`],
+    ['subshell', '(cd /work/app && git push)'],
+    ['command group', '{ git status; }'],
+    ['process substitution', 'diff <(git show HEAD:a) a'],
+    ['case statement', 'case x in a) echo a;; esac'],
+    ['arithmetic expansion', 'echo $((1+2))'],
+    ['unterminated heredoc', `cat <<EOF\nno end`],
+    ['unquoted heredoc with a substitution', `cat <<EOF\n$(git push origin main)\nEOF`],
+  ];
+  for (const [name, cmd] of unparsable) {
+    test(`an unparsable part makes the whole command ask: ${name}`, () => {
+      expectAsk(`git status && ${cmd}`, undefined, /can't be fully read/);
+    });
+  }
+  const unknownValues = [
+    ['variable as remote branch', 'git push origin $BRANCH'],
+    ['variable as command', '$CMD origin main'],
+    ['eval', 'eval "git push origin main"'],
+    ['xargs git', 'echo main | xargs git push origin'],
+    ['variable in a deploy prefix position', 'npm run $TARGET'],
+    ['GIT_DIR points elsewhere', 'GIT_DIR=/elsewhere/.git git push'],
+    ['cd to an unknown folder before git', 'cd "$DIR" && git push'],
+    ['unknown option word', 'git push $FLAGS origin t/T14-safety-commands'],
+    ['glob in a refspec', 'git push origin t/*'],
+    ['git -c overrides push.default', 'git -c push.default=matching push'],
+    ['git -c overrides a remote URL', 'git -c remote.origin.pushurl=git@github.com:outside-org/x.git push origin t/T14-safety-commands'],
+    ['git --config-env overrides branch settings', 'git --config-env=branch.dev.merge=REF push'],
+  ];
+  for (const [name, cmd] of unknownValues) {
+    test(`a value only known at run time asks: ${name}`, () => expectAsk(cmd));
+  }
+});
+
+describe('always-stop: MCP tools', () => {
+  const run = (name, input) => handle(mcp(name, input), makeDeps());
+  test('sending a message asks', () => {
+    assert.equal(run('mcp__mail__send_message', { to: 'team@example.org', body: 'hi' }).decision, 'ask');
+    assert.equal(run('mcp__chat__postMessage', { channel: 'general', text: 'hi' }).decision, 'ask');
+    assert.equal(run('mcp__tracker__add_comment', { id: 'ACME-12', text: 'hi' }).decision, 'ask');
+  });
+  test('deploys, merges and deletes ask', () => {
+    assert.equal(run('mcp__db__apply_migration', { name: 'x' }).decision, 'ask');
+    assert.equal(run('mcp__host__merge_pull_request', { number: 1 }).decision, 'ask');
+    assert.equal(run('mcp__files__delete_file', { id: 'x' }).decision, 'ask');
+  });
+  test('destructive SQL in the input asks', () => {
+    assert.equal(run('mcp__db__execute_sql', { query: 'DROP TABLE users' }).decision, 'ask');
+  });
+  test('reads are allowed, and need no project settings', () => {
+    const deps = makeDeps({ files: { [`${MAIN}/.stax/config.yml`]: null } });
+    assert.equal(handle(mcp('mcp__mail__get_message', { id: '1' }), deps).decision, 'allow');
+    assert.equal(handle(mcp('mcp__db__execute_sql', { query: 'SELECT 1' }), deps).decision, 'allow');
+  });
+  test('other tools are not this hook\'s concern', () => {
+    assert.equal(handle({ tool_name: 'Read', tool_input: { file_path: '/x' }, cwd: WORKTREE }, makeDeps()).decision, 'allow');
+  });
+});
+
+describe('always-stop: settings fail closed', () => {
+  const projectFile = `${MAIN}/.stax/config.yml`;
+  const userFile = `${CONFIG_DIR}/stax/projects/app.yml`;
+  test('missing project settings block with a clear reason', () => {
+    const r = handle(bash('git status'), makeDeps({ files: { [projectFile]: null } }));
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /no project settings for "app".*\/ax:onboard/);
+    assert.match(r.reason, /fail closed/);
+  });
+  test('project settings from the config dir are used when the repo has none', () => {
+    const deps = makeDeps({ files: { [projectFile]: null, [userFile]: PROJECT_YML.replace('npm run deploy', 'make ship') } });
+    assert.equal(handle(bash('make ship'), deps).decision, 'ask');
+  });
+  const malformed = [
+    ['YAML outside the subset', 'version: 1\ndeploy: {commands: []}\n', /line 2/],
+    ['not a mapping', '- a\n- b\n', /must be a mapping/],
+    ['wrong version', 'version: 2\n', /"version" must be 1/],
+    ['deploy.commands not a list', 'version: 1\ndeploy:\n  commands: npm run deploy\n', /must be a list/],
+    ['deploy.commands item empty', 'version: 1\ndeploy:\n  commands:\n    - ""\n', /item 1/],
+    ['branch name not a string', 'version: 1\nbranches:\n  production: 3\n', /branches\.production/],
+    ['same integration and production branch', 'version: 1\nbranches:\n  integration: main\n', /must differ/],
+    ['domain-only key in a project file', 'version: 1\nallowed:\n  orgs: []\n', /may only be set in domain\.yml/],
+  ];
+  for (const [name, text, re] of malformed) {
+    test(`malformed project settings block: ${name}`, () => {
+      const r = handle(bash('git status'), makeDeps({ files: { [projectFile]: text } }));
+      assert.equal(r.decision, 'block');
+      assert.match(r.reason, re);
+    });
+  }
+  test('defaults apply for keys left out: dev and main, no deploy commands', () => {
+    const deps = makeDeps({ files: { [projectFile]: 'version: 1\n' } });
+    assert.equal(handle(bash('git push origin main'), deps).decision, 'ask');
+    assert.equal(handle(bash('git push origin dev'), deps).decision, 'allow');
+    assert.equal(handle(bash('npm run deploy'), deps).decision, 'allow');
+  });
+  test('custom branch names from settings are used', () => {
+    const deps = makeDeps({ files: { [projectFile]: 'version: 1\nbranches:\n  integration: develop\n  production: prod\n' } });
+    assert.equal(handle(bash('git push origin prod'), deps).decision, 'ask');
+    assert.equal(handle(bash('git push -f origin develop'), deps).decision, 'ask');
+    assert.equal(handle(bash('git push origin develop'), deps).decision, 'allow');
+  });
+});
+
+describe('always-stop: crash fails closed', () => {
+  test('a throwing dependency blocks', () => {
+    const deps = makeDeps();
+    deps.git = () => { throw new Error('simulated failure'); };
+    const r = handle(bash('git status'), deps);
+    assert.equal(r.decision, 'block');
+    assert.match(r.reason, /always-stop hook failed.*fail closed.*simulated failure/);
+  });
+  test('a throwing file reader blocks', () => {
+    const deps = makeDeps();
+    deps.readFile = () => { throw new Error('EACCES'); };
+    assert.equal(handle(bash('ls'), deps).decision, 'block');
+  });
+  test('a malformed payload blocks', () => {
+    assert.equal(handle(null, makeDeps()).decision, 'block');
+    assert.equal(handle({ tool_name: 'Bash', tool_input: {}, cwd: WORKTREE }, makeDeps()).decision, 'block');
+    assert.equal(handle({ tool_name: 'Bash', tool_input: { command: 'ls' } }, makeDeps()).decision, 'block');
+  });
+});
