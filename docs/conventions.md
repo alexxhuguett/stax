@@ -214,80 +214,108 @@ Options: `--root <dir>` (check another tree), `--lint-only`, `--tests-only`
 Every YAML file and frontmatter block in stax (contracts, project and domain config, ticket
 files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. It is a
 **block-only grammar defined by allow-lists: if an input is not in the grammar below, it is
-rejected** with an error naming the line. The parser never guesses. Treat
-`scripts/lib/yaml.mjs` as the only reference for what a file means; it has not been
-compared against any other parser. The patterns below are the ones in the code (`KEY_RE`,
-`TYPED_WORD_RE`, `PLAIN_RE`), so a verifier can check an input against them mechanically.
+rejected** with an error naming the line. The parser never guesses, and it **never matches
+YAML's own number, bool or null patterns**: a plain value is classified by its first
+character against the allow-lists below, and anything they don't allow must be quoted.
+Treat `scripts/lib/yaml.mjs` as the only reference for what a file means. The patterns
+below are the exported constants in that file, so a verifier can check inputs against
+them mechanically.
 
-### Grammar
+### Lines and whitespace
+
+- UTF-8 text, LF or CRLF line endings, an optional byte order mark at the very start, an
+  optional single `---` as the first line.
+- **Outside quoted strings, U+0020 (space) is the only whitespace character allowed.**
+  Every other whitespace, separator, control or format character (Unicode categories
+  `Cc`, `Cf`, `Z`: tab, vertical tab, form feed, carriage return, NEL, no-break space,
+  U+2000–U+200A, zero width space, U+2028, U+2029, U+3000, U+FEFF, ...) is rejected with
+  a line-numbered error, wherever it is: indentation, after `:` or `-`, inside a plain
+  value, before or inside a comment. Inside quotes, any character is allowed.
+- Indentation is spaces only. Children are indented deeper than their parent; siblings
+  line up exactly.
+- **No trailing spaces** on any line, including blank and comment lines.
+- **Exactly one space** after `key:` when a value follows, and exactly one space after `-`
+  in a sequence item.
+- A **comment** starts with `#` at the start of a line's content, or after **one or more**
+  spaces following a value, `key:` or `-`. `#` with no space before it is not a comment.
+
+### Structure
 
 ```text
-file       = [ "---" NL ] { blank | comment-line | content-line }
-             # UTF-8, optional byte order mark, LF or CRLF line endings.
-             # Indentation is spaces only; children are indented deeper than their
-             # parent, and siblings line up exactly.
-
-mapping    = { key ":" ( SP value | [ SP comment ] NL nested ) }
-             # A key with nothing after it holds the indented block below it, or a
-             # sequence at the key's own indentation, or else null.
-sequence   = { "-" ( SP value | SP key ":" ... | SP sequence | [ SP comment ] NL nested ) }
-             # "- key: value" starts a mapping whose further keys line up with "key".
-
-value      = ( quoted | plain | "[]" ) [ SP+ comment ]
-comment    = "#" text                     # "#" at the line start or after a space
-
-key        = /^[A-Za-z_][A-Za-z0-9_-]*$/  and not a typed word
-typed word = /^(?:y|n|yes|no|on|off|true|false|null)$/i
-
-quoted     = "'" { any char except "'" | "''" } "'"
-           | '"' { any char except '"' and "\" | "\" ( '"' | "\" | "n" | "t" ) } '"'
-             # on one line
-
-plain      = /^(?=[A-Za-z0-9_./\p{L}\p{N}]|-CHAR)WORD(?: +WORD)*$/u
-WORD       = CHAR+ ( ":" CHAR+ )*         # a colon only between two chars
-CHAR       = [A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]
+mapping-line  = key ":" ( "" | " " value | " "+ comment )
+sequence-line = "-"     ( "" | " " value | " " key ": " ... | " " "- " ... | " "+ comment )
+                # A key or "-" with nothing after it holds the block indented below it
+                # (or, for a key, a sequence at the key's own indentation), else null.
+                # "- key: value" starts a mapping whose further keys line up with "key".
+value         = ( quoted | plain | "[]" ) [ " "+ comment ]
+quoted        = "'" { any char except "'" | "''" } "'"
+              | '"' { any char except '"' and "\" | "\" ( '"' | "\" | "n" | "t" ) } '"'
+                # on one line
 ```
-
-In words: a **plain scalar** starts with an ASCII letter or digit, `_`, `.`, `/`, a Unicode
-letter or number, or a `-` followed by another allowed character. After the first
-character it may contain ASCII letters and digits, `_ . / * + @ = % -`, Unicode letters,
-marks and numbers, a `:` with an allowed character on both sides, and runs of spaces
-between words. Anything else in a plain value (for example `,`, `#`, `'`, `"`, `(`, `)`,
-`[`, `]`, `{`, `}`, `!`, `?`, `&`, `$`, `~`, `<`, `>`, `|`, `\`, a tab, or a symbol such as
-`≤`) means the value must be quoted. A trailing comment is removed before the check.
 
 The **only flow form** is the exact token `[]` as a whole value, meaning an empty list.
 `[ ]`, `[a]`, `{}` and every other flow collection are rejected; write a block sequence.
 
-### Typed plain scalars
-
-The allowed typed plain (unquoted) scalars are plain integers, `true`, `false` and `null`;
-everything else a YAML reader would type as a number, bool or null must be quoted, or it is
-rejected.
-
-- A plain integer is `0`, or an optional `-` followed by digits with no leading zero
-  (`42`, `-7`). `true`, `false` and `null` are exact lowercase words. Every other plain
-  value that passes the grammar is a string.
-- "Everything else a YAML reader would type" is decided from the resolution patterns of the
-  YAML 1.2 core schema and the YAML 1.1 type repository (null, bool, int, float), plus the
-  bool and null words in any letter case and comma-grouped numbers. So these are rejected
-  until quoted: `Null`, `NULL`; `yes`, `no`, `on`, `off`, `y`, `n` in any case, `True`,
-  `FALSE`; `-0`; leading zeros and octal (`007`, `0o7`, `0_7`); hex (`0x1F`, `-0x1F`);
-  binary (`0b1_0`); `_` separators (`1_000`); base 60 (`1:30`, `190:20:30.15`); floats
-  (`1.5`, `.5`, `1e3`, `1.2.3`, `.`, `.inf`, `-.Inf`, `.nan`). Forms such as `~`, `+1` and
-  `1,000` are already outside the plain grammar.
-- A bare version such as `1.2.3` or `0.1.0` must be quoted (`"1.2.3"`); `0.1.0-dev` stays
-  plain.
-- **Dates stay strings:** `2026-11-10` and `2026-11-10T12:30Z` are plain strings and are
-  never converted. Other values no reader types also stay strings: `0.1.0-dev`, `t/**`,
-  `ACME-12`, `v1`, `0X1F`, `https://example.org/a`, `npm run migrate:prod`.
-
 ### Keys
 
-Keys match `[A-Za-z_][A-Za-z0-9_-]*` and must not be a typed word (`on`, `off`, `yes`, `no`,
-`y`, `n`, `true`, `false`, `null`, in any case); all-numeric keys such as `1` are outside
-the pattern. Duplicate keys are rejected. Every allowed key, including `__proto__`,
-`constructor` and `prototype`, is stored as an ordinary own property (see "Reader APIs").
+```text
+KEY_RE        = /^[A-Za-z_][A-Za-z0-9_-]*$/
+TYPED_WORD_RE = /^(?:true|false|null|yes|no|on|off|y|n)$/i     # a key must not match
+```
+
+All-numeric keys such as `1` are outside `KEY_RE`. Duplicate keys are rejected. Every
+allowed key, including `__proto__`, `constructor` and `prototype`, is stored as an
+ordinary own property (see "Reader APIs").
+
+### Plain values, by first character
+
+A plain (unquoted) value, after any comment is removed, is classified by its first
+character. Exactly one branch applies; if the value doesn't fit that branch it must be
+quoted.
+
+```text
+TEXT_RE       = /^WORD(?: +WORD)*$/u
+WORD          = CHAR+(?::CHAR+)*          # a colon only between two CHARs
+CHAR          = [A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]
+```
+
+1. **First character is a digit, `+` or `-`.** Accepted only as one of:
+   - (a) a plain integer, typed as a number: `INT_RE = /^(?:0|-?[1-9][0-9]*)$/`
+     (`0`, `42`, `-7`; no `+`, no leading zero, no `-0`);
+   - (b) a date, kept as a string: `DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/`
+     (`2026-11-10`);
+   - (c) a suffixed version, kept as a string:
+     `VERSION_RE = /^(?=[0-9.]*\.)[0-9][0-9.]*-[A-Za-z0-9.-]+$/`: digits and dots with
+     at least one dot, then `-`, then one or more of `[A-Za-z0-9.-]` (`0.1.0-dev`,
+     `1.2.3-rc.1`).
+
+   Anything else starting with a digit, `+` or `-` must be quoted, whatever YAML would do
+   with it: `1.5`, `1.2.3`, `0.1.0`, `007`, `1_000`, `1.0_0`, `1:30`, `+1`, `1e3`,
+   `0x1F`, `1,000`, `2026-11-10T12:30Z`, commit SHAs such as `8be41d0`, `-x`.
+   **A bare version such as `1.2.3` or `0.1.0` must be quoted (`"1.2.3"`); `0.1.0-dev`
+   stays plain. Dates (`YYYY-MM-DD`) stay strings and are never converted; timestamps
+   must be quoted.**
+2. **First character is `.`.** Accepted, as a string, only if the second character is an
+   ASCII letter (`DOT_START_RE = /^\.[A-Za-z]/`), the value matches `TEXT_RE`, and it is
+   not one of `DOT_WORDS_RE = /^\.(?:inf|Inf|INF|nan|NaN|NAN)$/`. So `.env.test` and
+   `.vscode/settings.json` stay plain; `.5`, `.`, `./x` and `.inf` must be quoted.
+3. **First character is an ASCII letter, `_`, `/` or a Unicode letter**
+   (`WORD_START_RE = /^(?:[A-Za-z_/]|\p{L})/u`). Exact lowercase `true`, `false` and
+   `null` are typed. Any other value matching `TYPED_WORD_RE` (every case variant of
+   `true`, `false`, `null`, `yes`, `no`, `on`, `off`, `y`, `n`) must be quoted. Otherwise
+   the value must match `TEXT_RE` and is a string: `ACME-12`, `v1`, `t/**`,
+   `https://example.org/a`, `npm run migrate:prod`.
+4. **Any other first character** (`~`, `*`, `&`, `!`, `|`, `>`, `@`, a backtick, `%`, `?`,
+   `[`, `{`, `,`, `#`, quotes are quoted strings, ...): not a plain value; quote it.
+   `~` is not null.
+
+So the allowed typed plain scalars are plain integers, `true`, `false` and `null`;
+everything else a YAML reader would type as a number, bool or null must be quoted, or it
+is rejected. Inside `TEXT_RE`, characters such as `,`, `#`, `'`, `"`, `(`, `)`, `[`, `]`,
+`{`, `}`, `!`, `?`, `&`, `$`, `~`, `<`, `>`, `|`, `\` and symbols such as `≤` are not
+allowed, nor is `: ` (colon and space): quote such values. Values typically needing
+quotes are titles with commas or colons, timestamps, commit SHAs, bare versions, and skill
+descriptions.
 
 ### Example
 
@@ -299,6 +327,9 @@ size: 3
 draft: false
 owner: null
 created: 2026-11-10
+updated: "2026-11-10T12:30Z"
+commit: "8be41d0"
+version: 0.1.0-dev
 labels:
   - frontend
   - "needs review"
@@ -310,19 +341,18 @@ checks:
   - name: unit
     command: npm test
   - name: e2e
-    command: npm run e2e
+    command: npm run e2e  # one or more spaces before a comment
 ```
 
 ### Rejected, with an error
 
 Anything not in the grammar, including:
 
-- tabs in indentation;
+- any whitespace other than U+0020, or any control or format character, outside quotes;
+- trailing spaces, more than one space after `key:` or `-` before a value;
 - anchors `&` and aliases `*`; tags `!`;
 - block scalars `|` and `>` (use a quoted string with `\n`);
 - multi-document markers (`---` after content, `...`) and directives (`%`);
 - flow collections of any kind (`[a]`, `[ ]`, `{}`, `{a: 1}`), except the exact `[]`;
-- complex keys (`?`), quoted keys, keys outside the key pattern, typed-word keys;
-- plain values outside the plain grammar, including values with `: ` inside (quote them);
-- plain values that a YAML 1.1 or 1.2 reader would type as a number, bool or null, other
-  than plain integers, `true`, `false` and `null` (quote them to keep them as text).
+- complex keys (`?`), quoted keys, keys outside `KEY_RE`, keys matching `TYPED_WORD_RE`;
+- plain values outside their first-character branch (quote them).
