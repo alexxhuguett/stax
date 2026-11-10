@@ -104,6 +104,23 @@ brief.
   reaches me.
 - Added 2026-11-10.
 
+- **Guard mode** (for night runs and all-day independent runs). Before I leave, the
+  session plans the window with me:
+  - How long it may work (for example 6 hours) and when it next checks in with me (for
+    example in 3 hours, or at 9:00), with an estimate of what will be done by each
+    check-in.
+  - Decisions decided in advance: it lists the decisions it is likely to hit (failed
+    rounds, taste calls, scope questions) and gets a default for each, as in "if round 5
+    fails, merge with a follow-up". During the run it applies the default and logs it,
+    instead of waiting.
+  - Anything without a default is parked: that ticket waits and the run keeps going on
+    other work. Nothing waits on me.
+  - At each check-in it sends a short status: done, parked decisions, the next window's
+    plan and estimate. If I don't answer, it carries on within the agreed hours and
+    limits, then stops safely (`/ax:pause`) at the end.
+  - Origin: the stax v1 build, where T00 stalled on questions and a decision made in
+    advance got it moving again. Added 2026-11-11.
+
 ## B9. Password manager per domain, set up in `/onboard`
 - Let `/onboard` (or a domain setup step) choose where secrets come from in each domain,
   for example 1Password via its CLI for work, and something else or plain env files

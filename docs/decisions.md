@@ -620,3 +620,18 @@ mechanically findable.
 **Why:** W7 forbids committing evidence; taste on a shared surface must settle before
 the next ticket on it builds (W4); one copy of each ticket avoids divergent state across
 worktrees.
+
+## 2026-11-11: The project's verify skill is model-invocable (exception to P2)
+- The `verify` skill that `/ax:make-verifier` generates does **not** set
+  `disable-model-invocation`, so the verifier agent can load it directly (P3). This is an
+  explicit exception to P2's manual-only rule for skills with side effects, allowed
+  because its side effects are local and self-cleaning only.
+- Its description is narrowed to verifying a ticket or change against its "done when"
+  items, and it always uses its own ports and database (W5), never the project defaults.
+- It links to the evidence format through a short `evidence-format.md` rendered into the
+  generated skill's folder from the contracts, stamped with the stax version.
+  `verify-ticket` compares that stamp with the installed stax version; if the evidence
+  format changed since, the verdict notes say so and suggest re-running
+  `/ax:make-verifier`.
+**Why:** a verify skill the verifier can't load is friction on every ticket; a skill in
+another repo can't link to this repo's contracts, so it carries the part it needs.
