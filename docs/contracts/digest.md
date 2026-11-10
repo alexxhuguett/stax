@@ -46,7 +46,7 @@ Numbers:
 - **Done:** count of `merged` events (taste pending included, shown separately).
 - **Verifier failure rate:** `failed` / (`verified` + `failed`) events, as a percentage
   with the counts.
-- **Tokens and cost:** totals from the budget script's state in the run folder, against
+- **Tokens and cost:** totals from `budget.jsonl` in the run folder (`run-folder.md`), against
   the daily budget; per ticket from `verdict.md` frontmatter.
 - **Slowest step:** the longest gap between consecutive milestones of one ticket
   (`started` → `verified`/`failed` → `merged`) in the run log, with the ticket id.
