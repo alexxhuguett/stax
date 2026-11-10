@@ -106,7 +106,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   company tracker, plain files).
 - Format and location of the per-project config file.
 
-### P6. Project onboarding ⬜
+### P6. Project onboarding ✅
 - What `/onboard` asks and generates in a new repo (agent instructions, verification
   skill, adapter config), including the ticket system and the docs location (repo,
   Obsidian, Confluence, Notion...).

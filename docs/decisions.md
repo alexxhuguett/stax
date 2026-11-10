@@ -482,3 +482,18 @@ lookup order means every session finds its context the same way.
 - Shared across all domains: only this plugin and my personal rules.
 - A project used from two domains is onboarded in each; the project's own docs and
   `.stax/config.yml` are shared, the domain parts are not.
+
+## 2026-11-10: P6 onboarding (settled as proposed)
+- **Two levels:** domain setup once per Claude config (starts automatically when
+  `domain.yml` is missing: identity, allowed orgs and repos, never-read files, default
+  tracker and docs location, password manager placeholder), and project setup once per repo.
+- **Reads the repo first,** then asks one question at a time with a recommended answer:
+  tracker and space (tests the connection, writes an adapter if none exists), docs location
+  and start-here, branch names, worktree setup, parallel limit, budgets, workday end, deploy
+  commands, where project settings live.
+- **Writes** the settings, the start-here pointer in `CLAUDE.md` and the hook lists, then
+  runs `/ax:make-verifier` and a smoke test on a throwaway ticket (create proposed, claim,
+  log, drop), and ends with a one-page "how to work here".
+- **Re-runs** show a diff and ask before writing; `/ax:onboard tour` only explains how the
+  system works.
+- Accepted as a first version; revisited after real use (backlog B10).

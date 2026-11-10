@@ -111,3 +111,9 @@ brief.
 - **To decide then:** which managers to support first, how a worker gets a scoped secret,
   and how this fits the never-read list in each domain config.
 - Added 2026-11-10.
+
+## B10. Review the design after real use
+Once the system runs on real tickets, go back through every settled component (W1–W12,
+P1–P9) and the backlog reminders with real data, and look properly for the best solution
+to each. Many were accepted as a sensible first version, not a final answer.
+- Added 2026-11-10.
