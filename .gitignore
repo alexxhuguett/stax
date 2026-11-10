@@ -1,6 +1,12 @@
 # Dependencies (there should be none, but never commit them)
 node_modules/
 
+# Agent worktrees: never committed
+.claude/worktrees/
+
+# Ticket claim locks (atomic claims next to tickets)
+work/tickets/*.lock
+
 # OS
 .DS_Store
 Thumbs.db
