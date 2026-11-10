@@ -24,7 +24,9 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
 - Wave 1 started. Merged: T02 (contract fixes: G1–G10, YAML grammar, plain-files ticket
   decisions), T15 (never-read and no-attribution hooks), T03 (YAML reader follow-up;
   the reader now matches its written grammar exactly), T04 (ticket contract gaps: `stale`,
-  actors, lease renewal on resume), T11 (plain-files ticket script). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  actors, lease renewal on resume), T11 (plain-files ticket script), T19 (GitHub Issues adapter
+  and adapter template; first real use should run its `check` and one create/get on a
+  scratch repo). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
