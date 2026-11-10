@@ -26,7 +26,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   the reader now matches its written grammar exactly), T04 (ticket contract gaps: `stale`,
   actors, lease renewal on resume), T11 (plain-files ticket script), T19 (GitHub Issues adapter
   and adapter template; first real use should run its `check` and one create/get on a
-  scratch repo). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  scratch repo), T18 (plain-files adapter), T16 (agent hooks: verifier can't edit, no
+  finish without evidence). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
