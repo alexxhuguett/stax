@@ -101,16 +101,24 @@ Any other transition is rejected. Leaving `in progress`, `verifying` or `paused`
 `approved`, `merged`, `taste pending` or `dropped` clears the claim fields. The table
 above is for child tickets; a parent ticket has its own, shorter table (Parents).
 
+**The script enforces the transitions, not identity** (W3, P5). It rejects any
+transition not in the table, whatever the actor (Claiming, Actors). It does not check
+the "Who" column: that column is a rule for agents, checked by the verifier and the
+coordinator, not authentication. The only identity checks the script makes are the
+holder comparisons in `claim` and `heartbeat`.
+
 ## Claiming
 The lock is a short mutex around each frontmatter write; the lease lives in the
 frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files.
 
 1. **Holder:** a string matching `[A-Za-z0-9._/-]+`, no spaces. A worker's holder is its
    ticket branch (`t/ACME-12-search-box`); writes by the coordinator use `coordinator`;
-   writes the owner makes through the script use `owner`.
+   writes the owner makes through the script use `owner`. The same format names the
+   **actor** of every other write (Actors, below).
 2. **Lock file:** `<tickets folder>/<id>.lock`, created with exclusive create (Node
    `fs.openSync(path, 'wx')`; fails if it exists). It holds exactly one line,
-   `<holder> <timestamp>\n`, the timestamp in UTC with seconds (`2026-11-10T09:05:12Z`).
+   `<holder> <timestamp>\n`, the timestamp in UTC with seconds (`2026-11-10T09:05:12Z`);
+   for a write other than `claim` and `heartbeat`, `<holder>` is that write's actor.
    Every frontmatter write (claim, heartbeat, set state, log) takes the lock, re-reads the
    ticket file, checks, writes the file, and removes the lock, also on failure. The work
    inside the lock takes well under a second.
@@ -143,6 +151,16 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    as nobody has taken the claim over; a heartbeat by anyone else fails, and that worker
    has lost the claim and stops.
 
+### Actors (W3, P5)
+`set state`, `log milestone`, `link PR` and `close` each take an **actor** input in the
+holder format above (`verbs.md`): the worker's branch, `coordinator` or `owner`. The
+actor is written into the lock file for that write and recorded with the change: each of
+these writes appends one milestone line (the state name for `set state`, the milestone
+for `log milestone`, `pr` for `link PR`, `merged` or `dropped` for `close`), and that
+line ends with ` (by <actor>)` (Milestone log). A missing or malformed actor fails the
+write. The actor is recorded, not authenticated: the script does not compare it with
+`claimed_by` or the "Who" column (States).
+
 ### Staleness (W3)
 W3 makes a claim stale only when **both** hold: no heartbeat for the lease time **and**
 the coordinator can't see the worker running. The two halves are decided by different
@@ -160,7 +178,10 @@ parties:
 - Paused, verifying and blocked tickets are never stale, and the script never lists them.
 
 ## Milestone log
-One line per milestone: `- <date or timestamp> <milestone>[: <detail>]`.
+One line per milestone: `- <date or timestamp> <milestone>[: <detail>][ (by <actor>)]`.
+The ` (by <actor>)` suffix is written by `set state`, `log milestone`, `link PR` and
+`close` (Actors); lines without it (`claim`, which names its holder in the detail, and
+lines written by hand) are still valid.
 Milestones: `claimed`, `built`, `verifying`, `verdict`, `merged`, `blocked`, `paused`,
 `resumed`, `dropped`, plus the state names `proposed`, `approved`, `in progress`,
 `taste pending`, and `pr` (link PR). Detail is free text on the same line.
@@ -248,9 +269,9 @@ M
 The same ticket after verification and merge: `state: taste pending`, claim fields
 removed, and the milestone log continues:
 ```markdown
-- 2026-11-10T11:40Z built: pushed 3f2a9c1
-- 2026-11-10T11:41Z pr: https://github.com/example-org/example-app/pull/34
-- 2026-11-10T11:41Z verifying
+- 2026-11-10T11:40Z built: pushed 3f2a9c1 (by t/ACME-12-search-box)
+- 2026-11-10T11:41Z pr: https://github.com/example-org/example-app/pull/34 (by t/ACME-12-search-box)
+- 2026-11-10T11:41Z verifying (by t/ACME-12-search-box)
 - 2026-11-10T12:30Z verdict: pass, round 1; bundle evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
   ACME-12 pass on 3f2a9c1 (round 1, 48 min)
   Done when: 1 pass, 0 fail, 0 not verified, 1 taste
@@ -258,5 +279,5 @@ removed, and the milestone log continues:
   Tampering: clean
   Taste 2: the empty-result message reads well: type "zzz" on /orders
   Bundle: evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
-- 2026-11-10T12:45Z taste pending: merged into dev as a71be04, waiting for the owner
+- 2026-11-10T12:45Z taste pending: merged into dev as a71be04, waiting for the owner (by coordinator)
 ```

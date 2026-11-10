@@ -23,14 +23,20 @@ improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, staleness,
 | `create` | title, wave, parent, owns, blocked_by, size, risk, taste, surface?, brief body | new id; state is always `proposed` | a W2 brief field is missing |
 | `claim` | `id`, holder | the lease: holder, claimed_at, lease_until | not ready and lease not expired; a parent ticket; live claim by another holder; lock busy after retry |
 | `heartbeat` | `id`, holder | new `lease_until` | holder is not the current claimant (the worker has lost the claim and stops) |
-| `set state` | `id`, state, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` (the child table, or the parent table for a ticket with no `parent`) |
-| `log milestone` | `id`, milestone, detail | the appended line | unknown milestone |
+| `set state` | `id`, state, actor, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` (the child table, or the parent table for a ticket with no `parent`); actor missing or malformed |
+| `log milestone` | `id`, milestone, detail, actor | the appended line | unknown milestone; actor missing or malformed |
 | `attach evidence` | `id`, bundle path, summary (≤15 lines) | the pointer as stored | summary over 15 lines; bundle has no valid `verdict.md` |
-| `link PR` | `id`, PR URL or branch | stored link | ticket not found |
-| `close` | `id`, outcome (`merged` or `dropped`) | final state | transition not allowed |
+| `link PR` | `id`, PR URL or branch, actor | stored link | ticket not found; actor missing or malformed |
+| `close` | `id`, outcome (`merged` or `dropped`), actor | final state | transition not allowed; actor missing or malformed |
 | `stale` | ticket folder or tracker; time to evaluate at (UTC timestamp, default now) | every child ticket in `in progress` whose lease has expired at that time: id, holder (`claimed_by`), `heartbeat_at`, `lease_until`; an empty list when there are none | tracker or folder unreachable; a ticket is malformed; the time is not a valid UTC timestamp |
 
 Notes:
+- **Actor** (W3, P5): `set state`, `log milestone`, `link PR` and `close` take the actor
+  making the write, in the holder format of `tickets.md` (a worker's branch,
+  `coordinator` or `owner`). It is used for the lock file and recorded on the milestone
+  line the write appends (`tickets.md`, Actors). The adapter enforces the allowed
+  transitions, not identity: the "Who" column of `tickets.md` is a rule for agents,
+  checked by the verifier and the coordinator, not authentication.
 - `log milestone` also renews the lease of the ticket's holder. After each push of the
   ticket branch the worker calls `heartbeat` (W3 counts pushes as heartbeats).
 - `claim` re-run by the current holder renews the lease and succeeds.
@@ -95,8 +101,8 @@ A worker's calls for one ticket, in order (plain-files adapter, `ACME-12`):
 get ACME-12
 claim ACME-12 t/ACME-12-search-box          -> lease_until 2026-11-10T10:05Z
 heartbeat ACME-12 t/ACME-12-search-box      -> lease_until 2026-11-10T10:20Z
-log milestone ACME-12 built "pushed 3f2a9c1"
+log milestone ACME-12 built "pushed 3f2a9c1" t/ACME-12-search-box
 open PR t/ACME-12-search-box dev "ACME-12: Search box on the orders page" <summary>
-link PR ACME-12 https://github.com/example-org/example-app/pull/34
-set state ACME-12 verifying
+link PR ACME-12 https://github.com/example-org/example-app/pull/34 t/ACME-12-search-box
+set state ACME-12 verifying t/ACME-12-search-box
 ```
