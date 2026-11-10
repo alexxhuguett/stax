@@ -1,0 +1,72 @@
+# Contract: morning digest
+
+**Purpose:** one page that tells the owner, in at most 5 minutes, what needs them and what
+happened since the last digest. Written by `/ax:build`, shown by `/ax:status digest`.
+**Implements:** W11 (sections and order, ≤5 minutes, kept in the docs location), W6
+(written at the end-of-day stop or end of run; notifications), W1 (light review instead
+of reviewing every PR), W8 (taste pending), P4 (unanswered asks go into the digest), W12
+(budget hits go into the digest).
+
+## Where and when
+- Written by the coordinator (single writer, W10) when a run ends or stops at the workday
+  end, through `write note`.
+- Kept in the docs location: `<docs.digests>/<YYYY-MM-DD>.md` (default
+  `docs/digests/`); a second digest the same day gets `-2`, `-3`.
+- After writing, the coordinator logs a `digest` event in the run log. "Since the last
+  digest" means run-log lines after the previous `digest` event.
+- `/ax:status digest` shows the newest file; it never writes one.
+
+## Format
+A title line, then the five sections with these exact headings, in this order. An empty
+section says `Nothing.` Each item is one line, at most two.
+
+| # | Heading | Contents | Data source |
+|---|---|---|---|
+| 1 | `## Needs you` | blocked tickets with their question; asks that went unanswered; plans and follow-ups waiting for approval; budget hits; dev broken | run log `blocked`, `needs-decision`, `budget-hit`, `dev-broken` events; `get` on each ticket for its `blocked_reason` |
+| 2 | `## Taste to try` | each taste item: what, how to launch it, screenshots | run log `merged` events marked `taste pending`; the `## For the owner` section and screenshots of each `verdict.md` |
+| 3 | `## Merged` | one line per ticket: id, title, evidence link | run log `merged` events; `get` for the title; pointer to the evidence folder |
+| 4 | `## Proposed` | new proposed tickets and their source | run log `proposed` events; `get` for the title |
+| 5 | `## Numbers` | done, verifier failure rate, tokens and cost, slowest step | see below |
+
+Numbers:
+- **Done:** count of `merged` events (taste pending included, shown separately).
+- **Verifier failure rate:** `failed` / (`verified` + `failed`) events, as a percentage
+  with the counts.
+- **Tokens and cost:** totals from the budget script's state in the run folder, against
+  the daily budget; per ticket from `verdict.md` frontmatter.
+- **Slowest step:** the longest gap between consecutive milestones of one ticket
+  (`started` → `verified`/`failed` → `merged`) in the run log, with the ticket id.
+
+Rules:
+- Outcome first, failures and unverified parts said plainly (W11 tone).
+- Links to evidence are relative to the run folder; screenshots are linked, not embedded,
+  when the docs location is in the repo (the run folder is never committed).
+- No secrets or personal data.
+- Readable in ≤5 minutes: about 60 lines at most; past that, the longest section is cut
+  to its first items plus "... <k> more: `/ax:status <parent>`".
+
+## Example
+```markdown
+# Digest 2026-11-10 (ACME-10, 08:30–18:30)
+
+## Needs you
+- ACME-13 blocked: CSV or XLSX export? Recommended: CSV (no new dependency).
+- ACME-16 budget hit: $25.10 of $25 per ticket; stopped at a checkpoint.
+
+## Taste to try
+- ACME-12 search box: `npm run dev`, open /orders, type "zzz" and read the empty-result
+  message. Screenshot: evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/screenshots/03-empty.png
+
+## Merged
+- ACME-11 orders API search parameter: evidence/ACME-11/b2c4e6f8a0b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9/
+- ACME-12 search box (taste pending): evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
+
+## Proposed
+- ACME-15 orders table flickers on resize (verifier finding).
+
+## Numbers
+- Done: 2 merged (1 taste pending).
+- Verifier failure rate: 33% (1 of 3 rounds failed).
+- Tokens and cost: 1.9M tokens, $14.80 of $150 today.
+- Slowest step: ACME-14 started → failed, 50 min.
+```
