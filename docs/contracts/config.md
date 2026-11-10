@@ -56,7 +56,7 @@ project settings make skills point to `/ax:onboard`.
 | `docs.path` | `docs` | folder inside that location |
 | `docs.start_here` | `<docs.path>/start-here.md` | the start-here note |
 | `docs.decisions` | `<docs.path>/decisions.md` | the decision log |
-| `docs.handoffs` | `work/handoffs` | hand-off notes (`handoff.md`) |
+| `docs.handoffs` | `work/handoffs` when `docs.location` is `repo`, else `<docs.path>/handoffs` | hand-off notes, relative to the docs location's root (`handoff.md`) |
 | `docs.digests` | `<docs.path>/digests` | morning digests (`digest.md`) |
 | `branches.integration` | `dev` | where verified tickets merge |
 | `branches.production` | `main` | reached only through `/ax:ship` |

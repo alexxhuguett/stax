@@ -2,15 +2,32 @@
 
 **Purpose:** what a worker leaves behind for the coordinator and the next session: what
 exists now, how to check it, what is missing, and which shared docs are out of date.
-**Implements:** W5 (hand-off contents, docs location), W10 (workers write only their own
-note; freshness: notes name the docs that are now stale), P4 (no finish without a note in
-this format).
+**Implements:** W5 (hand-off contents, docs location, the after-merge step), W10 (workers
+write only their own note; the coordinator applies what it flags after the merge;
+freshness: notes name the docs that are now stale), P4 (no finish without a note in this
+format).
 
 ## Where
-- Plain files: `work/handoffs/<id>.md` (`docs.handoffs` in project settings).
-- Otherwise: `handoffs/<id>.md` in the project's docs location.
-- Written by the ticket's worker only, committed on the ticket branch with the code (or
-  written through `write note` when the docs location is outside the repo).
+`<docs.handoffs>/<id>.md`, where `docs.handoffs` comes from project settings
+(`config.md`) and is read relative to the root of the docs location:
+- `docs.location: repo` (the default): default `work/handoffs`, so
+  `<repo>/work/handoffs/ACME-12.md`.
+- Any other docs location (vault, wiki): default `<docs.path>/handoffs`, so with the
+  default `docs.path` the note is `docs/handoffs/ACME-12.md` inside that location.
+- An explicit `docs.handoffs` always wins over both defaults.
+
+## When and by whom
+- **Written by the ticket's worker only** (W10), **before it stops and hands off to
+  verification:** the note is the last thing the worker writes before `set state
+  verifying`. With `docs.location: repo` it is committed on the ticket branch, so it
+  merges with the code; otherwise the worker writes it through `write note` before
+  `set state verifying`. A worker never finishes without a note in this format (P4, "no
+  finish without evidence"; the hook checks it).
+- **After the merge, the coordinator applies what the note flags** (W10): it updates the
+  shared docs named in `## Docs to update` and records follow-ups, one write per note.
+- **W5's "after merge: hand-off note, delete branch and worktree"** step is that
+  application plus deleting the ticket branch and worktree; the note itself already
+  exists, written by the worker before verification.
 
 ## Format
 A frontmatter in the stax YAML subset, then five required sections with these exact
