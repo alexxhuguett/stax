@@ -231,7 +231,16 @@ describe('re-run: diff before writing (P6)', () => {
     const r = render('diff', '--staged', stage(loadSpec('cli-tool')), '--installed', path.join(tmp('none'), 'verify'));
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /new {7}SKILL\.md/);
+    assert.match(r.stdout, /^ {4}\+ # Verify example-greet$/m, 'a new SKILL.md is shown in full');
+    assert.match(r.stdout, /^ {4}\+ {3}"project": "example-greet",$/m, 'a new verify.json is shown in full');
+    assert.doesNotMatch(r.stdout, /\+ #!\/usr\/bin\/env node/, 'the fixed helpers script is not dumped');
+    assert.match(r.stdout, /installed SKILL\.md: none/);
     assert.match(r.stdout, /diff: 3 file\(s\) would change/);
+  });
+
+  test('the diff says whether the installed skill is still draft', () => {
+    const installed = stage(loadSpec('cli-tool'));
+    assert.match(render('diff', '--staged', stage(loadSpec('cli-tool')), '--installed', installed).stdout, /installed SKILL\.md: draft/);
   });
 
   test('same answers: no changes, even when the installed copy is no longer draft', () => {
@@ -240,6 +249,7 @@ describe('re-run: diff before writing (P6)', () => {
     fs.writeFileSync(skillFile, stripDraft(fs.readFileSync(skillFile, 'utf8')));
     const r = render('diff', '--staged', stage(loadSpec('cli-tool')), '--installed', installed);
     assert.match(r.stdout, /unchanged SKILL\.md/);
+    assert.match(r.stdout, /installed SKILL\.md: not draft/);
     assert.match(r.stdout, /diff: no changes/);
   });
 

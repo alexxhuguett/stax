@@ -51,9 +51,10 @@ problem and exits 2; fix that problem, never work around it.
    --out <tmp>/staged`. If it rejects a field, fix the answer (ask the owner if the fix
    is not obvious) and render again into a new `--out` folder.
 7. **Diff.** Run `RENDER diff --staged <tmp>/staged --installed <verify_skill_abs>` and
-   show the owner the output. On a first run every file is `new`. If it says
-   `diff: no changes` and `SKILL.md` has no draft note, stop here and say the skill is
-   already up to date; with no changes but a draft note, skip to step 10.
+   show the owner the output. On a first run every file is `new` and shown in full
+   (except `helpers.mjs`, the same stax script everywhere). If it ends with
+   `diff: no changes` and `installed SKILL.md: not draft`, stop and say the skill is
+   already up to date; with no changes but `draft`, skip to step 10.
 8. **Ask before writing.** Ask "Write these files to `<verify_skill>`?" and wait for a
    clear yes, so that a re-run never overwrites hand edits without consent. On no, stop
    and give the staging path. Files marked `kept` are not generated and stay as they are.

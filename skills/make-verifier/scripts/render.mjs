@@ -382,6 +382,8 @@ export function diffDirs(staged, installed) {
     const inB = fs.existsSync(b);
     if (inB && !inA) {
       report.push(`new       ${f}`);
+      // helpers.mjs is the same stax script in every project; the rest is shown in full.
+      if (f !== 'helpers.mjs') report.push(...fs.readFileSync(b, 'utf8').replace(/\n$/, '').split('\n').map((l) => `    + ${l}`));
       changed++;
     } else if (inA && !inB) {
       report.push(`kept      ${f} (not generated; install leaves it alone)`);
@@ -400,8 +402,11 @@ export function diffDirs(staged, installed) {
       }
     }
   }
+  const installedSkill = path.join(installed, 'SKILL.md');
+  const draft = fs.existsSync(installedSkill) ? isDraft(fs.readFileSync(installedSkill, 'utf8')) : null;
+  report.push(`installed SKILL.md: ${draft === null ? 'none' : draft ? 'draft (its doctor has not passed yet)' : 'not draft'}`);
   report.push(changed ? `diff: ${changed} file(s) would change` : 'diff: no changes');
-  return { changed, report };
+  return { changed, draft, report };
 }
 
 // ---- Repo reading ----
