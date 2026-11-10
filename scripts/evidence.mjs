@@ -5,8 +5,11 @@
 //
 // Command line:
 //   node scripts/evidence.mjs create --run-folder <dir> --ticket <id> --commit <full sha>
-//       Creates <run folder>/evidence/<ticket>/<sha>/ with screenshots/ and logs/ (a
-//       folder already there for the same commit is replaced) and prints its path.
+//       [--replace]
+//       Creates <run folder>/evidence/<ticket>/<sha>/ with screenshots/ and logs/ and
+//       prints its path. A folder already there for the same commit is refused (exit 1),
+//       so a later round never overwrites an earlier one; --replace discards it on purpose.
+//   node scripts/evidence.mjs --help   prints the usage (exit 0).
 //   node scripts/evidence.mjs validate <verdict.md>
 //       Prints one "path:line: error: message" per problem (exit 1), or the summary (exit 0).
 //   node scripts/evidence.mjs finish <bundle folder>
@@ -65,10 +68,20 @@ export function bundleDir(runFolder, ticket, commit) {
   return path.join(path.resolve(runFolder), 'evidence', ticket, commit);
 }
 
-/** Creates the bundle folder with screenshots/ and logs/, replacing one for the same commit. */
-export function createBundle(runFolder, ticket, commit) {
+/**
+ * Creates the bundle folder with screenshots/ and logs/. A folder that already exists for
+ * the same ticket and commit is never overwritten silently, so a second round can't erase
+ * the first: it is refused unless `replace` is set (a deliberate re-run of the same
+ * verification). A second round on a new commit gets its own folder anyway.
+ */
+export function createBundle(runFolder, ticket, commit, { replace = false } = {}) {
   const dir = bundleDir(runFolder, ticket, commit);
-  fs.rmSync(dir, { recursive: true, force: true });
+  if (fs.existsSync(dir)) {
+    if (!replace) {
+      throw new Error(`a bundle for ${ticket} at ${commit.slice(0, 7)} already exists (${dir}); a new round needs a new commit, or pass --replace to discard it and verify this commit again`);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   fs.mkdirSync(path.join(dir, 'screenshots'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
   return dir;
@@ -136,7 +149,16 @@ function parseItems(section, errors) {
     const label = /^\s*(?:Why|Try|How to try)\s*:\s*(.+)$/im.exec(body);
     const rest = plain(m[2]).replace(/^[.:\s]+/, '');
     it.reason = label ? plain(label[1]) : (/^(.*?[.!?])(?:\s|$)/.exec(rest) || [null, rest])[1].replace(/[.!?]$/, '');
-    it.layerL2 = /\bL2\b/.test(body);
+    // The layer field: "Layer <layers>." at the start of the item's text. Only it decides
+    // whether the item drives the app; "L2" elsewhere in the proof doesn't count.
+    const layer = /^\s*Layer\s+([^.\n]+)/m.exec(body);
+    if (!layer) {
+      errors.push({ line: it.line, message: `item ${it.number ?? '?'} has no layer; start its text with "Layer L0.", "Layer L1.", "Layer L2." or "Layer L3 taste."` });
+      it.layerL2 = false;
+    } else {
+      it.layer = layer[1].trim();
+      it.layerL2 = /\bL2\b/.test(it.layer);
+    }
   }
   return items;
 }
@@ -314,7 +336,7 @@ export function finishBundle(dir, extra = []) {
 // ---- Command line ----
 
 const USAGE = `usage:
-  node scripts/evidence.mjs create --run-folder <dir> --ticket <id> --commit <full sha>
+  node scripts/evidence.mjs create --run-folder <dir> --ticket <id> --commit <full sha> [--replace]
   node scripts/evidence.mjs validate <verdict.md>
   node scripts/evidence.mjs finish <bundle folder>`;
 
@@ -330,17 +352,26 @@ function fail(message) {
 
 function main(argv) {
   const [cmd, ...rest] = argv;
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    process.stdout.write(`${USAGE}\n`);
+    process.exit(0);
+  }
   if (cmd === 'create') {
     const opts = {};
     for (let i = 0; i < rest.length; i += 2) {
       const k = rest[i];
+      if (k === '--replace') {
+        opts.replace = true;
+        i -= 1;
+        continue;
+      }
       if (!['--run-folder', '--ticket', '--commit'].includes(k)) usage(`unknown option "${k}"`);
       if (rest[i + 1] === undefined) usage(`${k} needs a value`);
       opts[k.slice(2)] = rest[i + 1];
     }
     for (const k of ['run-folder', 'ticket', 'commit']) if (!opts[k]) usage(`--${k} is required`);
     try {
-      process.stdout.write(`${createBundle(opts['run-folder'], opts.ticket, opts.commit)}\n`);
+      process.stdout.write(`${createBundle(opts['run-folder'], opts.ticket, opts.commit, { replace: opts.replace === true })}\n`);
     } catch (err) {
       fail(err.message);
     }

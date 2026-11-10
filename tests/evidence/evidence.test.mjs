@@ -151,7 +151,25 @@ test('the summary is at most 15 lines; extra items fold into "... k more"', () =
 
 // ---- Bundle folder ----
 
-test('bundleDir and createBundle use the full SHA and replace a re-run', () => {
+test('createBundle never overwrites an earlier round unless asked to', () => {
+  const run = tmp();
+  const dir = createBundle(run, 'ACME-12', SHA);
+  fs.writeFileSync(path.join(dir, 'verdict.md'), 'round 1');
+  assert.throws(() => createBundle(run, 'ACME-12', SHA), /already exists.*--replace/);
+  assert.equal(fs.readFileSync(path.join(dir, 'verdict.md'), 'utf8'), 'round 1');
+  // A second round on a new commit gets its own folder; round 1 stays.
+  const other = createBundle(run, 'ACME-12', 'a'.repeat(40));
+  assert.notEqual(other, dir);
+  assert.equal(fs.readFileSync(path.join(dir, 'verdict.md'), 'utf8'), 'round 1');
+});
+
+test('the L2 check reads only the layer field; an item needs one', () => {
+  const proofMentionsL2 = set(VALID.replace('Layer L1 + L2.', 'Layer L1.').replace('typed "10042".', 'typed "10042" (the L2 drive was skipped: no app).'), 'doctor', 'n/a');
+  assert.equal(validateVerdict(proofMentionsL2).ok, true, messages(validateVerdict(proofMentionsL2)));
+  assert.match(messages(validateVerdict(VALID.replace('Layer L1 + L2. ', ''))), /item 1 has no layer/);
+});
+
+test('bundleDir and createBundle use the full SHA; --replace redoes a re-run', () => {
   const run = tmp();
   assert.equal(bundleDir(run, 'ACME-12', SHA), path.join(run, 'evidence', 'ACME-12', SHA));
   assert.throws(() => bundleDir(run, 'ACME-12', '3f2a9c1'), /full 40-character/);
@@ -160,7 +178,7 @@ test('bundleDir and createBundle use the full SHA and replace a re-run', () => {
   assert.ok(fs.statSync(path.join(dir, 'screenshots')).isDirectory());
   assert.ok(fs.statSync(path.join(dir, 'logs')).isDirectory());
   fs.writeFileSync(path.join(dir, 'logs', 'old.txt'), 'old');
-  createBundle(run, 'ACME-12', SHA);
+  createBundle(run, 'ACME-12', SHA, { replace: true });
   assert.equal(fs.existsSync(path.join(dir, 'logs', 'old.txt')), false);
 });
 
@@ -234,6 +252,17 @@ test('CLI: create, validate and finish', () => {
   assert.equal(v.status, 1);
   assert.match(v.stdout, /bad\.md:\d+: error: missing section "## Formal checks"/);
 
+  const again = spawnSync(process.execPath, [SCRIPT, 'create', '--run-folder', run, '--ticket', 'ACME-12', '--commit', SHA], { encoding: 'utf8', env });
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /already exists/);
+  assert.ok(fs.existsSync(path.join(dir, 'verdict.md')), 'round 1 is kept');
+  const replaced = spawnSync(process.execPath, [SCRIPT, 'create', '--run-folder', run, '--ticket', 'ACME-12', '--commit', SHA, '--replace'], { encoding: 'utf8', env });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.equal(fs.existsSync(path.join(dir, 'verdict.md')), false);
+
+  const help = spawnSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /usage:/);
   assert.equal(spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).status, 2);
   assert.equal(spawnSync(process.execPath, [SCRIPT, 'create', '--ticket', 'A'], { encoding: 'utf8' }).status, 2);
   const shortSha = spawnSync(process.execPath, [SCRIPT, 'create', '--run-folder', run, '--ticket', 'A', '--commit', 'abc1234'], { encoding: 'utf8' });
