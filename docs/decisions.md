@@ -120,3 +120,28 @@ verifier-trust analyst (B1) read it.
 Where: a summary of at most ~15 lines in the PR; the full bundle in a run folder outside
 the repo (per project, ticket and commit, kept ~30 days); key screenshots attached to the
 ticket; nothing committed to git.
+
+## 2026-11-10: W8 review and merge (settled)
+- **Merge checklist (into dev):** independent verifier passed on the exact commit; rebased
+  on the latest dev with CI green there; clean tampering check; no unresolved taste items
+  unless flagged; only the ticket's own files touched.
+- **One merge at a time,** through the coordinator: rebase onto the latest dev, re-run
+  checks, then merge. Conflicts in the ticket's own files: its worker fixes them and
+  verification runs again. Conflicts in another ticket's files: the coordinator decides.
+- **Taste-sensitive tickets merge into dev flagged "taste pending";** production is blocked
+  until I've reviewed them.
+- **When dev breaks:** stop merging, one fix ticket, and if that doesn't land, revert the
+  breaking merge; then resume. Every break is a B1 signal.
+- **Branches:** each ticket works in its own worktree on its own branch. Agents may
+  force-push their own branches and delete them (and their worktrees) after a successful
+  merge. Dev itself is never force-pushed or rewritten: fixes there are new commits or
+  reverts, because other workers build on dev.
+- **Main/production is reached only through Ship,** which always needs my explicit approval.
+- **Always stop for me** (unless I grant it in the conversation): deploying or releasing;
+  merging into main/prod; force-pushing or rewriting dev, main or any branch that isn't the
+  agent's own; deleting data, others' branches or infrastructure; changing secrets,
+  permissions or CI settings; sending anything to people; spending over budget.
+- **Branch names per project** come from the adapter; defaults are dev (integration) and
+  main (production).
+**Why:** verified work flows without waiting for me; merges in sequence keep dev green;
+taste gates production, where it matters; irreversible actions stay mine.

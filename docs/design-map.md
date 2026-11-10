@@ -54,7 +54,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   covers.
 - Who verifies: the worker itself, a separate verifier, or both.
 
-### W8. Review and merge 🟨
+### W8. Review and merge ✅
 - Separate adversarial reviewer or not (experts disagree).
 - Who merges what: agent into an integration branch, me into main? A PR stack I review?
 - What blocks a merge (CI, verification evidence, my approval).
