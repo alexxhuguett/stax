@@ -5,13 +5,14 @@
 - Repo created (private). Plugin manifest only; no skills yet.
 - Research done and written up in `research.md`.
 - Principles decided in `decisions.md`.
-- `design-map.md` lists every component to decide. W1 (operating model) is settled.
+- `design-map.md` lists every component to decide. W1 (operating model) and W7
+  (verification) are settled.
 - Ideas for after the first version are in `backlog.md`.
 
 ## Next
 
-1. Work through `design-map.md` component by component, next W7 (verification)
-   and W8 (review and merge). Open questions below feed into it.
+1. Work through `design-map.md` component by component, next W8 (review and
+   merge). Open questions below feed into it.
 2. Build the first skill: `make-verifier` (generates a project's verification skill), since
    every source agrees verification matters most.
 3. Try it on a real project's tickets and compare with the old way (time, tokens, what each

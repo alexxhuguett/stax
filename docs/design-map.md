@@ -46,7 +46,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   self-paced, interval), concurrency cap, stop conditions, budgets.
 - Loops beyond building (QA sweeps, triage): report-only or allowed to create work?
 
-### W7. Verification 🟨 (the load-bearing part)
+### W7. Verification ✅ (the load-bearing part)
 - The per-project verification skill: launch, health check, drive the app like a user,
   collect evidence, clean up.
 - What counts as proof of done (screenshots, test output, logs) and where it's kept.
@@ -54,7 +54,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   covers.
 - Who verifies: the worker itself, a separate verifier, or both.
 
-### W8. Review and merge ⬜
+### W8. Review and merge 🟨
 - Separate adversarial reviewer or not (experts disagree).
 - Who merges what: agent into an integration branch, me into main? A PR stack I review?
 - What blocks a merge (CI, verification evidence, my approval).

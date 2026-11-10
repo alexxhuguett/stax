@@ -102,4 +102,21 @@ conflicts, cost, shared test resources and the coordinator's own load, not my re
 - Explore mode only needs a prototype that runs, with screenshots or a link.
 **Why:** verification is the load-bearing part (Anthropic, Carlini, poteto); separate
 checker beats self-review; poteto's view that opinion review wastes tokens.
-Still open: what the evidence bundle contains and where it lives.
+
+## 2026-11-10: W7 evidence bundle (settled)
+Every verified ticket produces one bundle:
+1. **Header:** ticket, exact commit, date, duration, token cost, Doctor result.
+2. **Per "done when" item:** the item, its layer, how it was checked, pass/fail, and proof
+   (test names; app steps with before/after screenshots and console/network errors; API
+   request and response).
+3. **Formal checks summary:** what ran, pass/fail counts, failures.
+4. **Tampering check:** changed or removed tests and weakened assertions, files out of
+   scope, placeholders.
+5. **Not verified:** what couldn't be checked and why.
+6. **For me:** verdict with reasons; taste items with how to try them.
+Rules: never secrets or personal data (test data, redaction); a fixed, machine-readable
+format (`verdict.md` plus screenshots and logs) because the morning digest and the
+verifier-trust analyst (B1) read it.
+Where: a summary of at most ~15 lines in the PR; the full bundle in a run folder outside
+the repo (per project, ticket and commit, kept ~30 days); key screenshots attached to the
+ticket; nothing committed to git.
