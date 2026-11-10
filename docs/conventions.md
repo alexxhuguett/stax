@@ -86,7 +86,7 @@ import { parseFrontmatter, FrontmatterError } from './lib/frontmatter.mjs';
 ```markdown
 ---
 name: make-verifier
-description: Generates a project's verify skill from its code, scripts and CI. Use when onboarding a project, or when asked to "make a verifier" or "set up verification".
+description: 'Generates the verify skill for a project from its code, scripts and CI. Use when onboarding a project, or when asked to "make a verifier" or "set up verification".'
 disable-model-invocation: true
 ---
 ```
@@ -95,8 +95,9 @@ disable-model-invocation: true
   name**. *Prevents: a command name that differs from where its files live.*
 - `description`: third person; says **what the skill does and when to use it**, with a
   **"Use when"** clause naming concrete triggers (words the user would type, situations);
-  **at most 1024 characters**. *Prevents: a skill that never triggers, or triggers on the
-  wrong request.*
+  **at most 1024 characters**. Quote it (single quotes are easiest): a description usually
+  has commas or quotes, which the plain grammar doesn't allow. *Prevents: a skill that
+  never triggers, or triggers on the wrong request.*
 - `disable-model-invocation: true` on **every skill that starts work or has side effects**
   (onboard, make-verifier, explore, shape, build, ship, pause, resume, stop, retro, and the
   internal skills that write or merge). Only `help`, `status`, `triage` and `correct` may be
@@ -211,59 +212,97 @@ Options: `--root <dir>` (check another tree), `--lint-only`, `--tests-only`
 ## The stax YAML subset
 
 Every YAML file and frontmatter block in stax (contracts, project and domain config, ticket
-files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. Anything
-outside it is **rejected with an error naming the line and what is unsupported**; the
-parser never guesses. Treat `scripts/lib/yaml.mjs` as the only reference for what a file
-means; it has not been compared against any other parser.
+files, skill frontmatter) uses only this subset, read by `scripts/lib/yaml.mjs`. It is a
+**block-only grammar defined by allow-lists: if an input is not in the grammar below, it is
+rejected** with an error naming the line. The parser never guesses. Treat
+`scripts/lib/yaml.mjs` as the only reference for what a file means; it has not been
+compared against any other parser. The patterns below are the ones in the code (`KEY_RE`,
+`TYPED_WORD_RE`, `PLAIN_RE`), so a verifier can check an input against them mechanically.
 
-**Typed plain scalars.** The allowed typed plain (unquoted) scalars are plain integers,
-`true`, `false` and `null`; everything else a YAML reader would type as a number, bool or
-null must be quoted, or it is rejected.
+### Grammar
+
+```text
+file       = [ "---" NL ] { blank | comment-line | content-line }
+             # UTF-8, optional byte order mark, LF or CRLF line endings.
+             # Indentation is spaces only; children are indented deeper than their
+             # parent, and siblings line up exactly.
+
+mapping    = { key ":" ( SP value | [ SP comment ] NL nested ) }
+             # A key with nothing after it holds the indented block below it, or a
+             # sequence at the key's own indentation, or else null.
+sequence   = { "-" ( SP value | SP key ":" ... | SP sequence | [ SP comment ] NL nested ) }
+             # "- key: value" starts a mapping whose further keys line up with "key".
+
+value      = ( quoted | plain | "[]" ) [ SP+ comment ]
+comment    = "#" text                     # "#" at the line start or after a space
+
+key        = /^[A-Za-z_][A-Za-z0-9_-]*$/  and not a typed word
+typed word = /^(?:y|n|yes|no|on|off|true|false|null)$/i
+
+quoted     = "'" { any char except "'" | "''" } "'"
+           | '"' { any char except '"' and "\" | "\" ( '"' | "\" | "n" | "t" ) } '"'
+             # on one line
+
+plain      = /^(?=[A-Za-z0-9_./\p{L}\p{N}]|-CHAR)WORD(?: +WORD)*$/u
+WORD       = CHAR+ ( ":" CHAR+ )*         # a colon only between two chars
+CHAR       = [A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]
+```
+
+In words: a **plain scalar** starts with an ASCII letter or digit, `_`, `.`, `/`, a Unicode
+letter or number, or a `-` followed by another allowed character. After the first
+character it may contain ASCII letters and digits, `_ . / * + @ = % -`, Unicode letters,
+marks and numbers, a `:` with an allowed character on both sides, and runs of spaces
+between words. Anything else in a plain value (for example `,`, `#`, `'`, `"`, `(`, `)`,
+`[`, `]`, `{`, `}`, `!`, `?`, `&`, `$`, `~`, `<`, `>`, `|`, `\`, a tab, or a symbol such as
+`≤`) means the value must be quoted. A trailing comment is removed before the check.
+
+The **only flow form** is the exact token `[]` as a whole value, meaning an empty list.
+`[ ]`, `[a]`, `{}` and every other flow collection are rejected; write a block sequence.
+
+### Typed plain scalars
+
+The allowed typed plain (unquoted) scalars are plain integers, `true`, `false` and `null`;
+everything else a YAML reader would type as a number, bool or null must be quoted, or it is
+rejected.
 
 - A plain integer is `0`, or an optional `-` followed by digits with no leading zero
-  (`42`, `-7`). `true`, `false` and `null` are exact lowercase words.
+  (`42`, `-7`). `true`, `false` and `null` are exact lowercase words. Every other plain
+  value that passes the grammar is a string.
 - "Everything else a YAML reader would type" is decided from the resolution patterns of the
   YAML 1.2 core schema and the YAML 1.1 type repository (null, bool, int, float), plus the
   bool and null words in any letter case and comma-grouped numbers. So these are rejected
-  until quoted: `~`, `Null`, `NULL`; `yes`, `no`, `on`, `off`, `y`, `n` in any case,
-  `True`, `FALSE`; signed forms (`+1`, `-0`); leading zeros and octal (`007`, `0o7`,
-  `0_7`); hex (`0x1F`, `-0x1F`); binary (`0b1_0`); `_` separators (`1_000`); base 60
-  (`1:30`, `190:20:30.15`); commas (`1,000`); floats (`1.5`, `.5`, `1e3`, `1.2.3`, `.`,
-  `.inf`, `-.Inf`, `.nan`).
+  until quoted: `Null`, `NULL`; `yes`, `no`, `on`, `off`, `y`, `n` in any case, `True`,
+  `FALSE`; `-0`; leading zeros and octal (`007`, `0o7`, `0_7`); hex (`0x1F`, `-0x1F`);
+  binary (`0b1_0`); `_` separators (`1_000`); base 60 (`1:30`, `190:20:30.15`); floats
+  (`1.5`, `.5`, `1e3`, `1.2.3`, `.`, `.inf`, `-.Inf`, `.nan`). Forms such as `~`, `+1` and
+  `1,000` are already outside the plain grammar.
 - A bare version such as `1.2.3` or `0.1.0` must be quoted (`"1.2.3"`); `0.1.0-dev` stays
   plain.
-- Values that no reader types stay plain strings: `0.1.0-dev`, `2026-11-10` (dates are
-  not converted), `t/**`, `ACME-12`, `v1`, `0X1F`.
+- **Dates stay strings:** `2026-11-10` and `2026-11-10T12:30Z` are plain strings and are
+  never converted. Other values no reader types also stay strings: `0.1.0-dev`, `t/**`,
+  `ACME-12`, `v1`, `0X1F`, `https://example.org/a`, `npm run migrate:prod`.
 
-**Accepted:**
+### Keys
 
-- UTF-8 text, `\n` or `\r\n` line endings, an optional byte order mark, an optional single
-  `---` as the first line.
-- Indentation with **spaces only**; nesting by indentation, consistent per level.
-- Comments with `#` on their own line, or after a value when preceded by a space.
-- Block mappings `key: value`. Keys match `[A-Za-z0-9_-]+`. Duplicate keys are rejected.
-  Every allowed key, including `__proto__`, `constructor` and `prototype`, is stored as an
-  ordinary own property (see "Reader APIs").
-  A key with nothing after it holds the indented block below it, or `null` if there is none.
-- Block sequences `- value`, of scalars or of mappings (`- key: value` followed by more keys
-  at the item's indentation). Under a key, items may be indented or at the key's
-  indentation.
-- Scalars:
-  - plain strings, kept as written: `0.1.0-dev`, `2026-11-10`, `t/**` and
-    `https://example.org/a` stay strings (dates are not converted);
-  - single-quoted strings (`''` for a literal `'`) and double-quoted strings with the
-    escapes `\"`, `\\`, `\n`, `\t` only;
-  - plain integers (`42`, `-7`), `true`, `false` and `null` (see "Typed plain scalars").
-- Flow sequences of scalars on one line, `[a, b, "c d"]`, and the empty `[]` and `{}`.
+Keys match `[A-Za-z_][A-Za-z0-9_-]*` and must not be a typed word (`on`, `off`, `yes`, `no`,
+`y`, `n`, `true`, `false`, `null`, in any case); all-numeric keys such as `1` are outside
+the pattern. Duplicate keys are rejected. Every allowed key, including `__proto__`,
+`constructor` and `prototype`, is stored as an ordinary own property (see "Reader APIs").
+
+### Example
 
 ```yaml
-# A ticket, as an example of everything the subset allows
+# A ticket, as an example of what the subset allows
 id: ACME-12
 title: "Fix the login page: keep the session"
 size: 3
 draft: false
 owner: null
-labels: [frontend, "needs review"]
+created: 2026-11-10
+labels:
+  - frontend
+  - "needs review"
+blocked_by: []
 owns:
   - src/login/
   - tests/login/
@@ -272,20 +311,18 @@ checks:
     command: npm test
   - name: e2e
     command: npm run e2e
-extra: {}
 ```
 
-**Rejected, with an error:**
+### Rejected, with an error
+
+Anything not in the grammar, including:
 
 - tabs in indentation;
 - anchors `&` and aliases `*`; tags `!`;
 - block scalars `|` and `>` (use a quoted string with `\n`);
-- multiple documents (`---` after content, `...`) and directives (`%`);
-- flow mappings with content (`{a: 1}`), multi-line or nested flow sequences, and comments
-  inside a flow sequence (`[a #note]`; put the comment after the `]`);
-- complex keys (`?`), quoted keys, keys outside `[A-Za-z0-9_-]`;
-- plain values containing `: `, starting with a reserved indicator (`@`, `` ` ``), or
-  starting with a flow indicator (`]`, `}`, `,`), and a plain value that is only `-`;
+- multi-document markers (`---` after content, `...`) and directives (`%`);
+- flow collections of any kind (`[a]`, `[ ]`, `{}`, `{a: 1}`), except the exact `[]`;
+- complex keys (`?`), quoted keys, keys outside the key pattern, typed-word keys;
+- plain values outside the plain grammar, including values with `: ` inside (quote them);
 - plain values that a YAML 1.1 or 1.2 reader would type as a number, bool or null, other
-  than plain integers, `true`, `false` and `null` (see "Typed plain scalars"). Quote them
-  to keep them as text.
+  than plain integers, `true`, `false` and `null` (quote them to keep them as text).
