@@ -111,7 +111,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   skill, adapter config), including the ticket system and the docs location (repo,
   Obsidian, Confluence, Notion...).
 
-### P7. Testing the plugin itself ⬜
+### P7. Testing the plugin itself ✅
 - How skills are evaluated (eval suites, dogfooding on real projects, before/after
   comparisons of time, tokens and bugs caught).
 

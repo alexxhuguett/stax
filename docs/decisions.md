@@ -497,3 +497,16 @@ lookup order means every session finds its context the same way.
 - **Re-runs** show a diff and ask before writing; `/ax:onboard tour` only explains how the
   system works.
 - Accepted as a first version; revisited after real use (backlog B10).
+
+## 2026-11-10: P7 testing the plugin (settled)
+- **Unit tests for every script and hook,** fed fake payloads (AI trailer, push to main,
+  verifier edit, crashed hook must fail closed), run in CI on this repo.
+- **Skill evals** with Claude Code's plugin eval command: triggering (should and shouldn't
+  use each skill; side-effect commands must never start on their own) and behaviour
+  (triage routes correctly, shape briefs have every field).
+- **Rehearsal project:** first backlog item (B11), not part of the first version.
+- **Real use is measured on its own,** with no comparison to the old orchestrator: per
+  ticket time, tokens, bugs caught by the verifier vs found later by me, and my
+  interventions. The first trial's numbers become the baseline and feed B7 and B10.
+- **Release gate:** a version is tagged only when the script tests and evals pass (plus the
+  rehearsal run once B11 exists, when the build core changed).

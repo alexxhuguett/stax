@@ -3,6 +3,8 @@
 Not part of the first version. Each item says why it matters and what to decide when we
 pick it up.
 
+**Order:** once the system is done, go through this list one by one, starting with B11.
+
 ## B1. Verifier-trust analyst
 An agent that runs periodically, analyses how well the system is working, and sends me a
 report on the current bottlenecks and what to improve.
@@ -116,4 +118,12 @@ brief.
 Once the system runs on real tickets, go back through every settled component (W1–W12,
 P1–P9) and the backlog reminders with real data, and look properly for the best solution
 to each. Many were accepted as a sensible first version, not a final answer.
+- Added 2026-11-10.
+
+## B11. Rehearsal project with planted problems (first to pick up)
+A tiny fixture repo on the plain-files tracker with a few tickets and planted problems: a
+bug the verifier must catch, a worker that weakens a test (the tampering check must catch
+it), two tickets touching the same file (the parallel-safety check must catch it), a
+budget that runs out mid-ticket. A full `/ax:build` run there becomes the end-to-end test
+before real projects see a change to `build`, `verify-ticket` or `merge-ticket`.
 - Added 2026-11-10.
