@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+// always-stop: a PreToolUse safety hook (decisions W8, W12, P4). It asks the owner
+// before the always-stop actions: deploy commands, pushing or merging into the production
+// branch, force-pushing or rewriting the integration branch or any branch that is not the
+// agent's own t/ branch, deleting such branches, tags and releases, destructive data
+// commands, and sending messages to people. The grammar is in README.md.
+//
+// Event PreToolUse, matcher Bash and MCP tools. Reads project settings
+// (branches.integration, branches.production, deploy.commands). Fails closed: a crash or a
+// missing or malformed settings file blocks.
+
+import { pathToFileURL } from 'node:url';
+import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
+import { loadProjectSettings, ConfigError } from './lib/config.mjs';
+import { allow, ask, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
+
+const NAME = 'always-stop';
+
+/**
+ * Decide one PreToolUse payload. deps: { readFile, git, env, homedir }.
+ * Returns { decision: 'allow' | 'ask' | 'block', reason }. Never throws: any error
+ * blocks (fail closed).
+ */
+export function handle(payload, deps) {
+  try {
+    return decide(payload, deps);
+  } catch (err) {
+    if (err instanceof ConfigError) return block(`${NAME}: ${err.message}. Blocked until the settings are fixed (fail closed).`);
+    return block(`${NAME} hook failed, so the action is blocked (fail closed): ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+function decide(payload, deps) {
+  if (!payload || typeof payload !== 'object') throw new Error('the payload is not a JSON object');
+  const tool = payload.tool_name;
+  if (typeof tool !== 'string') throw new Error('the payload has no tool_name');
+  const input = payload.tool_input;
+
+  if (tool.startsWith(MCP_PREFIX)) {
+    const r = analyzeMcp(tool, input);
+    return r.asks.length ? ask(summary(r.asks)) : allow();
+  }
+  if (tool !== BASH_TOOL) return allow();
+
+  if (!input || typeof input.command !== 'string') throw new Error('the Bash payload has no tool_input.command');
+  if (typeof payload.cwd !== 'string' || payload.cwd === '') throw new Error('the payload has no cwd');
+
+  const settings = loadProjectSettings(payload.cwd, deps);
+  const r = analyzeBash(input.command, { cwd: payload.cwd, settings, deps, homedir: deps.homedir });
+  if (r.unparsable) return ask(`${NAME}: this command can't be fully read (${r.unparsable}), so it needs your OK.`);
+  if (r.asks.length) return ask(summary(r.asks));
+  return allow();
+}
+
+function summary(asks) {
+  const unique = [...new Set(asks)];
+  return `${NAME}: this is on the always-stop list and needs your OK: ${unique.join('; ')}.`;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await runCli(NAME, handle);
+}

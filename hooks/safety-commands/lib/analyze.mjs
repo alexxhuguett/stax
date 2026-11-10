@@ -1,0 +1,1058 @@
+// Applies the command grammar in ../README.md to a parsed Bash command (or an MCP tool
+// call) and reports:
+// - asks:    always-stop actions found (each a reason string), and
+// - targets: the repos and orgs the command touches on a code host, for repo limits.
+// It never decides allow/ask/block itself; always-stop.mjs and repo-limits.mjs do.
+
+import path from 'node:path';
+import { parseShell, ShellParseError } from './shell.mjs';
+
+/** A value the grammar needs is only known when the shell runs (variable, glob, ...). */
+export class Unknown extends Error {
+  constructor(reason) {
+    super(reason);
+    this.name = 'Unknown';
+    this.reason = reason;
+  }
+}
+
+const isUnknown = (w) => Boolean(w && (w.unknown || w.glob));
+
+// ---- Fixed lists (the README names each one) ----
+
+// Environment variables that point git at another repository or config.
+const GIT_REDIRECT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_NAMESPACE|GIT_CONFIG.*|GIT_INDEX_FILE)$/;
+
+// Commands that only run the rest of their words as a command.
+const WRAPPERS = new Set(['sudo', 'env', 'nohup', 'time', 'command', 'exec', 'nice', 'timeout', 'stdbuf', 'xargs']);
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+
+// git subcommands with no always-stop form (local work, reads, fetches).
+const GIT_ALLOWED = new Set([
+  'add', 'am', 'apply', 'archive', 'bisect', 'blame', 'bundle', 'cat-file', 'check-attr', 'check-ignore',
+  'check-mailmap', 'check-ref-format', 'cherry', 'cherry-pick', 'clean', 'clone', 'commit-graph',
+  'commit-tree', 'config', 'count-objects', 'describe', 'diff', 'diff-files', 'diff-index', 'diff-tree',
+  'difftool', 'fetch', 'for-each-ref', 'format-patch', 'fsck', 'gc', 'grep', 'hash-object', 'help', 'init',
+  'log', 'ls-files', 'ls-remote', 'ls-tree', 'maintenance', 'merge-base', 'merge-file', 'merge-tree',
+  'mergetool', 'mktree', 'mv', 'name-rev', 'notes', 'prune', 'range-diff', 'read-tree', 'remote', 'repack',
+  'rerere', 'restore', 'rev-list', 'rev-parse', 'revert', 'rm', 'shortlog', 'show', 'show-branch',
+  'show-ref', 'sparse-checkout', 'stash', 'status', 'stripspace', 'update-index', 'var', 'verify-commit',
+  'verify-tag', 'version', 'whatchanged', 'worktree', 'write-tree',
+]);
+
+// git global options that take no value and change nothing we check.
+const GIT_GLOBAL_FLAGS = new Set([
+  '-p', '--paginate', '-P', '--no-pager', '--no-replace-objects', '--literal-pathspecs', '--glob-pathspecs',
+  '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--no-advice',
+]);
+
+// gh: per command group, the subcommands that only read. Everything else in a known
+// group asks; an unknown group asks.
+const GH_READ = {
+  pr: ['view', 'list', 'diff', 'checks', 'status', 'checkout'],
+  issue: ['view', 'list', 'status'],
+  run: ['view', 'list', 'watch', 'download'],
+  workflow: ['view', 'list'],
+  release: ['view', 'list', 'download', 'verify', 'verify-asset'],
+  repo: ['view', 'list', 'clone'],
+  secret: ['list'],
+  variable: ['list', 'get'],
+  label: ['list'],
+  cache: ['list'],
+  gist: ['view', 'list'],
+  auth: ['status'],
+  config: ['get', 'list'],
+  extension: ['list'],
+  org: ['list'],
+  ruleset: ['view', 'list', 'check'],
+  project: ['view', 'list', 'field-list', 'item-list'],
+  codespace: ['list', 'view'],
+  'ssh-key': ['list'],
+  'gpg-key': ['list'],
+  attestation: ['verify', 'download'],
+};
+// gh groups that read only, whatever follows.
+const GH_READ_GROUPS = new Set(['search', 'status', 'browse', 'help', 'version', 'completion']);
+// gh groups that act on one repository (the -R repo, or the current repo).
+const GH_REPO_SCOPED = new Set(['pr', 'issue', 'run', 'workflow', 'release', 'secret', 'variable', 'label', 'cache', 'browse', 'ruleset']);
+
+// Destructive SQL and database commands.
+export const DESTRUCTIVE_SQL_RE = /\b(?:drop\s+(?:table|database|schema|view|materialized\s+view|index|user|role|owner)|truncate\b|delete\s+from|alter\s+table\s+\S+\s+drop)\b/i;
+const MONGO_DESTRUCTIVE_RE = /dropDatabase|\.drop\s*\(|deleteMany|deleteOne|\.remove\s*\(/;
+const REDIS_DESTRUCTIVE_RE = /\b(flushall|flushdb)\b/i;
+const SQL_CLIS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'sqlcmd', 'clickhouse-client', 'clickhouse', 'cockroach', 'duckdb', 'bq', 'snowsql']);
+const MONGO_CLIS = new Set(['mongosh', 'mongo']);
+const MAIL_CLIS = new Set(['mail', 'mailx', 'sendmail', 'mutt', 'msmtp', 'swaks']);
+
+// MCP tool-name words that send something to people or change shared state.
+const MCP_ASK_WORDS = new Set([
+  'send', 'post', 'reply', 'forward', 'publish', 'share', 'invite', 'notify', 'broadcast', 'announce',
+  'comment', 'respond', 'deploy', 'release', 'delete', 'destroy', 'drop', 'purge', 'trash', 'merge',
+  'migrate', 'migration', 'rollback',
+]);
+
+// ---- Entry points ----
+
+/**
+ * Analyse a Bash command.
+ * ctx: { cwd, settings: { integration, production, deployCommands }, deps, homedir }
+ * Returns { unparsable: string|null, asks: string[], targets: object[] }.
+ */
+export function analyzeBash(command, ctx) {
+  let parsed;
+  try {
+    parsed = parseShell(command);
+  } catch (err) {
+    if (err instanceof ShellParseError) return { unparsable: err.reason, asks: [], targets: [] };
+    throw err;
+  }
+  const st = newState(ctx);
+  runCommands(parsed.commands, st);
+  return { unparsable: null, asks: st.asks, targets: st.targets };
+}
+
+/** Analyse an MCP tool call by its name and input. Returns { asks, targets }. */
+export function analyzeMcp(toolName, toolInput) {
+  const asks = [];
+  const targets = [];
+  const toolPart = toolName.split('__').slice(2).join('__') || toolName;
+  const words = toolPart
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const hit = words.find((w) => MCP_ASK_WORDS.has(w));
+  if (hit) asks.push(`MCP tool "${toolName}" can ${hit} something other people see or rely on`);
+  const strings = [];
+  collectStrings(toolInput, strings, 0);
+  if (strings.some((v) => DESTRUCTIVE_SQL_RE.test(v))) asks.push(`MCP tool "${toolName}" input contains destructive SQL`);
+
+  if (toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)) {
+    const owner = typeof toolInput.owner === 'string' ? toolInput.owner : null;
+    for (const key of ['repo', 'repository', 'full_name', 'repo_full_name', 'repository_full_name']) {
+      const v = toolInput[key];
+      if (typeof v !== 'string' || v === '') continue;
+      if (/^[^/\s]+\/[^/\s]+$/.test(v)) targets.push({ kind: 'slug', owner: v.split('/')[0], repo: v.split('/')[1], source: `${toolName} ${key}` });
+      else if (owner && key === 'repo') targets.push({ kind: 'slug', owner, repo: v, source: `${toolName} owner/repo` });
+    }
+    if (owner && !targets.length && typeof toolInput.repo !== 'string') {
+      targets.push({ kind: 'owner', owner, source: `${toolName} owner` });
+    }
+  }
+  return { asks, targets };
+}
+
+function collectStrings(v, out, depth) {
+  if (depth > 20) return;
+  if (typeof v === 'string') out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => collectStrings(x, out, depth + 1));
+  else if (v && typeof v === 'object') Object.values(v).forEach((x) => collectStrings(x, out, depth + 1));
+}
+
+// ---- State ----
+
+function newState(ctx) {
+  return {
+    sessionCwd: ctx.cwd,
+    cwd: ctx.cwd,
+    cwdKnown: true,
+    gitRedirect: false,
+    ghRepo: null,
+    settings: ctx.settings,
+    deps: ctx.deps,
+    homedir: ctx.homedir || '',
+    asks: [],
+    targets: [],
+    branchCache: new Map(),
+    configCache: new Map(),
+  };
+}
+
+function branchAt(st, dir) {
+  if (!st.branchCache.has(dir)) {
+    const r = st.deps.git(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    st.branchCache.set(dir, r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null);
+  }
+  return st.branchCache.get(dir);
+}
+
+function gitConfig(st, dir, key) {
+  const k = `${dir}\0${key}`;
+  if (!st.configCache.has(k)) {
+    const r = st.deps.git(dir, ['config', '--get', key]);
+    st.configCache.set(k, r.code === 0 ? r.stdout.trim() : null);
+  }
+  return st.configCache.get(k);
+}
+
+/** The agent's own branch: the session folder's current branch, when it is a t/ branch. */
+function ownBranch(st) {
+  const b = branchAt(st, st.sessionCwd);
+  return b && b.startsWith('t/') ? b : null;
+}
+
+function kindOf(st, b) {
+  if (b === st.settings.production) return 'production';
+  if (b === st.settings.integration) return 'integration';
+  const own = ownBranch(st);
+  if (own && b === own) return 'own';
+  return 'other';
+}
+
+function describe(st, b) {
+  const k = kindOf(st, b);
+  if (k === 'production') return `the production branch "${b}"`;
+  if (k === 'integration') return `the integration branch "${b}"`;
+  if (k === 'own') return `your own branch "${b}"`;
+  return `"${b}", which is not your own t/ branch`;
+}
+
+function expandPath(st, base, text) {
+  let p = text;
+  if (p === '~' || p.startsWith('~/')) p = path.join(st.homedir, p.slice(1));
+  return path.resolve(base, p);
+}
+
+// ---- Command walk ----
+
+function runCommands(commands, st) {
+  commands.forEach((c, n) => {
+    const fromPipe = n > 0 && commands[n - 1].sep === '|' && !c.nested;
+    try {
+      runCommand(c, st, fromPipe);
+    } catch (err) {
+      if (err instanceof Unknown) {
+        st.asks.push(err.reason);
+        st.targets.push({ kind: 'unknown', reason: err.reason });
+      } else if (err instanceof ShellParseError) {
+        st.asks.push(`part of the command can't be read: ${err.reason}`);
+        st.targets.push({ kind: 'unknown', reason: err.reason });
+      } else throw err;
+    }
+  });
+}
+
+function runCommand(c, st, fromPipe) {
+  // A command with only assignments sets shell variables, which git and gh don't see.
+  if (c.words.length === 0) return;
+
+  const env = Object.fromEntries(c.assigns.map((a) => [a.name, a.value]));
+  let words = c.words;
+  let argsUnknown = false;
+
+  // Strip wrappers such as sudo, env, nohup, timeout, xargs.
+  for (let guard = 0; guard < 10 && words.length; guard += 1) {
+    const w = words[0];
+    if (isUnknown(w)) throw new Unknown('the command name is only known when the shell runs it');
+    const name = path.basename(w.text);
+    if (!WRAPPERS.has(name)) break;
+    if (name === 'command' && words[1] && !isUnknown(words[1]) && /^-[vV]$/.test(words[1].text)) return; // lookup only
+    if (name === 'xargs') argsUnknown = true;
+    let k = 1;
+    while (k < words.length) {
+      const t = words[k];
+      if (isUnknown(t)) throw new Unknown(`"${name}" has an argument only known when the shell runs it`);
+      if (name === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) {
+        const eq = t.text.indexOf('=');
+        env[t.text.slice(0, eq)] = { text: t.text.slice(eq + 1), unknown: false };
+        k += 1;
+        continue;
+      }
+      if (name === 'env' && (t.text === '-C' || t.text.startsWith('--chdir') || t.text === '-S' || t.text.startsWith('--split-string'))) {
+        throw new Unknown('"env" with -C or -S changes how the command runs in a way this hook does not follow');
+      }
+      if (name === 'timeout' && k === firstNonOption(words, 1) && /^[0-9.]+[smhd]?$/.test(t.text)) { k += 1; break; }
+      if (t.text.startsWith('-')) {
+        // Options that take a separate value.
+        if ((name === 'sudo' && /^-[ugCDhpRrT]$/.test(t.text)) || (name === 'nice' && t.text === '-n') ||
+            (name === 'timeout' && /^-[sk]$/.test(t.text)) || (name === 'xargs' && /^-[IEdLnPsa]$/.test(t.text)) ||
+            (name === 'env' && /^-u$/.test(t.text)) || (name === 'stdbuf' && /^-[ioe]$/.test(t.text))) k += 2;
+        else k += 1;
+        continue;
+      }
+      break;
+    }
+    words = words.slice(k);
+  }
+  if (words.length === 0) return;
+  const head = words[0];
+  if (isUnknown(head)) throw new Unknown('the command name is only known when the shell runs it');
+  const name = path.basename(head.text);
+
+  for (const [k] of Object.entries(env)) {
+    if (GIT_REDIRECT_ENV.test(k) && (name === 'git' || name === 'gh')) {
+      throw new Unknown(`${k} points git at another repository or config, which this hook does not follow`);
+    }
+  }
+
+  if (argsUnknown && isSensitive(name, st)) {
+    throw new Unknown(`"xargs ${name}" takes arguments only known when it runs`);
+  }
+
+  checkDeploy(words, st);
+
+  switch (name) {
+    case 'cd':
+    case 'pushd':
+    case 'popd':
+      changeDir(name, words, c, st);
+      return;
+    case 'export':
+      for (const w of words.slice(1)) {
+        if (isUnknown(w)) { st.gitRedirect = true; continue; }
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)=?(.*)$/.exec(w.text);
+        if (!m) continue;
+        if (GIT_REDIRECT_ENV.test(m[1])) st.gitRedirect = true;
+        if (m[1] === 'GH_REPO') st.ghRepo = { text: m[2], unknown: false };
+      }
+      return;
+    case 'eval':
+      throw new Unknown('"eval" runs text this hook can\'t check');
+    case 'git':
+      if (st.gitRedirect) throw new Unknown('an exported GIT_* variable points git elsewhere, which this hook does not follow');
+      gitCommand(words, st);
+      return;
+    case 'gh':
+      ghCommand(words, env, st);
+      return;
+    default:
+      break;
+  }
+  if (SHELLS.has(name)) {
+    const k = words.findIndex((w, n) => n > 0 && !isUnknown(w) && /^-[a-z]*c[a-z]*$/.test(w.text));
+    if (k !== -1) {
+      const script = words[k + 1];
+      if (!script || isUnknown(script)) throw new Unknown(`"${name} -c" runs text only known when the shell runs it`);
+      const inner = parseShell(script.text);
+      runCommands(inner.commands, st);
+    }
+    return;
+  }
+  checkData(name, words, c, st, fromPipe);
+  checkMessages(name, words, st);
+}
+
+function firstNonOption(words, from) {
+  for (let k = from; k < words.length; k += 1) if (!words[k].text.startsWith('-')) return k;
+  return -1;
+}
+
+function isSensitive(name, st) {
+  if (['git', 'gh', 'rm', 'curl', 'wget', 'kubectl', 'terraform', 'tofu', 'helm', 'aws', 'gcloud', 'gsutil', 'az',
+    'docker', 'pulumi', 'doctl', 'dropdb', 'dropuser', 'redis-cli', 'eval', 'sh', 'bash', 'zsh'].includes(name)) return true;
+  if (SQL_CLIS.has(name) || MONGO_CLIS.has(name) || MAIL_CLIS.has(name)) return true;
+  return st.settings.deployCommands.some((p) => path.basename(p[0]) === name);
+}
+
+function changeDir(name, words, c, st) {
+  if (c.sep === '|' || c.sep === '&') return; // runs in a subshell; the folder does not change
+  if (name === 'popd') { st.cwdKnown = false; return; }
+  const args = words.slice(1).filter((w) => !(w.text.startsWith('-') && w.text !== '-' && !isUnknown(w)));
+  if (args.length === 0) {
+    st.cwd = st.homedir || st.cwd;
+    st.cwdKnown = Boolean(st.homedir);
+    return;
+  }
+  const a = args[0];
+  if (isUnknown(a) || a.text === '-') { st.cwdKnown = false; return; }
+  st.cwd = expandPath(st, st.cwd, a.text);
+}
+
+function needCwd(st, what) {
+  if (!st.cwdKnown) throw new Unknown(`the folder "${what}" runs in is only known when the shell runs it`);
+  return st.cwd;
+}
+
+// ---- Deploy commands (from project settings) ----
+
+function checkDeploy(words, st) {
+  for (const prefix of st.settings.deployCommands) {
+    if (words.length < prefix.length) continue;
+    let match = true;
+    for (let k = 0; k < prefix.length; k += 1) {
+      const w = words[k];
+      if (isUnknown(w)) throw new Unknown(`could be the deploy command "${prefix.join(' ')}": part of it is only known at run time`);
+      const t = k === 0 && !prefix[0].includes('/') ? path.basename(w.text) : w.text;
+      if (t !== prefix[k]) { match = false; break; }
+    }
+    if (match) st.asks.push(`runs the deploy command "${prefix.join(' ')}"`);
+  }
+}
+
+// ---- Option parsing for git and gh ----
+
+/**
+ * Split words into options and positionals.
+ * spec: { valued: [...], bool: [...], lenient }  Options in `valued` take a value
+ * (`--opt=v`, `--opt v`, `-ov`, `-o v`). An option word only known at run time could be
+ * any option, so it throws Unknown unless spec.lenient.
+ */
+function parseOpts(words, what, spec) {
+  const valued = new Set(spec.valued || []);
+  const bool = new Set(spec.bool || []);
+  const opts = [];
+  const pos = [];
+  const rest = [];
+  for (let k = 0; k < words.length; k += 1) {
+    const w = words[k];
+    if (!isUnknown(w) && w.text === '--') { rest.push(...words.slice(k + 1)); break; }
+    if (isUnknown(w)) {
+      const m = /^(--[A-Za-z0-9-]+)=/.exec(w.text);
+      if (m && valued.has(m[1])) { opts.push({ name: m[1], value: { text: '', unknown: true } }); continue; }
+      if (spec.lenient || (w.text !== '' && !w.text.startsWith('-') && !w.unknown)) { pos.push(w); continue; }
+      throw new Unknown(`"${what}" has an argument only known when the shell runs it, so it could be any option`);
+    }
+    const t = w.text;
+    if (t.startsWith('--') && t.length > 2) {
+      const eq = t.indexOf('=');
+      const nm = eq === -1 ? t : t.slice(0, eq);
+      if (valued.has(nm)) {
+        if (eq !== -1) opts.push({ name: nm, value: { text: t.slice(eq + 1), unknown: false } });
+        else { opts.push({ name: nm, value: words[k + 1] || { text: '', unknown: true } }); k += 1; }
+        continue;
+      }
+      if (bool.has(nm) || nm.startsWith('--no-') || spec.lenient) {
+        opts.push({ name: nm, value: eq === -1 ? null : { text: t.slice(eq + 1), unknown: false } });
+        continue;
+      }
+      throw new Unknown(`"${what}" has the option "${nm}", which this hook does not know`);
+    }
+    if (t.startsWith('-') && t.length > 1 && !/^-[0-9]+$/.test(t)) {
+      for (let j = 1; j < t.length; j += 1) {
+        const o = `-${t[j]}`;
+        if (valued.has(o)) {
+          const v = t.slice(j + 1);
+          if (v) opts.push({ name: o, value: { text: v, unknown: false } });
+          else { opts.push({ name: o, value: words[k + 1] || { text: '', unknown: true } }); k += 1; }
+          break;
+        }
+        if (bool.has(o) || spec.lenient) { opts.push({ name: o, value: null }); continue; }
+        throw new Unknown(`"${what}" has the option "${o}", which this hook does not know`);
+      }
+      continue;
+    }
+    pos.push(w);
+  }
+  return { opts, pos, rest, has: (...names) => opts.some((o) => names.includes(o.name)), get: (...names) => opts.filter((o) => names.includes(o.name)) };
+}
+
+function val(w, what) {
+  if (!w || isUnknown(w)) throw new Unknown(`${what} is only known when the shell runs it`);
+  return w.text;
+}
+
+// ---- git ----
+
+function gitCommand(words, st) {
+  let dir = needCwd(st, 'git');
+  let k = 1;
+  for (; k < words.length; k += 1) {
+    const w = words[k];
+    const t = val(w, 'a git option');
+    if (t === '-C') { dir = expandPath(st, dir, val(words[k + 1], 'the folder after "git -C"')); k += 1; continue; }
+    if (t === '-c' || t.startsWith('--config-env')) {
+      let kv = t.startsWith('--config-env=') ? t.slice('--config-env='.length) : null;
+      if (kv === null) { kv = val(words[k + 1], `the value after "git ${t}"`); k += 1; }
+      // Settings that change where a push goes, which branch it updates, or what a
+      // command name means are read from the repo by this hook, so an override asks.
+      if (/^(push|remote|branch|url|pull|alias|include|includeif|core\.sshcommand)\b/i.test(kv)) {
+        throw new Unknown(`"git ${t} ${kv}" overrides a setting this hook reads from the repository`);
+      }
+      continue;
+    }
+    if (/^--(git-dir|work-tree|namespace|bare|exec-path|super-prefix|list-cmds)/.test(t)) {
+      throw new Unknown(`"git ${t}" points git somewhere this hook does not follow`);
+    }
+    if (GIT_GLOBAL_FLAGS.has(t)) continue;
+    if (['--version', '--help', '-v', '-h', '--html-path', '--man-path', '--info-path'].includes(t)) return;
+    if (t.startsWith('-')) throw new Unknown(`"git ${t}" is a git option this hook does not know`);
+    break;
+  }
+  if (k >= words.length) return;
+  const sub = val(words[k], 'the git subcommand');
+  const args = words.slice(k + 1);
+  const g = { dir, st, sub };
+
+  // Any argument that is a hosted repo URL is a repo-limits target.
+  for (const w of args) {
+    if (!isUnknown(w) && looksLikeUrl(w.text)) st.targets.push({ kind: 'url', text: w.text, dir, source: `git ${sub}` });
+  }
+
+  switch (sub) {
+    case 'push': return gitPush(args, g);
+    case 'branch': return gitBranch(args, g);
+    case 'tag': return gitTag(args, g);
+    case 'reset': return gitReset(args, g);
+    case 'rebase': return gitRebase(args, g);
+    case 'commit': return gitCommit(args, g);
+    case 'merge': return gitMerge(args, g);
+    case 'pull': return gitPull(args, g);
+    case 'checkout':
+    case 'switch': return gitCheckout(args, g);
+    case 'fetch': return gitFetch(args, g);
+    case 'ls-remote': return gitLsRemote(args, g);
+    case 'clone': return gitClone(args, g);
+    case 'remote': return gitRemote(args, g);
+    case 'reflog': return gitReflog(args, g);
+    case 'symbolic-ref': return gitSymbolicRef(args, g);
+    case 'update-ref':
+    case 'filter-branch':
+    case 'filter-repo':
+    case 'replace':
+      st.asks.push(`"git ${sub}" rewrites refs or history directly`);
+      return;
+    default:
+      if (GIT_ALLOWED.has(sub)) return;
+      st.asks.push(`"git ${sub}" is not a git command this hook knows (it may be an alias)`);
+  }
+}
+
+function stripHeads(ref) {
+  return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+}
+
+const PUSH_SPEC = {
+  valued: ['-o', '--push-option', '--repo', '--receive-pack', '--exec'],
+  bool: ['-f', '--force', '-d', '--delete', '-n', '--dry-run', '-u', '--set-upstream', '-q', '--quiet', '-v',
+    '--verbose', '--progress', '--force-with-lease', '--force-if-includes', '--verify', '--atomic', '--porcelain',
+    '--thin', '-4', '-6', '--ipv4', '--ipv6', '--signed', '--recurse-submodules', '--all', '--branches',
+    '--mirror', '--tags', '--follow-tags', '--prune'],
+};
+
+function gitPush(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git push', PUSH_SPEC);
+  const forced = p.has('-f', '--force', '--force-with-lease', '--force-if-includes');
+  const del = p.has('-d', '--delete');
+  const repoOpt = p.get('--repo')[0];
+  const positional = [...p.pos, ...p.rest];
+  let remoteWord = repoOpt ? repoOpt.value : positional[0];
+  const refspecs = repoOpt ? positional : positional.slice(1);
+
+  // Repo limits: the remote this push goes to.
+  if (remoteWord) st.targets.push({ kind: 'remote', text: val(remoteWord, 'the remote of "git push"'), dir, push: true, source: 'git push' });
+  else st.targets.push({ kind: 'default-remote', dir, push: true, source: 'git push' });
+
+  if (p.has('-n', '--dry-run')) return;
+  const many = p.get('--all', '--branches', '--mirror', '--tags', '--follow-tags', '--prune');
+  if (many.length) {
+    st.asks.push(`"git push ${many[0].name}" pushes or deletes many branches or tags at once`);
+    return;
+  }
+
+  if (refspecs.length === 0) {
+    if (del) return; // git refuses a delete with no ref
+    const cur = branchAt(st, dir);
+    if (!cur) { st.asks.push('"git push" with no branch checked out (detached HEAD)'); return; }
+    const mode = gitConfig(st, dir, 'push.default');
+    if (mode === 'matching') { st.asks.push('"git push" with push.default=matching pushes every matching branch'); return; }
+    let dst = cur;
+    if (mode === 'upstream' || mode === 'tracking') {
+      const merge = gitConfig(st, dir, `branch.${cur}.merge`);
+      if (merge) dst = stripHeads(merge);
+    }
+    pushTo(st, dst, forced, false);
+    return;
+  }
+
+  for (const w of refspecs) {
+    let spec = val(w, 'a refspec of "git push"');
+    if (del) { deleteRemote(st, spec); continue; }
+    let plus = false;
+    if (spec.startsWith('+')) { plus = true; spec = spec.slice(1); }
+    if (spec.includes('*')) { st.asks.push(`"git push ${spec}" pushes a pattern of refs`); continue; }
+    const colon = spec.indexOf(':');
+    let src = colon === -1 ? spec : spec.slice(0, colon);
+    let dst = colon === -1 ? null : spec.slice(colon + 1);
+    if (dst !== null && src === '') { deleteRemote(st, dst); continue; }
+    if (src === 'HEAD' || src === '@') {
+      if (dst === null) {
+        const cur = branchAt(st, dir);
+        if (!cur) { st.asks.push('"git push HEAD" with no branch checked out (detached HEAD)'); continue; }
+        dst = cur;
+      }
+    }
+    if (dst === null) {
+      if (src.startsWith('refs/') && !src.startsWith('refs/heads/')) {
+        st.asks.push(`"git push ${spec}" pushes a tag or other ref, not a branch`);
+        continue;
+      }
+      dst = stripHeads(src);
+    }
+    if (dst.startsWith('refs/') && !dst.startsWith('refs/heads/')) {
+      st.asks.push(`"git push ${spec}" pushes to a tag or other ref, not a branch`);
+      continue;
+    }
+    pushTo(st, stripHeads(dst), forced || plus, plus);
+  }
+}
+
+function pushTo(st, dst, forced, plus) {
+  const k = kindOf(st, dst);
+  if (k === 'own') return;
+  if (k === 'integration' && !forced) return;
+  if (k === 'production') { st.asks.push(`pushes to ${describe(st, dst)}`); return; }
+  if (k === 'integration') { st.asks.push(`force-pushes${plus ? ' (+refspec)' : ''} ${describe(st, dst)}`); return; }
+  st.asks.push(`${forced ? 'force-pushes' : 'pushes'} to ${describe(st, dst)}`);
+}
+
+function deleteRemote(st, ref) {
+  if (ref.startsWith('refs/') && !ref.startsWith('refs/heads/')) {
+    st.asks.push(`deletes the remote tag or ref "${ref}"`);
+    return;
+  }
+  const b = stripHeads(ref);
+  if (kindOf(st, b) === 'own') return;
+  st.asks.push(`deletes the remote branch ${describe(st, b)}`);
+}
+
+function gitBranch(args, g) {
+  const { st } = g;
+  const p = parseOpts(args, 'git branch', {
+    valued: ['-u', '--set-upstream-to', '--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format', '--color', '--abbrev', '-t', '--track'],
+    bool: ['-d', '-D', '--delete', '-f', '--force', '-m', '-M', '--move', '-c', '-C', '--copy', '-r', '--remotes', '-a', '--all',
+      '-l', '--list', '-v', '-vv', '--verbose', '-q', '--quiet', '--show-current', '--unset-upstream', '--edit-description',
+      '-i', '--ignore-case', '--omit-empty', '--column', '--create-reflog', '--recurse-submodules'],
+  });
+  const del = p.has('-d', '-D', '--delete');
+  const force = p.has('-f', '--force', '-D');
+  const names = [...p.pos, ...p.rest];
+  if (del) {
+    for (const w of names) {
+      let b = val(w, 'a branch name of "git branch -d"');
+      if (p.has('-r', '--remotes')) b = b.includes('/') ? b.slice(b.indexOf('/') + 1) : b;
+      if (force) { st.asks.push(`force-deletes the branch "${b}" (it may not be merged)`); continue; }
+      if (kindOf(st, b) !== 'own') st.asks.push(`deletes the branch ${describe(st, b)}`);
+    }
+    return;
+  }
+  if (p.has('-m', '-M', '--move', '-c', '-C', '--copy')) {
+    st.asks.push('"git branch -m/-c" renames or copies a branch');
+    return;
+  }
+  if (force && names.length) {
+    const b = val(names[0], 'the branch of "git branch -f"');
+    if (kindOf(st, b) !== 'own') st.asks.push(`"git branch -f" moves ${describe(st, b)}`);
+  }
+}
+
+function gitTag(args, g) {
+  const { st } = g;
+  const p = parseOpts(args, 'git tag', {
+    valued: ['-m', '--message', '-F', '--file', '-u', '--local-user', '--contains', '--no-contains', '--merged',
+      '--no-merged', '--points-at', '--sort', '--format', '--color', '--cleanup', '-n'],
+    bool: ['-l', '--list', '-v', '--verify', '-d', '--delete', '-a', '--annotate', '-s', '--sign', '-f', '--force',
+      '-i', '--ignore-case', '--column', '--create-reflog', '-e', '--edit', '--omit-empty'],
+    lenient: false,
+  });
+  if (p.has('-l', '--list', '-v', '--verify')) return;
+  const creates = p.has('-d', '--delete', '-a', '--annotate', '-s', '--sign', '-f', '--force', '-m', '--message', '-F', '--file', '-u', '--local-user', '-e', '--edit');
+  if (!creates && p.pos.length === 0 && p.rest.length === 0) return; // lists tags
+  st.asks.push('"git tag" creates, moves or deletes a tag');
+}
+
+function rewrites(st, branch, how) {
+  if (!branch) return; // detached HEAD: no branch moves
+  if (kindOf(st, branch) === 'own') return;
+  st.asks.push(`${how} ${describe(st, branch)}`);
+}
+
+function gitReset(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git reset', {
+    valued: ['--pathspec-from-file'],
+    bool: ['--hard', '--soft', '--mixed', '--merge', '--keep', '-p', '--patch', '-q', '--quiet', '-N', '--intent-to-add',
+      '--recurse-submodules', '--pathspec-file-nul', '--refresh'],
+  });
+  if (p.has('-p', '--patch')) return;
+  const first = p.pos[0];
+  if (!first) return; // resets the index or work tree only; the branch does not move
+  const t = val(first, 'the commit of "git reset"');
+  if (t === 'HEAD' || t === '@') return;
+  rewrites(st, branchAt(st, dir), '"git reset" moves');
+}
+
+function gitRebase(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git rebase', {
+    valued: ['--onto', '-s', '--strategy', '-X', '--strategy-option', '-x', '--exec', '--empty', '--whitespace', '-C', '--rebase-merges', '-S', '--gpg-sign'],
+    bool: ['--continue', '--abort', '--skip', '--quit', '--edit-todo', '--show-current-patch', '-i', '--interactive',
+      '--root', '--autosquash', '--autostash', '-q', '--quiet', '-v', '--verbose', '-f', '--force-rebase', '--keep-base',
+      '-r', '--committer-date-is-author-date', '--ignore-date', '--reset-author-date', '--signoff', '--update-refs',
+      '-m', '--merge', '--apply', '--stat', '-n', '--fork-point', '--reschedule-failed-exec', '--keep-empty', '--ignore-whitespace',
+      '--allow-empty-message', '--trailer', '--no-verify', '--verify'],
+  });
+  if (p.has('--continue', '--abort', '--skip', '--quit', '--edit-todo', '--show-current-patch')) return;
+  if (p.has('-x', '--exec')) { st.asks.push('"git rebase --exec" runs commands this hook does not check'); return; }
+  if (p.has('--update-refs')) { st.asks.push('"git rebase --update-refs" also moves other branches'); return; }
+  const branchWord = p.has('--root') ? p.pos[0] : p.pos[1];
+  const branch = branchWord ? val(branchWord, 'the branch of "git rebase"') : branchAt(st, dir);
+  rewrites(st, branch, '"git rebase" rewrites');
+}
+
+function gitCommit(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git commit', {
+    valued: ['-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--fixup', '--squash',
+      '--author', '--date', '-t', '--template', '--cleanup', '-S', '--gpg-sign', '--trailer', '--pathspec-from-file', '-u', '--untracked-files'],
+    bool: ['-a', '--all', '-p', '--patch', '--amend', '-s', '--signoff', '-n', '--no-verify', '--verify', '-q', '--quiet',
+      '-v', '--verbose', '--allow-empty', '--allow-empty-message', '-e', '--edit', '--no-edit', '-o', '--only', '-i',
+      '--include', '--dry-run', '--short', '--branch', '--porcelain', '--long', '-z', '--null', '--reset-author',
+      '--status', '--pathspec-file-nul', '--interactive'],
+  });
+  if (p.has('--amend')) rewrites(st, branchAt(st, dir), '"git commit --amend" rewrites');
+}
+
+function gitMerge(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git merge', {
+    valued: ['-m', '-F', '--file', '-s', '--strategy', '-X', '--strategy-option', '--into-name', '-S', '--gpg-sign', '--cleanup'],
+    bool: ['--abort', '--continue', '--quit', '--ff', '--ff-only', '--squash', '--commit', '-e', '--edit', '--no-edit',
+      '-q', '--quiet', '-v', '--verbose', '--stat', '-n', '--log', '--signoff', '--allow-unrelated-histories',
+      '--autostash', '--verify', '--progress', '--rerere-autoupdate', '--overwrite-ignore', '--summary'],
+    lenient: false,
+  });
+  if (p.has('--abort', '--continue', '--quit')) return;
+  const cur = branchAt(st, dir);
+  if (cur && kindOf(st, cur) === 'production') st.asks.push(`"git merge" merges into ${describe(st, cur)}`);
+}
+
+function gitPull(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git pull', {
+    valued: ['-s', '--strategy', '-X', '--strategy-option', '--depth', '--deepen', '--shallow-since', '--shallow-exclude',
+      '-j', '--jobs', '--upload-pack', '-o', '--server-option', '--negotiation-tip', '--recurse-submodules', '--rebase', '--cleanup', '-S', '--gpg-sign'],
+    bool: ['-r', '--ff', '--ff-only', '--squash', '--commit', '-e', '--edit', '--no-edit', '-q', '--quiet', '-v', '--verbose',
+      '--stat', '-n', '--log', '--signoff', '--autostash', '--verify', '--progress', '--all', '-a', '--append', '-f', '--force',
+      '-k', '--keep', '-p', '--prune', '-t', '--tags', '--unshallow', '--update-shallow', '-4', '-6', '--ipv4', '--ipv6',
+      '--allow-unrelated-histories', '--set-upstream', '--dry-run'],
+    lenient: false,
+  });
+  const remote = p.pos[0];
+  if (p.has('--all', '-a')) st.targets.push({ kind: 'all-remotes', dir, source: 'git pull --all' });
+  else if (remote) st.targets.push({ kind: 'remote', text: val(remote, 'the remote of "git pull"'), dir, push: false, source: 'git pull' });
+  else st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git pull' });
+
+  const cur = branchAt(st, dir);
+  if (!cur) return;
+  let rebase = null;
+  for (const o of p.opts) {
+    if (o.name === '-r') rebase = true;
+    if (o.name === '--rebase') rebase = o.value && !o.value.unknown ? o.value.text !== 'false' : true;
+    if (o.name === '--no-rebase') rebase = false;
+  }
+  if (rebase === null) {
+    const c = gitConfig(st, dir, `branch.${cur}.rebase`) ?? gitConfig(st, dir, 'pull.rebase');
+    rebase = c !== null && c !== 'false';
+  }
+  if (rebase) { rewrites(st, cur, '"git pull --rebase" rewrites'); return; }
+  const ffOnly = p.has('--ff-only') || (!p.has('--ff', '--no-ff') && gitConfig(st, dir, 'pull.ff') === 'only');
+  if (kindOf(st, cur) === 'production' && !ffOnly) st.asks.push(`"git pull" can merge into ${describe(st, cur)}; use --ff-only`);
+}
+
+function gitCheckout(args, g) {
+  const { st } = g;
+  for (let k = 0; k < args.length; k += 1) {
+    const w = args[k];
+    if (isUnknown(w)) continue;
+    const t = w.text;
+    if (t === '--') break;
+    let name = null;
+    if (t === '-B' || t === '-C' || t === '--force-create') name = args[k + 1];
+    else if (t.startsWith('--force-create=')) name = { text: t.slice('--force-create='.length), unknown: false };
+    else if (/^-[BC]./.test(t)) name = { text: t.slice(2), unknown: false };
+    else continue;
+    const b = val(name, 'the branch of "-B"');
+    if (kindOf(st, b) !== 'own') st.asks.push(`"git ${g.sub} ${t.slice(0, 2)}" resets ${describe(st, b)}`);
+    return;
+  }
+}
+
+function gitFetch(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git fetch', {
+    valued: ['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '-j', '--jobs', '--upload-pack', '-o',
+      '--server-option', '--refmap', '--negotiation-tip', '--filter', '--recurse-submodules-default', '--submodule-prefix', '--recurse-submodules'],
+    lenient: true,
+  });
+  if (p.has('--all')) { st.targets.push({ kind: 'all-remotes', dir, source: 'git fetch --all' }); return; }
+  const pos = [...p.pos, ...p.rest];
+  const remotes = p.has('--multiple') ? pos : pos.slice(0, 1);
+  if (remotes.length === 0) { st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git fetch' }); return; }
+  for (const w of remotes) st.targets.push({ kind: 'remote', text: val(w, 'the remote of "git fetch"'), dir, push: false, source: 'git fetch' });
+}
+
+function gitLsRemote(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git ls-remote', { valued: ['--upload-pack', '--sort', '-o', '--server-option'], lenient: true });
+  if (p.has('--get-url')) return;
+  if (p.pos[0]) st.targets.push({ kind: 'remote', text: val(p.pos[0], 'the remote of "git ls-remote"'), dir, push: false, source: 'git ls-remote' });
+  else st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git ls-remote' });
+}
+
+function gitClone(args, g) {
+  const { st, dir } = g;
+  const p = parseOpts(args, 'git clone', {
+    valued: ['-b', '--branch', '-o', '--origin', '--depth', '--reference', '--reference-if-able', '-c', '--config', '-u',
+      '--upload-pack', '--template', '--separate-git-dir', '--filter', '-j', '--jobs', '--shallow-since', '--shallow-exclude',
+      '--server-option', '--bundle-uri', '--ref-format', '--revision'],
+    lenient: true,
+  });
+  const src = [...p.pos, ...p.rest][0];
+  if (src) st.targets.push({ kind: 'remote', text: val(src, 'the repository of "git clone"'), dir, push: false, source: 'git clone', urlOnly: true });
+}
+
+function gitRemote(args, g) {
+  const { st, dir } = g;
+  const sub = args[0] && !isUnknown(args[0]) ? args[0].text : null;
+  if (sub === 'add' || sub === 'set-url') {
+    const p = parseOpts(args.slice(1), `git remote ${sub}`, { valued: ['-t', '-m', '--mirror'], lenient: true });
+    const url = sub === 'add' ? p.pos[1] : p.pos[1];
+    if (url) st.targets.push({ kind: 'remote', text: val(url, `the URL of "git remote ${sub}"`), dir, push: false, source: `git remote ${sub}`, urlOnly: true });
+  } else if (sub === 'update') {
+    st.targets.push({ kind: 'all-remotes', dir, source: 'git remote update' });
+  }
+}
+
+function gitReflog(args, g) {
+  const sub = args[0] && !isUnknown(args[0]) ? args[0].text : 'show';
+  if (sub === 'expire' || sub === 'delete' || sub === 'drop') g.st.asks.push(`"git reflog ${sub}" removes the history needed to undo mistakes`);
+}
+
+function gitSymbolicRef(args, g) {
+  const pos = args.filter((w) => isUnknown(w) || !w.text.startsWith('-'));
+  if (pos.length >= 2 || args.some((w) => !isUnknown(w) && (w.text === '-d' || w.text === '--delete'))) {
+    g.st.asks.push('"git symbolic-ref" changes where a ref points');
+  }
+}
+
+// ---- gh ----
+
+function ghCommand(words, env, st) {
+  const args = words.slice(1);
+  let repo = null;
+  const rest = [];
+  for (let k = 0; k < args.length; k += 1) {
+    const w = args[k];
+    if (!isUnknown(w) && (w.text === '-R' || w.text === '--repo')) { repo = args[k + 1] || { text: '', unknown: true }; k += 1; continue; }
+    if (!isUnknown(w) && w.text.startsWith('--repo=')) { repo = { text: w.text.slice(7), unknown: false }; continue; }
+    if (!isUnknown(w) && /^-R./.test(w.text)) { repo = { text: w.text.slice(2), unknown: false }; continue; }
+    rest.push(w);
+  }
+  if (!repo && env.GH_REPO) repo = env.GH_REPO;
+  if (!repo && st.ghRepo) repo = st.ghRepo;
+  if (rest.length === 0) return;
+  const group = val(rest[0], 'the gh command');
+  if (['--version', '--help', '-h', 'version', 'help'].includes(group)) return;
+  let sub = null;
+  let after = [];
+  if (group === 'api') {
+    // gh api [flags] <endpoint> [flags]: the endpoint is the first positional.
+    after = rest.slice(1);
+    const ep = parseOpts(after, 'gh api', { valued: GH_API_VALUED, lenient: true }).pos[0];
+    sub = ep ? val(ep, 'the endpoint of "gh api"') : null;
+  } else {
+    const subWord = rest.slice(1).find((w) => isUnknown(w) || !w.text.startsWith('-'));
+    sub = subWord ? val(subWord, `the "gh ${group}" subcommand`) : null;
+    after = subWord ? rest.slice(rest.indexOf(subWord) + 1) : [];
+  }
+
+  // Repo limits.
+  for (const w of rest) {
+    if (!isUnknown(w) && looksLikeUrl(w.text)) st.targets.push({ kind: 'url', text: w.text, dir: st.cwd, source: `gh ${group}` });
+  }
+  const repoText = repo ? val(repo, 'the repository of "gh -R"') : null;
+  if (repoText) st.targets.push({ kind: 'gh-slug', text: repoText, source: `gh ${group} -R` });
+  if (group === 'repo') ghRepoTargets(sub, after, repoText, st);
+  else if (group === 'api') ghApiTargets(sub, after, repoText, st);
+  else if (GH_REPO_SCOPED.has(group) && !repoText) st.targets.push({ kind: 'gh-default', dir: needCwd(st, `gh ${group}`), source: `gh ${group}` });
+
+  // Always-stop.
+  if (group === 'api') { ghApiAsk(sub, after, st); return; }
+  if (GH_READ_GROUPS.has(group)) return;
+  if (Object.hasOwn(GH_READ, group)) {
+    if (sub === null || GH_READ[group].includes(sub) || sub === 'help') return;
+    const why = group === 'release' ? 'releases are always-stop actions'
+      : group === 'pr' && sub === 'merge' ? 'it merges a pull request, maybe into the production branch'
+      : ['pr', 'issue', 'gist'].includes(group) ? 'it sends or changes something other people see'
+        : 'it changes the repository, its CI or its settings';
+    st.asks.push(`"gh ${group} ${sub}": ${why}`);
+    return;
+  }
+  st.asks.push(`"gh ${group}" is not a gh command this hook knows (it may be an extension or alias)`);
+}
+
+function ghRepoTargets(sub, after, repoText, st) {
+  if (repoText) return;
+  const pos = after.filter((w) => isUnknown(w) || !w.text.startsWith('-'));
+  if (sub === 'list') {
+    if (pos[0]) st.targets.push({ kind: 'owner', owner: val(pos[0], 'the owner of "gh repo list"'), source: 'gh repo list' });
+    return;
+  }
+  if (pos[0]) {
+    const t = val(pos[0], `the repository of "gh repo ${sub}"`);
+    if (looksLikeUrl(t)) return; // already a url target
+    st.targets.push({ kind: 'gh-slug', text: t, source: `gh repo ${sub}` });
+  } else if (sub !== 'create') {
+    st.targets.push({ kind: 'gh-default', dir: needCwd(st, 'gh repo'), source: `gh repo ${sub}` });
+  }
+}
+
+const GH_API_VALUED = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '-H', '--header', '--input', '-q', '--jq',
+  '-t', '--template', '--hostname', '--cache', '-p', '--preview'];
+
+function ghApiTargets(endpointText, after, repoText, st) {
+  if (endpointText === null) return;
+  const e = endpointText.replace(/^\/+/, '');
+  let m = /^repos\/([^/]+)\/([^/?#]+)/.exec(e);
+  if (m) {
+    if (/^(\{owner\}|:owner)$/.test(m[1])) {
+      if (!repoText) st.targets.push({ kind: 'gh-default', dir: needCwd(st, 'gh api'), source: 'gh api' });
+    } else st.targets.push({ kind: 'slug', owner: m[1], repo: m[2], source: 'gh api' });
+    return;
+  }
+  m = /^(?:orgs|users)\/([^/?#]+)/.exec(e);
+  if (m && !/^\{/.test(m[1])) { st.targets.push({ kind: 'owner', owner: m[1], source: 'gh api' }); return; }
+  if (e === 'graphql') {
+    const p = parseOpts(after, 'gh api', { valued: GH_API_VALUED, lenient: true });
+    for (const o of p.get('-f', '-F', '--field', '--raw-field')) {
+      if (!o.value || isUnknown(o.value)) continue;
+      for (const mm of o.value.text.matchAll(/\bowner\s*:\s*\\?"([^"\\]+)\\?"/g)) st.targets.push({ kind: 'owner', owner: mm[1], source: 'gh api graphql' });
+      const kv = /^owner=(.+)$/.exec(o.value.text);
+      if (kv) st.targets.push({ kind: 'owner', owner: kv[1], source: 'gh api graphql' });
+    }
+  }
+}
+
+function ghApiAsk(endpointText, after, st) {
+  if (endpointText === null) return;
+  const p = parseOpts(after, 'gh api', { valued: GH_API_VALUED, lenient: true });
+  const methodOpt = p.get('-X', '--method').pop();
+  const fields = p.get('-f', '-F', '--field', '--raw-field', '--input');
+  let method = methodOpt ? val(methodOpt.value, 'the method of "gh api"').toUpperCase() : fields.length ? 'POST' : 'GET';
+  if (endpointText.replace(/^\/+/, '') === 'graphql') {
+    const query = fields.find((o) => o.value && !isUnknown(o.value) && /^query=/.test(o.value.text));
+    const unknownField = fields.some((o) => !o.value || isUnknown(o.value) || o.name === '--input' || /^query=@/.test(o.value.text));
+    if (!query || unknownField || /\bmutation\b/.test(query.value.text)) st.asks.push('"gh api graphql" may run a mutation');
+    return;
+  }
+  if (method === 'GET' || method === 'HEAD') return;
+  st.asks.push(`"gh api" ${method} ${endpointText} changes something on the code host`);
+}
+
+// ---- Destructive data ----
+
+function checkData(name, words, c, st, fromPipe) {
+  const texts = words.slice(1);
+  const known = texts.filter((w) => !isUnknown(w)).map((w) => w.text);
+  const has = (...xs) => known.some((t) => xs.includes(t));
+  const ask = (why) => st.asks.push(why);
+
+  if (SQL_CLIS.has(name) || MONGO_CLIS.has(name) || name === 'redis-cli') {
+    if (texts.some((w) => w.unknown)) throw new Unknown(`"${name}" has an argument only known when the shell runs it`);
+    const all = `${known.join(' ')}\n${c.stdin}`;
+    const re = MONGO_CLIS.has(name) ? MONGO_DESTRUCTIVE_RE : name === 'redis-cli' ? REDIS_DESTRUCTIVE_RE : DESTRUCTIVE_SQL_RE;
+    if (re.test(all)) { ask(`"${name}" runs a destructive data command`); return; }
+    const fromFile = has('-f', '--file', '-i', '--source') || c.redirects.some((r) => r.op === '<') || fromPipe;
+    if (fromFile) ask(`"${name}" runs commands from a file or pipe this hook can't read`);
+    return;
+  }
+  if (name === 'dropdb' || name === 'dropuser' || name === 'shred' || name.startsWith('mkfs')) { ask(`"${name}" deletes data`); return; }
+  if (name === 'dd' && known.some((t) => /^of=\/dev\//.test(t))) { ask('"dd" writes to a device'); return; }
+  if ((name === 'terraform' || name === 'tofu') && (has('destroy') || (has('apply') && has('-destroy')))) { ask(`"${name} destroy" deletes infrastructure`); return; }
+  if (name === 'pulumi' && has('destroy')) { ask('"pulumi destroy" deletes infrastructure'); return; }
+  if (name === 'kubectl' && has('delete', 'drain')) { ask('"kubectl delete" deletes cluster resources'); return; }
+  if (name === 'helm' && has('uninstall', 'delete', 'del', 'un')) { ask('"helm uninstall" deletes a release'); return; }
+  if (name === 'aws' && (has('rm', 'rb') || known.some((t) => /^(delete|terminate|remove)-/.test(t)))) { ask('"aws" deletes cloud resources or data'); return; }
+  if ((name === 'gcloud' || name === 'az' || name === 'doctl') && has('delete', 'rm')) { ask(`"${name}" deletes cloud resources`); return; }
+  if (name === 'gsutil' && has('rm', 'rb')) { ask('"gsutil rm" deletes cloud data'); return; }
+  if (name === 'docker' && (has('prune') || (has('volume') && has('rm')))) { ask('"docker" deletes volumes or prunes data'); return; }
+  if (['rails', 'rake', 'bin/rails'].includes(name) || (name === 'bundle' && has('rails', 'rake'))) {
+    if (known.some((t) => /^db:(drop|reset|purge|truncate_all|schema:load)/.test(t))) { ask('a database drop or reset'); return; }
+  }
+  if (name === 'prisma' || (name === 'npx' && has('prisma'))) {
+    if ((has('migrate') && has('reset')) || has('--force-reset')) { ask('"prisma" resets the database'); return; }
+  }
+  if (name === 'supabase' && has('db') && has('reset')) { ask('"supabase db reset" resets the database'); return; }
+  if (name === 'rm') checkRm(words, st);
+}
+
+function checkRm(words, st) {
+  let recursive = false;
+  const targets = [];
+  let endOpts = false;
+  for (const w of words.slice(1)) {
+    if (!endOpts && !w.unknown && w.text === '--') { endOpts = true; continue; }
+    if (!endOpts && !w.unknown && w.text.startsWith('-') && w.text.length > 1) {
+      if (w.text === '--recursive' || (/^-[A-Za-z]+$/.test(w.text) && /[rR]/.test(w.text))) recursive = true;
+      continue;
+    }
+    targets.push(w);
+  }
+  if (!recursive) return;
+  for (const w of targets) {
+    if (w.unknown) throw new Unknown('"rm -r" has a target only known when the shell runs it');
+    const t = w.text;
+    const parts = t.split('/');
+    if (t === '' || t.startsWith('/') || t.startsWith('~') || parts.includes('..') || t === '.' || t === '*' || t === './' || /^\.\/?\*?$/.test(t)) {
+      st.asks.push(`"rm -r ${t}" deletes files outside the working folder or the whole folder`);
+      return;
+    }
+  }
+}
+
+// ---- Messages to people ----
+
+function checkMessages(name, words, st) {
+  const known = words.slice(1).filter((w) => !isUnknown(w)).map((w) => w.text);
+  if (MAIL_CLIS.has(name)) { st.asks.push(`"${name}" sends email`); return; }
+  if (name === 'curl') {
+    for (let k = 0; k < known.length; k += 1) {
+      const t = known[k];
+      if (/^(-d|--data.*|-F|--form.*|-T|--upload-file|--json)(=|$)/.test(t) || /^-[dFT]./.test(t)) {
+        st.asks.push('"curl" sends data to a service (it may be a message to people)');
+        return;
+      }
+      let method = null;
+      if (t === '-X' || t === '--request') method = known[k + 1];
+      else if (/^-X./.test(t)) method = t.slice(2);
+      else if (t.startsWith('--request=')) method = t.slice(10);
+      if (method && !/^(GET|HEAD|OPTIONS)$/i.test(method)) {
+        st.asks.push(`"curl -X ${method}" sends a request that changes something (it may be a message to people)`);
+        return;
+      }
+    }
+  }
+  if (name === 'wget' && known.some((t) => /^--(post-data|post-file|method|body-data|body-file)/.test(t))) {
+    st.asks.push('"wget" sends data to a service (it may be a message to people)');
+  }
+}
+
+// ---- Remote URLs (repo limits) ----
+
+export function looksLikeUrl(t) {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/]/.test(t);
+}
+
+/**
+ * Parse a remote: a URL, an scp-like address, or a local path.
+ * Returns { local: true }, { owner, repo, host }, or null when it is none of these
+ * (for example a remote name).
+ */
+export function parseRemote(text) {
+  const t = text.trim();
+  if (t === '') return null;
+  if (t.startsWith('/') || t.startsWith('./') || t.startsWith('../') || t.startsWith('~') || t === '.' || t === '..' || /^file:\/\//i.test(t)) return { local: true };
+  let host;
+  let p;
+  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::[0-9]*)?(\/.*)?$/i.exec(t);
+  if (url) { host = url[1]; p = url[2] || ''; } else {
+    const scp = /^(?:[^@/:]+@)?([^:/]+):(.+)$/.exec(t);
+    if (!scp) return null;
+    host = scp[1];
+    p = scp[2];
+  }
+  const parts = p.replace(/^\/+/, '').split('/').filter(Boolean);
+  if (parts.length < 2) return { host, owner: parts[0] || null, repo: null };
+  return { host, owner: parts[0], repo: parts[1].replace(/\.git$/, '') };
+}
