@@ -359,3 +359,7 @@ every present and future clash and groups the commands together.
   may touch; anything else is blocked by a hook.
 **Why:** rules that matter are enforced mechanically (Anthropic, poteto); separate configs
 per domain already keep identities and data apart.
+
+## 2026-11-10: Repo renamed to stax
+- The repo is now `stax` (stack + ax). The plugin inside stays `ax`, so commands remain
+  `/ax:...`.
