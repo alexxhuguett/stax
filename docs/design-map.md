@@ -93,7 +93,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 
-### P3. Agents ⬜
+### P3. Agents ✅
 - Subagent definitions (worker, verifier, reviewer?), their tools and models.
 
 ### P4. Hooks ⬜

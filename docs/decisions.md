@@ -408,3 +408,27 @@ account access, and keeps the path to other tools open.
 **Why:** short skills with progressive disclosure keep context small; scripts make the
 deterministic parts reliable; manual-only side-effect commands keep me in control of
 when work starts.
+
+## 2026-11-10: P3 agents (settled)
+- **The coordinator is not a subagent:** it is my main chat running `/ax:build`.
+- **Four subagents, no reviewer** (W7):
+  - `worker` (build): everything inside its own worktree (edit, run, test, commit, push its
+    branch); never other worktrees, dev or main, never merges.
+  - `verifier` (build): runs the app, tests and browser, writes the evidence folder;
+    **cannot edit source code, enforced by a hook**. It gets only the ticket brief, the
+    commit and the project's `verify` skill, never the worker's reasoning or hand-off
+    claims, and starts with fresh context each round.
+  - `prototyper` (explore): one rival prototype in its own worktree plus trade-off notes;
+    never merges, only proposes.
+  - `researcher` (explore, shape, triage): reads code, docs and web, reports with sources;
+    edits nothing.
+- **Merge conflicts go back to the worker** with the conflict attached; the coordinator
+  never resolves them, since it never writes code.
+- **Agent files stay short:** role, tools, model, effort and a pointer to the internal
+  skill (`worker` → `work-ticket`, `verifier` → `verify-ticket`). Process lives in skills,
+  permissions in agent files.
+- **All four start on the strongest model,** including the researcher, because what it
+  finds shapes the plan and Shape is one of the most important steps. Lowered later only
+  from data (W5, B7).
+**Why:** a verifier that can't edit and doesn't see the worker's story stays independent
+(Anthropic, Cognition); a coordinator that never writes code keeps its context small.
