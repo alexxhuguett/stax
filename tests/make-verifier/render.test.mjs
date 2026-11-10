@@ -119,6 +119,35 @@ describe('rendered verify skill', () => {
   });
 });
 
+describe('the make-verifier skill itself', () => {
+  const skillDir = path.resolve(here, '../../skills/make-verifier');
+  const text = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
+
+  test('passes the skill lint and only runs when the owner asks', () => {
+    assert.deepEqual(lintSkill(path.resolve(here, '../..'), 'make-verifier'), []);
+    assert.equal(parseFrontmatter(text).data['disable-model-invocation'], true);
+  });
+
+  test('its steps diff and ask before writing, and say how the draft mark goes', () => {
+    assert.match(text, /RENDER diff --staged/);
+    assert.match(text, /Ask before writing/);
+    assert.match(text, /wait for a\s+clear yes/);
+    assert.match(text, /RENDER doctor --skill/);
+    assert.match(text, /Only the doctor removes the draft note/);
+  });
+
+  test('the example in answers.md is valid answers', () => {
+    const answers = fs.readFileSync(path.join(skillDir, 'answers.md'), 'utf8');
+    const json = /```json\n([\s\S]*?)```/.exec(answers)[1];
+    assert.doesNotThrow(() => renderSkill(JSON.parse(json)));
+  });
+
+  test('answers.md documents every field the renderer requires', () => {
+    const answers = fs.readFileSync(path.join(skillDir, 'answers.md'), 'utf8');
+    for (const key of Object.keys(loadSpec('web-app'))) assert.match(answers, new RegExp(`\\| \`${key}\` \\|`), key);
+  });
+});
+
 describe('answers are validated', () => {
   const bad = [
     ['unknown key', (s) => ({ ...s, extra: 1 }), /unknown key "extra"/],
