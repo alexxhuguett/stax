@@ -9,7 +9,8 @@
   "files": [".env.test"],
   "credentials": [
     { "name": "TEST_USER_EMAIL", "source": ".env.test" },
-    { "name": "TEST_USER_PASSWORD", "source": ".env.test" }
+    { "name": "TEST_USER_PASSWORD", "source": ".env.test" },
+    { "name": "TEST_API_TOKEN", "source": ".env.test" }
   ],
   "ports": { "base": 43100, "per_slot": 2 },
   "database": {

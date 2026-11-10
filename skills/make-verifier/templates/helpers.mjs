@@ -92,8 +92,46 @@ function expand(text, values) {
   });
 }
 
-function slotEnv(spec, values) {
-  const env = { ...process.env, VERIFY_SLOT: values.slot };
+// ---- Test credentials: loaded by name from their source, never printed or written ----
+
+// NAME=value lines of an env file; "export " prefix, quotes and trailing comments allowed.
+function parseEnvFile(text) {
+  const out = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(raw);
+    if (!m) continue;
+    let v = m[2];
+    if (/^"(.*)"$/.test(v)) v = v.slice(1, -1).replace(/\\n/g, '\n').replace(/\\(["\\])/g, '$1');
+    else if (/^'(.*)'$/.test(v)) v = v.slice(1, -1);
+    else v = v.replace(/\s+#.*$/, '');
+    out[m[1]] = v;
+  }
+  return out;
+}
+
+/** { values: { NAME: value }, problems: { NAME: why } } for the named credentials only. */
+function loadCredentials(spec, root) {
+  const values = {};
+  const problems = {};
+  const files = new Map();
+  for (const c of spec.credentials || []) {
+    if (c.source === 'env') {
+      if (Object.hasOwn(process.env, c.name) && process.env[c.name] !== '') values[c.name] = process.env[c.name];
+      else problems[c.name] = 'not set in the environment';
+      continue;
+    }
+    const file = path.join(root, c.source);
+    if (!files.has(file)) files.set(file, fs.existsSync(file) ? parseEnvFile(fs.readFileSync(file, 'utf8')) : null);
+    const parsed = files.get(file);
+    if (parsed === null) problems[c.name] = `${c.source} is missing in this worktree (copy it in; it is never committed)`;
+    else if (!Object.hasOwn(parsed, c.name) || parsed[c.name] === '') problems[c.name] = `no ${c.name}= line with a value in ${c.source}`;
+    else values[c.name] = parsed[c.name];
+  }
+  return { values, problems };
+}
+
+function slotEnv(spec, values, root) {
+  const env = { ...process.env, ...loadCredentials(spec, root).values, VERIFY_SLOT: values.slot };
   if (values.port) env.VERIFY_PORT = values.port;
   if (values.db) env.VERIFY_DB = values.db;
   for (const [k, t] of Object.entries(spec.env || {})) env[k] = expand(t, values);
@@ -273,7 +311,7 @@ async function launch(spec, root, entry, values) {
     shell: true,
     detached: true,
     cwd: root,
-    env: slotEnv(spec, values),
+    env: slotEnv(spec, values, root),
     stdio: ['ignore', fd, fd],
   });
   fs.closeSync(fd);
@@ -306,7 +344,7 @@ function dbSteps(spec) {
 }
 
 function dbSetup(spec, values, root, report) {
-  const env = slotEnv(spec, values);
+  const env = slotEnv(spec, values, root);
   for (const [step, command] of dbSteps(spec)) {
     const r = sh(expand(command, values), env, { cwd: root, capture: true });
     if (!r.ok) {
@@ -343,9 +381,11 @@ async function doctor(spec, root) {
   for (const f of spec.files) {
     report(fs.existsSync(path.join(root, f)), `file ${f}`, fs.existsSync(path.join(root, f)) ? '' : 'missing in this worktree (copy it in; it is never committed)');
   }
+  // Only names and sources are printed, never a value.
+  const creds = loadCredentials(spec, root);
   for (const c of spec.credentials) {
-    if (c.source === 'env') report(Object.hasOwn(process.env, c.name), `credential ${c.name}`, Object.hasOwn(process.env, c.name) ? '' : 'not set in the environment');
-    else report(fs.existsSync(path.join(root, c.source)), `credential ${c.name} (from ${c.source}, not read)`, fs.existsSync(path.join(root, c.source)) ? '' : `${c.source} is missing`);
+    const why = creds.problems[c.name];
+    report(!why, `credential ${c.name} set in ${c.source === 'env' ? 'the environment' : c.source}`, why || '');
   }
   if (failures) return finish();
 
@@ -366,7 +406,7 @@ async function doctor(spec, root) {
   if (!ports.length) report(true, `slot ${values.slot}`);
   if (failures) return finish();
 
-  const env = slotEnv(spec, values);
+  const env = slotEnv(spec, values, root);
   for (const command of spec.setup) {
     const r = sh(expand(command, values), env, { cwd: root, capture: true, timeoutMs: 20 * 60_000 });
     report(r.ok, `setup "${command}"`, r.ok ? '' : `exited ${r.code}\n${tail(r.output)}`);
@@ -422,7 +462,7 @@ async function main(argv) {
 
   const entry = await claimSlot(spec, root);
   const values = slotValues(spec, entry.slot);
-  const env = slotEnv(spec, values);
+  const env = slotEnv(spec, values, root);
 
   switch (cmd) {
     case 'env': {

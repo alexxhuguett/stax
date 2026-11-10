@@ -13,6 +13,13 @@ http
       res.end('ok');
       return;
     }
+    // Answers 200 only to the test token the helpers loaded into this app's environment.
+    if (req.url === '/whoami') {
+      const token = process.env.TEST_API_TOKEN;
+      res.statusCode = token && req.headers.authorization === `Bearer ${token}` ? 200 : 401;
+      res.end(res.statusCode === 200 ? 'test user' : 'unauthorized');
+      return;
+    }
     res.setHeader('content-type', 'text/html');
     res.end(`<h1>Orders</h1><p>database ${process.env.DB_NAME}</p>`);
   })

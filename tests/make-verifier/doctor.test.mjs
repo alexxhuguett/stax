@@ -13,6 +13,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures');
 const renderScript = path.resolve(here, '../../skills/make-verifier/scripts/render.mjs');
 const SECRET_VALUE = 'fixture-secret-value-7f3a9';
+const FAKE_TOKEN = 'fake-api-token-3c9e1d77b2';
+
+// Every file under `dir` (recursively) whose content includes `needle`.
+function filesContaining(dir, needle) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => path.join(d.parentPath ?? d.path, d.name))
+    .filter((f) => fs.readFileSync(f, 'utf8').includes(needle));
+}
 
 function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `stax-mv-${prefix}-`)));
@@ -38,7 +48,7 @@ function project(fixture, { withEnvFile = true } = {}) {
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'Start');
   // Untracked, never committed: copied into the worktree like a real test env file.
-  if (withEnvFile) fs.writeFileSync(path.join(repo, '.env.test'), `TEST_USER_EMAIL=user@example.org\nTEST_USER_PASSWORD=${SECRET_VALUE}\n`);
+  if (withEnvFile) fs.writeFileSync(path.join(repo, '.env.test'), `TEST_USER_EMAIL=user@example.org\nTEST_USER_PASSWORD=${SECRET_VALUE}\nexport TEST_API_TOKEN="${FAKE_TOKEN}"  # fake, for tests\n`);
   const env = { CLAUDE_CONFIG_DIR: tmp('config'), FIXTURE_DB_DIR: tmp('db') };
   return { repo, env, spec: path.join(fixtures, fixture, 'spec.json') };
 }
@@ -58,7 +68,7 @@ function makeVerifier(p) {
   let r = mv(p, 'render', '--spec', p.spec, '--target', settings.verify_skill, '--out', staged);
   assert.equal(r.status, 0, r.stderr);
   r = mv(p, 'diff', '--staged', staged, '--installed', settings.verify_skill_abs);
-  assert.match(r.stdout, /diff: 3 file\(s\) would change/);
+  assert.match(r.stdout, /diff: 4 file\(s\) would change/);
   r = mv(p, 'install', '--staged', staged, '--to', settings.verify_skill_abs);
   assert.equal(r.status, 0, r.stderr);
   return { settings, doctor: mv(p, 'doctor', '--skill', settings.verify_skill_abs) };
@@ -226,6 +236,45 @@ describe('web app: make-verifier end to end', () => {
     assert.ok(!fs.existsSync(path.join(p.env.FIXTURE_DB_DIR, 'example_shop_test_0.db')));
   });
 
+  test('file credentials reach the app and the drive step by name, and are written nowhere', () => {
+    const p = project('web-app');
+    const d = makeVerifier(p).doctor;
+    assert.equal(d.status, 0, d.stdout);
+    assert.match(d.stdout, /ok {3}credential TEST_API_TOKEN set in \.env\.test/);
+    git(p.repo, 'add', '.claude');
+    git(p.repo, 'commit', '-q', '-m', 'Add the verify skill');
+    const outputs = [d.stdout, d.stderr];
+    const keep = (r) => (outputs.push(r.stdout, r.stderr), r);
+
+    const bundle = keep(helpers(p, 'evidence-dir', 'ACME-12')).stdout.trim();
+    assert.equal(keep(helpers(p, 'launch')).status, 0);
+    // The drive step as the generated skill documents it: one single-quoted argument.
+    const authed = keep(helpers(p, 'exec', '--', 'curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TEST_API_TOKEN" http://127.0.0.1:$PORT/whoami'));
+    assert.equal(authed.stdout, '200', 'the token reached both the app and the drive command');
+    const anon = keep(helpers(p, 'exec', '--', 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:$PORT/whoami'));
+    assert.equal(anon.stdout, '401');
+    fs.writeFileSync(path.join(bundle, 'logs', 'api-01-whoami.txt'), `GET /whoami -> ${authed.stdout}\n`);
+    keep(helpers(p, 'env'));
+    keep(helpers(p, 'run', 'formal'));
+    keep(helpers(p, 'cleanup'));
+
+    for (const value of [FAKE_TOKEN, SECRET_VALUE]) {
+      assert.deepEqual(filesContaining(path.join(p.repo, '.claude'), value), [], 'not in any generated file');
+      assert.deepEqual(filesContaining(path.join(p.env.CLAUDE_CONFIG_DIR, 'stax'), value), [], 'not in the run folder or evidence');
+      for (const o of outputs) assert.ok(!o.includes(value), 'not in any helper output');
+    }
+  });
+
+  test('a credential missing from its file fails the doctor by name', () => {
+    const p = project('web-app');
+    fs.writeFileSync(path.join(p.repo, '.env.test'), 'TEST_USER_EMAIL=user@example.org\nTEST_USER_PASSWORD=\n');
+    const d = makeVerifier(p).doctor;
+    assert.equal(d.status, 1);
+    assert.match(d.stdout, /FAIL credential TEST_USER_PASSWORD set in \.env\.test: no TEST_USER_PASSWORD= line with a value in \.env\.test/);
+    assert.match(d.stdout, /FAIL credential TEST_API_TOKEN set in \.env\.test: no TEST_API_TOKEN= line/);
+    assert.match(d.stdout, /ok {3}credential TEST_USER_EMAIL set in \.env\.test/);
+  });
+
   test('two worktrees of one project get different slots, ports and databases', () => {
     const p = project('web-app');
     assert.equal(makeVerifier(p).doctor.status, 0);
@@ -233,7 +282,8 @@ describe('web app: make-verifier end to end', () => {
     git(p.repo, 'commit', '-q', '-m', 'Add the verify skill');
     const second = path.join(path.dirname(p.repo), 'second');
     git(p.repo, 'worktree', 'add', '-q', second);
-    fs.writeFileSync(path.join(second, '.env.test'), 'TEST_USER_EMAIL=user@example.org\n');
+    // Copied in, as worktree.copy does for every ticket worktree.
+    fs.copyFileSync(path.join(p.repo, '.env.test'), path.join(second, '.env.test'));
     const envOf = (cwd) => Object.fromEntries(run(process.execPath, ['.claude/skills/verify/helpers.mjs', 'env'], { cwd, env: p.env }).stdout.trim().split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)));
     const a = envOf(p.repo);
     const b = envOf(second);
