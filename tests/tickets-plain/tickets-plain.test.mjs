@@ -634,3 +634,349 @@ describe('lock file', () => {
     assert.ok(!fs.existsSync(lockOf(dir, 'T2')), 'removed on failure too');
   });
 });
+
+// ---------------------------------------------------------------------------
+// T05: follow-ups from the T04, T11 and T18 verifications
+
+const SHA = '3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
+
+// A copy of the script and its lib/ in a temp scripts/ folder, so a test can put a fake
+// evidence validator next to it (or leave it out) without touching the repo.
+function scriptCopy({ validator }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-tickets-script-'));
+  const scripts = path.join(root, 'scripts');
+  fs.mkdirSync(scripts);
+  fs.copyFileSync(script, path.join(scripts, 'tickets-plain.mjs'));
+  fs.cpSync(path.resolve(here, '../../scripts/lib'), path.join(scripts, 'lib'), { recursive: true });
+  if (validator) fs.writeFileSync(path.join(scripts, 'evidence.mjs'), validator);
+  return path.join(scripts, 'tickets-plain.mjs');
+}
+
+// Fake validator: records its arguments, fails on a verdict.md containing BROKEN, and
+// otherwise prints summary.txt from the verdict's folder, as `evidence.mjs validate` prints
+// the summary.
+const FAKE_VALIDATOR = `import fs from 'node:fs';
+import path from 'node:path';
+const [cmd, file] = process.argv.slice(2);
+fs.writeFileSync(new URL('./calls.txt', import.meta.url), JSON.stringify(process.argv.slice(2)));
+if (cmd !== 'validate') process.exit(2);
+const text = fs.readFileSync(file, 'utf8');
+if (text.includes('BROKEN')) {
+  process.stdout.write(file + ':12: error: missing section "## Not verified"\\n');
+  process.exit(1);
+}
+process.stdout.write(fs.readFileSync(path.join(path.dirname(file), 'summary.txt'), 'utf8'));
+`;
+
+// A run folder with evidence/<id>/<sha>/verdict.md and the summary the fake prints.
+function bundle(id, { verdict = 'pass', round = 1, summaryLines = null, extra = '' } = {}) {
+  const runFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-run-'));
+  const dir = path.join(runFolder, 'evidence', id, SHA);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'verdict.md'),
+    `---\nticket: ${id}\ncommit: "${SHA}"\nround: ${round}\nverdict: ${verdict}\n---\n\n## Header\n${extra}\n`);
+  const lines = summaryLines ?? [
+    `${id} ${verdict} on ${SHA.slice(0, 7)} (round ${round}, 48 min)`,
+    'Done when: 1 pass, 0 fail, 0 not verified, 0 taste',
+    'Formal: 12 pass, 0 fail',
+    'Tampering: clean',
+    `Bundle: evidence/${id}/${SHA}/`,
+  ];
+  fs.writeFileSync(path.join(dir, 'summary.txt'), `${lines.join('\n')}\n`);
+  return { file: path.join(dir, 'verdict.md'), pointer: `evidence/${id}/${SHA}/` };
+}
+
+function runWith(scriptPath, dir, ...args) {
+  const r = spawnSync(process.execPath, [scriptPath, '--dir', dir, ...args], { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+function runWithAsync(scriptPath, dir, ...args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [scriptPath, '--dir', dir, ...args]);
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
+}
+
+describe('attach-evidence (scope 1)', () => {
+  test('--help lists attach-evidence', () => {
+    const r = spawnSync(process.execPath, [script, '--help'], { encoding: 'utf8' });
+    assert.match(r.stdout, /^ {2}attach-evidence/m);
+  });
+
+  test('validated verdict: verdict line and summary in one locked write, actor recorded', () => {
+    const tp = scriptCopy({ validator: FAKE_VALIDATOR });
+    const dir = board();
+    const b = bundle('T12');
+    const beforeText = read(dir, 'T12');
+    const r = runWith(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.pointer, b.pointer);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(tp), 'calls.txt'), 'utf8')), ['validate', b.file]);
+    const after = read(dir, 'T12');
+    assert.ok(rawBody(after).startsWith(rawBody(beforeText)), 'body only appended to');
+    const added = rawBody(after).slice(rawBody(beforeText).length);
+    assert.match(added, new RegExp(`^- \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\dZ verdict: pass, round 1; bundle evidence/T12/${SHA}/ \\(by coordinator\\)\\n`));
+    assert.ok(added.endsWith(`  T12 pass on 3f2a9c1 (round 1, 48 min)\n  Done when: 1 pass, 0 fail, 0 not verified, 0 taste\n  Formal: 12 pass, 0 fail\n  Tampering: clean\n  Bundle: evidence/T12/${SHA}/\n`), added);
+    assert.equal(added.split('\n').length, 7, 'one verdict line, five summary lines, final newline');
+    const got = runJson(dir, 'get', 'T12');
+    assert.equal(got.milestones[got.milestones.length - 1].summary.length, 5);
+    assert.deepEqual(data(dir, 'T12'), parseFrontmatter(beforeText).data, 'frontmatter unchanged');
+    assert.ok(!fs.existsSync(path.join(dir, 'T12.lock')));
+  });
+
+  test('a missing validator fails with "validator missing" and leaves the ticket unchanged', () => {
+    const tp = scriptCopy({ validator: null });
+    const dir = board();
+    const b = bundle('T12');
+    const before = read(dir, 'T12');
+    const r = runWith(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /validator missing: .*evidence\.mjs/);
+    assert.equal(read(dir, 'T12'), before);
+  });
+
+  test('an invalid verdict.md fails with the validator output; ticket unchanged', () => {
+    const tp = scriptCopy({ validator: FAKE_VALIDATOR });
+    const dir = board();
+    const b = bundle('T12', { extra: 'BROKEN' });
+    const before = read(dir, 'T12');
+    const r = runWith(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /verdict\.md is not valid/);
+    assert.match(r.stderr, /missing section "## Not verified"/);
+    assert.equal(read(dir, 'T12'), before);
+  });
+
+  test('a summary over 15 lines is refused', () => {
+    const tp = scriptCopy({ validator: FAKE_VALIDATOR });
+    const dir = board();
+    const lines = ['T12 pass on 3f2a9c1 (round 1, 48 min)', ...Array.from({ length: 15 }, (_, i) => `Taste ${i + 1}: x`)];
+    const b = bundle('T12', { summaryLines: lines });
+    const before = read(dir, 'T12');
+    const r = runWith(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /summary has 16 lines; at most 15/);
+    assert.equal(read(dir, 'T12'), before);
+  });
+
+  test('inconsistent inputs are refused: verdict, ticket, pointer, state, actor', () => {
+    const tp = scriptCopy({ validator: FAKE_VALIDATOR });
+    const dir = board();
+    const b = bundle('T12');
+    const cases = [
+      [['T12', 'fail', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator'], 1, /verdict "fail" does not match verdict\.md \(pass\)/],
+      [['T12', 'maybe', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator'], 2, /verdict must be pass or fail/],
+      [['T12', 'pass', '--verdict-file', b.file, '--bundle', `evidence/T12/${'0'.repeat(40)}/`, '--actor', 'coordinator'], 1, /bundle pointer/],
+      [['T12', 'pass', '--verdict-file', b.file, '--bundle', `/abs/evidence/T12/${SHA}/`, '--actor', 'coordinator'], 1, /bundle pointer/],
+      [['T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer], 2, /--actor is required/],
+      [['T12', 'pass', '--bundle', b.pointer, '--actor', 'coordinator'], 2, /--verdict-file is required/],
+      [['T12', 'pass', '--verdict-file', b.file, '--actor', 'coordinator'], 2, /--bundle is required/],
+    ];
+    const before = read(dir, 'T12');
+    for (const [args, status, re] of cases) {
+      const r = runWith(tp, dir, 'attach-evidence', ...args);
+      assert.equal(r.status, status, `${args.join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, re);
+    }
+    const other = bundle('T4');
+    let r = runWith(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', other.file, '--bundle', other.pointer, '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /verdict\.md names ticket "T4", not "T12"/);
+    assert.equal(read(dir, 'T12'), before);
+    // T4 is in progress, not verifying.
+    const beforeT4 = read(dir, 'T4');
+    r = runWith(tp, dir, 'attach-evidence', 'T4', 'pass', '--verdict-file', other.file, '--bundle', other.pointer, '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /T4\.md: attach-evidence needs state "verifying", the ticket is "in progress"/);
+    assert.equal(read(dir, 'T4'), beforeT4);
+  });
+
+  test('a busy lock fails with "lock busy" and the ticket unchanged', async () => {
+    const tp = scriptCopy({ validator: FAKE_VALIDATOR });
+    const dir = board();
+    const b = bundle('T12');
+    fs.writeFileSync(path.join(dir, 'T12.lock'), `coordinator ${tsSec(Date.now())}\n`);
+    const before = read(dir, 'T12');
+    const r = await runWithAsync(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 't/X-live');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /T12\.lock: lock busy after retry/);
+    assert.equal(read(dir, 'T12'), before);
+  });
+
+  test('the repo script looks for scripts/evidence.mjs next to itself', () => {
+    const dir = board();
+    const b = bundle('T12');
+    const r = run(dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 'coordinator');
+    if (fs.existsSync(path.resolve(here, '../../scripts/evidence.mjs'))) {
+      assert.doesNotMatch(r.stderr, /validator missing/);
+    } else {
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /validator missing/);
+    }
+  });
+});
+
+describe('create a parent ticket (scope 2)', () => {
+  function parentBrief(dir, body = '## Goal\nShip the thing.\n\n## Children\nWave 1: T1.\n\n## Done when\n1. Every child is merged.\n') {
+    const f = path.join(dir, '.parent-brief');
+    fs.writeFileSync(f, body);
+    return f;
+  }
+
+  test('--parent-ticket writes a parent with no parent key that follows the Parents table', () => {
+    const dir = board();
+    const out = runJson(dir, 'create', '--parent-ticket', '--prefix', 'P', '--title', 'A new plan', '--wave', '0',
+      '--size', 'L', '--risk', 'normal', '--taste', 'false', '--body-file', parentBrief(dir));
+    assert.equal(out.id, 'P3');
+    const t = runJson(dir, 'get', 'P3');
+    assert.ok(!Object.hasOwn(t.frontmatter, 'parent'));
+    assert.equal(t.frontmatter.state, 'proposed');
+    assert.match(t.milestones[0].line, / proposed$/, 'no actor given: no (by ...) suffix');
+    assert.match(run(dir, 'claim', 'P3', '--holder', 't/x').stderr, /parent ticket, which is never claimed/);
+    runJson(dir, 'set-state', 'P3', 'approved', '--actor', 'owner');
+    runJson(dir, 'set-state', 'P3', 'in progress', '--actor', 'coordinator');
+    assert.ok(!runJson(dir, 'find-ready').ready.some((x) => x.id === 'P3'));
+  });
+
+  test('a parent brief needs ## Children; --parent and --parent-ticket exclude each other; one is required', () => {
+    const dir = board();
+    const common = ['--title', 'x', '--wave', '0', '--size', 'S', '--risk', 'normal', '--taste', 'false'];
+    let r = run(dir, 'create', '--parent-ticket', ...common, '--body-file', parentBrief(dir, '## Goal\nG.\n\n## Done when\n1. x\n'));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /a parent ticket needs a "## Children" section/);
+    r = run(dir, 'create', '--parent-ticket', '--parent', 'P1', ...common, '--body-file', parentBrief(dir));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--parent and --parent-ticket/);
+    r = run(dir, 'create', ...common, '--body-file', parentBrief(dir));
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /create needs --parent <id> for a child, or --parent-ticket for a parent/);
+    assert.ok(!fs.existsSync(path.join(dir, 'T17.md')));
+  });
+
+  test('the actor is optional on create; when given it is recorded, when malformed it fails', () => {
+    const dir = board();
+    const brief = path.join(dir, '.brief');
+    fs.writeFileSync(brief, '## Goal\nG.\n\n## Done when\n1. x\n');
+    const common = ['--title', 'x', '--wave', '1', '--parent', 'P1', '--size', 'S', '--risk', 'normal', '--taste', 'false', '--body-file', brief];
+    const a = runJson(dir, 'create', ...common);
+    assert.match(runJson(dir, 'get', a.id).milestones[0].line, / proposed$/);
+    assert.equal(run(dir, 'create', '--actor', 'has space', ...common).status, 2);
+  });
+});
+
+describe('claim fields on state changes (scope 3)', () => {
+  test('blocked -> approved clears the claim fields, so the ticket can be claimed afresh', () => {
+    const dir = board();
+    runJson(dir, 'set-state', 'T14', 'approved', '--actor', 'coordinator');
+    const d = data(dir, 'T14');
+    assert.equal(d.state, 'approved');
+    for (const k of ['claimed_by', 'claimed_at', 'heartbeat_at', 'lease_until', 'blocked_reason']) assert.ok(!Object.hasOwn(d, k), `${k} cleared`);
+    assert.equal(runJson(dir, 'claim', 'T14', '--holder', 't/T14-new').result, 'claimed');
+  });
+
+  test('blocked -> dropped clears the claim fields', () => {
+    const dir = board();
+    runJson(dir, 'close', 'T14', 'dropped', '--actor', 'owner');
+    assert.ok(!Object.hasOwn(data(dir, 'T14'), 'claimed_by'));
+  });
+
+  test('in progress -> blocked keeps the claim, so blocked -> in progress resumes the same holder', () => {
+    const dir = board();
+    runJson(dir, 'set-state', 'T4', 'blocked', '--actor', 'coordinator', '--reason', 'question');
+    assert.equal(data(dir, 'T4').claimed_by, 't/X-live');
+    runJson(dir, 'set-state', 'T4', 'in progress', '--actor', 'coordinator');
+    assert.equal(data(dir, 'T4').claimed_by, 't/X-live');
+  });
+
+  test('a move to in progress without claim fields is refused: claim first (all-or-none kept)', () => {
+    const dir = board();
+    runJson(dir, 'set-state', 'T2', 'blocked', '--actor', 'coordinator', '--reason', 'question');
+    const before = read(dir, 'T2');
+    const r = run(dir, 'set-state', 'T2', 'in progress', '--actor', 'coordinator');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /T2\.md: "blocked" -> "in progress" needs an existing claim/);
+    assert.equal(read(dir, 'T2'), before);
+  });
+});
+
+describe('who renews a lease (scope 4)', () => {
+  test('a milestone logged by the coordinator on a dead worker\'s ticket leaves it stale', () => {
+    const dir = board();
+    const out = runJson(dir, 'log', 'T11', 'decision', 'scope narrowed', '--actor', 'coordinator');
+    assert.equal(out.lease_renewed, false);
+    assert.ok(runJson(dir, 'stale').stale.some((s) => s.id === 'T11'));
+  });
+
+  test('a milestone logged by someone else on a live claim leaves the lease as it was', () => {
+    const dir = board();
+    runJson(dir, 'log', 'T4', 'decision', 'x', '--actor', 'coordinator');
+    assert.equal(data(dir, 'T4').heartbeat_at, '2026-11-10T09:00Z');
+    assert.equal(data(dir, 'T4').lease_until, '2999-01-01T00:00Z');
+  });
+});
+
+describe('milestone words (scope 5)', () => {
+  test('log accepts decision and every listed word, and rejects ad-hoc words', () => {
+    const dir = board();
+    const words = ['claimed', 'built', 'verifying', 'verdict', 'merged', 'blocked', 'paused', 'resumed', 'dropped',
+      'proposed', 'approved', 'in progress', 'taste pending', 'pr', 'decision'];
+    for (const w of words) runJson(dir, 'log', 'T10', w, 'note', '--actor', 'coordinator');
+    assert.match(read(dir, 'T10'), / decision: note \(by coordinator\)\n$/);
+    for (const w of ['scope amended', 'brief amended', 'heartbeat']) {
+      const r = run(dir, 'log', 'T10', w, 'x', '--actor', 'coordinator');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, new RegExp(`unknown milestone "${w}" \\(allowed: claimed, .*, decision\\)`));
+    }
+  });
+});
+
+describe('in progress with no claim fields (scope 6)', () => {
+  const noClaim = (dir) => fs.writeFileSync(path.join(dir, 'T10.md'), read(dir, 'T10').replace('state: approved', 'state: in progress'));
+
+  test('stale lists it under no_claim, never as stale, at any time', () => {
+    const dir = board();
+    noClaim(dir);
+    const out = runJson(dir, 'stale', '--at', '3000-01-01T00:00Z');
+    assert.deepEqual(out.no_claim, ['T10']);
+    assert.ok(!out.stale.some((s) => s.id === 'T10'));
+  });
+
+  test('claim takes it over at once, naming that there was no previous claim', () => {
+    const dir = board();
+    noClaim(dir);
+    const out = runJson(dir, 'claim', 'T10', '--holder', 't/T10-x');
+    assert.equal(out.result, 'takeover');
+    assert.match(read(dir, 'T10'), /claimed: t\/T10-x, takeover, no previous claim\n$/);
+    assert.deepEqual(runJson(dir, 'stale', '--at', '3000-01-01T00:00Z').no_claim, []);
+  });
+});
+
+describe('lock busy on every writing verb (scope 7)', () => {
+  test('heartbeat, set-state, log, link-pr, close and release fail with "lock busy" while the lock is held', async () => {
+    const writes = [
+      ['heartbeat', 'T4', '--holder', 't/X-live'],
+      ['set-state', 'T4', 'verifying', '--actor', 't/X-live'],
+      ['log', 'T4', 'built', 'x', '--actor', 't/X-live'],
+      ['link-pr', 'T4', 't/X-live', '--actor', 't/X-live'],
+      ['close', 'T4', 'dropped', '--actor', 'owner'],
+      ['release', 'T4', '--actor', 'coordinator'],
+    ];
+    // In parallel, one board each, so the six 5-second waits overlap.
+    const results = await Promise.all(writes.map(async (args) => {
+      const dir = board();
+      fs.writeFileSync(path.join(dir, 'T4.lock'), `coordinator ${tsSec(Date.now())}\n`);
+      const before = read(dir, 'T4');
+      const r = await runAsync(dir, ...args);
+      return { args, r, unchanged: read(dir, 'T4') === before };
+    }));
+    for (const { args, r, unchanged } of results) {
+      assert.equal(r.status, 1, args.join(' '));
+      assert.match(r.stderr, /T4\.lock: lock busy after retry \(held by coordinator since /, args.join(' '));
+      assert.ok(unchanged, `${args[0]} changed the ticket`);
+    }
+  });
+});

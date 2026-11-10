@@ -20,32 +20,51 @@ improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, staleness,
 |---|---|---|---|
 | `find ready` | optional `parent` | ready children in order (`tickets.md`, States and Parents): id, title, wave, owns, surface; never a parent ticket | tracker unreachable; a ticket is malformed |
 | `get` | `id` | the full ticket: frontmatter fields, body, milestone lines | not found; malformed |
-| `create` | title, wave, parent, owns, blocked_by, size, risk, taste, surface?, brief body | new id; state is always `proposed` | a W2 brief field is missing |
+| `create` | title, wave, parent id **or** parent-ticket, owns, blocked_by, size, risk, taste, surface?, brief body, actor? | new id; state is always `proposed` | a W2 brief field is missing; neither or both of parent id and parent-ticket; a parent brief without `## Children`; the parent id or a blocker has no ticket; the id exists; actor malformed |
 | `claim` | `id`, holder | the lease: holder, claimed_at, lease_until | not ready and lease not expired; a parent ticket; live claim by another holder; lock busy after retry |
-| `heartbeat` | `id`, holder | new `lease_until` | holder is not the current claimant (the worker has lost the claim and stops) |
-| `set state` | `id`, state, actor, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` (the child table, or the parent table for a ticket with no `parent`); actor missing or malformed |
-| `log milestone` | `id`, milestone, detail, actor | the appended line | unknown milestone; actor missing or malformed |
-| `attach evidence` | `id`, bundle path, summary (≤15 lines) | the pointer as stored | summary over 15 lines; bundle has no valid `verdict.md` |
-| `link PR` | `id`, PR URL or branch, actor | stored link | ticket not found; actor missing or malformed |
-| `close` | `id`, outcome (`merged` or `dropped`), actor | final state | transition not allowed; actor missing or malformed |
-| `stale` | ticket folder or tracker; time to evaluate at (UTC timestamp, default now) | every child ticket in `in progress` whose lease has expired at that time: id, holder (`claimed_by`), `heartbeat_at`, `lease_until`; an empty list when there are none | tracker or folder unreachable; a ticket is malformed; the time is not a valid UTC timestamp |
+| `heartbeat` | `id`, holder | new `lease_until` | holder is not the current claimant (the worker has lost the claim and stops); ticket not `in progress`; lock busy after retry |
+| `set state` | `id`, state, actor, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` (the child table, or the parent table for a ticket with no `parent`); a move to `in progress` on a ticket with no claim fields; actor missing or malformed; lock busy after retry |
+| `log milestone` | `id`, milestone, detail, actor | the appended line | milestone not in the `tickets.md` list; detail over one line; actor missing or malformed; lock busy after retry |
+| `attach evidence` | `id`, verdict (`pass`/`fail`), path to `verdict.md`, bundle pointer, actor | the pointer as stored | validator missing; `verdict.md` invalid; summary over 15 lines; verdict, ticket or commit disagree with `verdict.md`; ticket not `verifying`; actor missing or malformed; lock busy after retry |
+| `link PR` | `id`, PR URL or branch, actor | stored link | ticket not found; actor missing or malformed; lock busy after retry |
+| `close` | `id`, outcome (`merged` or `dropped`), actor | final state | transition not allowed; actor missing or malformed; lock busy after retry |
+| `stale` | ticket folder or tracker; time to evaluate at (UTC timestamp, default now) | every child ticket in `in progress` whose lease has expired at that time: id, holder (`claimed_by`), `heartbeat_at`, `lease_until`; an empty list when there are none; separately, `no_claim`: the ids of `in progress` children with no claim fields | tracker or folder unreachable; a ticket is malformed; the time is not a valid UTC timestamp |
 
 Notes:
-- **Actor** (W3, P5): `set state`, `log milestone`, `link PR` and `close` take the actor
-  making the write, in the holder format of `tickets.md` (a worker's branch,
+- **Actor** (W3, P5): `set state`, `log milestone`, `attach evidence`, `link PR` and
+  `close` require the actor making the write; on `create` it is optional and recorded
+  when given. The actor is given in the holder format of `tickets.md` (a worker's branch,
   `coordinator` or `owner`). It is used for the lock file and recorded on the milestone
   line the write appends (`tickets.md`, Actors). The adapter enforces the allowed
   transitions, not identity: the "Who" column of `tickets.md` is a rule for agents,
   checked by the verifier and the coordinator, not authentication.
-- `log milestone` also renews the lease of the ticket's holder. After each push of the
-  ticket branch the worker calls `heartbeat` (W3 counts pushes as heartbeats).
+- **Who renews a lease** (W3): only a write by the lease holder. `claim` and `heartbeat`
+  by the holder renew it, and so does `log milestone` when its actor is the holder and
+  the ticket is `in progress`. A milestone logged by anyone else, such as the
+  coordinator recording a `decision`, never renews it, so `stale` still finds a dead
+  worker. The one exception is a resume (`set state` back to `in progress`, below).
+  After each push of the ticket branch the worker calls `heartbeat` (W3 counts pushes
+  as heartbeats).
+- **Lock busy** (W3): every verb that writes a ticket (`claim`, `heartbeat`, `set
+  state`, `log milestone`, `attach evidence`, `link PR`, `close`) waits for the
+  ticket's lock and fails with "lock busy after retry", leaving the ticket unchanged,
+  when the lock stays held (`tickets.md`, Claiming). `create` writes a new ticket and
+  takes no lock.
+- **Claim fields on state changes** (W3, P5): a move to `approved`, `merged`, `taste
+  pending` or `dropped` clears the claim fields from any state; a move to `in progress`
+  other than through `claim` needs existing claim fields and is refused without them
+  (move to `approved` and `claim` instead) (`tickets.md`, Claiming, item 9).
+- `create` with parent-ticket makes a parent ticket (no `parent`), following the
+  Parents table of `tickets.md`.
 - `claim` re-run by the current holder renews the lease and succeeds.
 - `set state` back to `in progress` (from `paused`, `blocked`, or `verifying` for a fix
   round) renews the lease in the same write, so `stale` never lists a ticket that has
   just resumed (W3, `tickets.md`, Claiming).
-- `attach evidence` for plain files writes the summary under a `verdict` milestone line
-  and points to the bundle in the run folder; the bundle and its screenshots are never
-  committed. A tracker with attachments also gets the key screenshots (decision
+- `attach evidence` validates `verdict.md` with the evidence validator
+  (`scripts/evidence.mjs validate`; "validator missing" when it is absent), then for
+  plain files writes the `verdict` milestone line and the validator's summary under it
+  in one locked write, pointing to the bundle in the run folder; the bundle and its
+  screenshots are never committed. A tracker with attachments also gets the key screenshots (decision
   2026-11-10, "Plain-files tickets: evidence, readiness, location").
 - `find ready` counts a `taste pending` blocker as merged, except for a dependent with the
   same `surface`; a dependent of a `dropped` blocker is not ready and the coordinator
@@ -53,14 +72,16 @@ Notes:
 - Plain files: every ticket verb runs through the tickets script against the main
   checkout's tickets folder, also when called from a ticket worktree; workers never
   commit ticket files on their own branches (`tickets.md`, Location).
-- `claim` on an `in progress` ticket with an expired lease is a takeover; only the
-  coordinator starts one, after deciding the old worker is not running (`tickets.md`,
-  Staleness).
+- `claim` on an `in progress` ticket with an expired lease, or with no claim fields at
+  all, is a takeover; only the coordinator starts one, after deciding the old worker is
+  not running (`tickets.md`, Staleness and Claiming, item 10).
 - `stale` decides only "lease expired" (`state: in progress` and the evaluation time is
   after `lease_until`); it never says a worker has stopped. The coordinator decides "not
   running" from its own view of the workers it launched, and only then starts a takeover
   (W3, `tickets.md`, Staleness). `stale` reads only; it changes no ticket and takes no
-  lock. It never lists a parent, `paused`, `verifying` or `blocked` ticket.
+  lock. It never lists a parent, `paused`, `verifying` or `blocked` ticket. An `in
+  progress` child with no claim fields has no lease, so it is never in the stale list;
+  `stale` reports it under `no_claim` for the coordinator to handle the same way.
 - Emulating an atomic claim: a lock file (plain files) or assign-then-re-read (a tracker
   without atomic updates); if the re-read shows another holder, the claim failed.
 

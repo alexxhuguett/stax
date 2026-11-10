@@ -97,9 +97,9 @@ A `dropped` blocker never counts. The coordinator moves the dependent to `blocke
 | in progress → approved | coordinator ("stop <ticket>") | worker stopped, claim released |
 | any except merged → dropped | owner, or coordinator with the owner's OK | |
 
-Any other transition is rejected. Leaving `in progress`, `verifying` or `paused` for
-`approved`, `merged`, `taste pending` or `dropped` clears the claim fields. The table
-above is for child tickets; a parent ticket has its own, shorter table (Parents).
+Any other transition is rejected. What a transition does to the claim fields is in
+Claiming, item 9. The table above is for child tickets; a parent ticket has its own,
+shorter table (Parents).
 
 **The script enforces the transitions, not identity** (W3, P5). It rejects any
 transition not in the table, whatever the actor (Claiming, Actors). It does not check
@@ -119,10 +119,12 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    `fs.openSync(path, 'wx')`; fails if it exists). It holds exactly one line,
    `<holder> <timestamp>\n`, the timestamp in UTC with seconds (`2026-11-10T09:05:12Z`);
    for a write other than `claim` and `heartbeat`, `<holder>` is that write's actor.
-   Every frontmatter write (claim, heartbeat, set state, log milestone, link PR, close)
-   takes the lock, re-reads the ticket file, checks, writes the file, and removes the
-   lock, also on failure. The work
-   inside the lock takes well under a second.
+   Every write to an existing ticket (claim, heartbeat, set state, log milestone,
+   attach evidence, link PR, close) takes the lock, re-reads the ticket file, checks,
+   writes the file, and removes the lock, also on failure. The work inside the lock
+   takes well under a second (`attach evidence` runs the verdict validator before it
+   takes the lock). `create` takes no lock: it writes a new file with exclusive create
+   and fails if the id exists.
 3. **Lock age** is now minus the timestamp inside the lock file, not the file's mtime
    (sync tools and copies change mtimes). A lock whose content is empty or malformed (a
    writer crashed between create and write) is aged by its mtime instead.
@@ -143,9 +145,11 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    few milliseconds, so it is accepted rather than closed.
 5. **Retry:** when the lock exists and is not abandoned, retry every 200 ms for at most
    5 seconds in all, then fail loudly with "lock busy" naming the holder and timestamp
-   read from the lock (`claim` fails with "lock busy after retry", `verbs.md`).
+   read from the lock. Every writing verb fails this way ("lock busy after retry",
+   `verbs.md`) and leaves the ticket unchanged.
 6. **Claim:** allowed when the ticket is ready, or when it is `in progress` and its lease
-   has expired (see Staleness). Sets the claim fields, `state: in progress` and appends a
+   has expired (see Staleness), or when it is `in progress` with no claim fields at all
+   (item 10). Sets the claim fields, `state: in progress` and appends a
    `claimed` milestone. A claim on an expired lease is a takeover, and its milestone names
    the previous holder and when the lease expired (`claimed: t/ACME-12-search-box,
    takeover from t/ACME-12-search-box, lease expired 2026-11-10T11:20Z`); a worker
@@ -154,29 +158,57 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    succeeds. After writing, the claim re-reads the file and fails if `claimed_by` is not
    its holder.
 7. **Lease and heartbeat:** every heartbeat sets `heartbeat_at` to now and `lease_until`
-   to now + 1 hour. W3 counts three things as heartbeats, and each renews the lease:
-   - logging a milestone (`log milestone` renews the holder's lease in the same write);
+   to now + 1 hour. **Only a write by the lease holder renews the lease** (W3: the
+   heartbeat is the worker's sign of life). W3 counts three things as heartbeats, and
+   each renews the lease when the holder sends it:
+   - logging a milestone: `log milestone` whose actor is `claimed_by`, on an `in
+     progress` ticket, renews the lease in the same write. A milestone logged by anyone
+     else (the coordinator, the owner) never renews it, so `stale` still finds a dead
+     worker;
    - pushing the ticket branch: the worker calls `heartbeat` right after each push (a
      tracker adapter that sees pushes itself may count them directly);
    - the light heartbeat, about every 15 minutes during long steps (sent by the
      heartbeat hook or the worker).
    A heartbeat by the current holder succeeds even after `lease_until` has passed, as long
    as nobody has taken the claim over; a heartbeat by anyone else fails, and that worker
-   has lost the claim and stops.
+   has lost the claim and stops. `heartbeat` needs `state: in progress`. The one write by
+   someone other than the holder that renews the lease is a resume (item 8), because
+   the coordinator has just restarted the worker.
 8. **Resuming renews the lease** (W3): every transition back to `in progress` (from
    `paused`, from `blocked`, or from `verifying` for a fix round) sets `heartbeat_at` to
    now and `lease_until` to now + 1 hour in the same write, so a resumed ticket is never
    stale on arrival, however long it waited.
+9. **Claim fields on state changes** (W3, P5): a move to `approved`, `merged`,
+   `taste pending` or `dropped` clears the claim fields, **whatever state it leaves**
+   (including `blocked` → `approved`, so a released or unblocked ticket is claimed
+   afresh). `blocked`, `verifying` and `paused` keep the claim, so the same holder
+   resumes. A move to `in progress` other than through `claim` **requires existing
+   claim fields**: the script refuses it on a ticket with none (for example `approved` →
+   `blocked` → `in progress`) and says to move it to `approved` and `claim` it. It never
+   fills the claim in the same write, so claim fields stay all present or all absent and
+   every holder is named by a `claimed` milestone.
+10. **`in progress` with no claim fields** (a ticket set by hand, outside the script):
+    it has no lease, so nothing can expire. `stale` never lists it as stale; it reports
+    it separately as `no_claim` (Staleness). `claim` treats it as having no live claim:
+    any holder's claim succeeds at once as a takeover, and its milestone says so
+    (`claimed: t/ACME-12-search-box, takeover, no previous claim`). As with every
+    takeover, only the coordinator starts one, by launching the worker that claims.
 
 ### Actors (W3, P5)
-`set state`, `log milestone`, `link PR` and `close` each take an **actor** input in the
-holder format above (`verbs.md`): the worker's branch, `coordinator` or `owner`. The
-actor is written into the lock file for that write and recorded with the change: each of
-these writes appends one milestone line (the state name for `set state`, the milestone
-for `log milestone`, `pr` for `link PR`, `merged` or `dropped` for `close`), and that
-line ends with ` (by <actor>)` (Milestone log). A missing or malformed actor fails the
-write. The actor is recorded, not authenticated: the script does not compare it with
-`claimed_by` or the "Who" column (States).
+`set state`, `log milestone`, `attach evidence`, `link PR` and `close` each take a
+required **actor** input in the holder format above (`verbs.md`): the worker's branch,
+`coordinator` or `owner`. The actor is written into the lock file for that write and
+recorded with the change: each of these writes appends one milestone line (the state
+name for `set state`, with the reason as its detail when one is given; the milestone for
+`log milestone`; `verdict` for `attach evidence`; `pr` for `link PR`; `merged` or
+`dropped` for `close`), and that line ends with ` (by <actor>)` (Milestone log). A
+missing or malformed actor fails the write. The actor is recorded, not authenticated:
+the script does not compare it with `claimed_by` or the "Who" column (States), except to
+decide whether a `log milestone` renews the lease (Claiming, item 7).
+
+On `create` the actor is **optional** (P5: `create` is open to anyone, including agent
+findings): when given it must be in the holder format and the `proposed` line ends with
+` (by <actor>)`; when left out the line has no suffix.
 
 ### Staleness (W3)
 W3 makes a claim stale only when **both** hold: no heartbeat for the lease time **and**
@@ -194,21 +226,53 @@ parties:
   only the tickets the coordinator gave them.
 - Paused, verifying and blocked tickets are never stale, and the script never lists
   them. When one goes back to `in progress`, its lease starts fresh (Claiming, item 8).
+- An `in progress` child with **no claim fields** has no lease to judge. `stale` lists
+  its id under `no_claim`, apart from the stale list, at any evaluation time. The
+  coordinator treats it like a stale ticket: if no worker of its own is on it, it
+  launches one, whose `claim` takes it over (Claiming, item 10).
 
 ## Milestone log
 One line per milestone: `- <date or timestamp> <milestone>[: <detail>][ (by <actor>)]`.
-The ` (by <actor>)` suffix is written by `set state`, `log milestone`, `link PR` and
-`close` (Actors); lines without it (`claim`, which names its holder in the detail, and
-lines written by hand) are still valid.
-Milestones: `claimed`, `built`, `verifying`, `verdict`, `merged`, `blocked`, `paused`,
-`resumed`, `dropped`, plus the state names `proposed`, `approved`, `in progress`,
-`taste pending`, and `pr` (link PR). Detail is free text on the same line.
+The ` (by <actor>)` suffix is written by `set state`, `log milestone`, `attach
+evidence`, `link PR`, `close` and `create` when given an actor (Actors); lines without it
+(`claim`, which names its holder in the detail, and lines written by hand) are still
+valid.
+
+**Milestone words** (W3). This is the complete list; `log milestone` accepts exactly
+these and rejects any other word:
+
+| Milestone | Written by | Meaning |
+|---|---|---|
+| `proposed`, `approved`, `in progress`, `verifying`, `merged`, `taste pending`, `blocked`, `paused`, `dropped` | `create`, `set state`, `close`, or `log milestone` | the state of that name (W3) |
+| `claimed` | `claim` | a claim or a takeover; detail names the holder (and the previous one on a takeover) |
+| `resumed` | `set state` paused → in progress | work continues from the branch (W6) |
+| `built` | worker, `log milestone` | the branch is pushed; detail names the commit |
+| `verdict` | `attach evidence` | the verifier's verdict, its summary below it |
+| `pr` | `link PR` | the PR URL or branch |
+| `decision` | coordinator, `log milestone` | a scope or brief change, or another decision about the ticket, recorded by the coordinator; detail says what changed |
+
+`decision` replaces ad-hoc words such as `scope amended` or `brief amended`. Older lines
+that use such words stay as they are (the log is append-only), but no new line may.
+Detail is free text on the same line.
 
 **Attach evidence (plain files):** the ≤15-line verdict summary goes into the ticket's
 milestone log, with a pointer to the full bundle in the run folder. The bundle itself is
 never committed. The summary lines follow the `verdict` line, indented by two spaces; the
 pointer is relative to the project's run folder (`run-folder.md`). Summary format:
-`evidence.md`. **No screenshots** go into a plain-files ticket: only the summary and the
+`evidence.md`. The script command (W7, P5):
+1. Inputs: the ticket id, the verdict (`pass` or `fail`), the path to `verdict.md`, the
+   bundle pointer `evidence/<id>/<full commit SHA>/`, and the actor.
+2. Before taking the lock it validates `verdict.md` with `scripts/evidence.mjs validate`,
+   the validator next to the tickets script, and uses the summary that validator prints.
+   If the validator is not there, it fails with "validator missing" and writes nothing.
+   It also fails, writing nothing, when the file is invalid, the summary is over 15
+   lines, or the inputs disagree with `verdict.md` (its `ticket`, `verdict` and
+   `commit`, which must match the id, the verdict and the pointer, and the file must sit
+   in that bundle).
+3. In one locked write it appends
+   `- <timestamp> verdict: <pass|fail>, round <n>; bundle <pointer> (by <actor>)` and the
+   summary lines under it. The ticket must be a child in `verifying` (the verdict comes
+   before the coordinator moves it on). The frontmatter is not changed. **No screenshots** go into a plain-files ticket: only the summary and the
 pointer (decision 2026-11-10, "Plain-files tickets: evidence, readiness, location",
 refining W7, which forbids committing evidence). Trackers with attachments also get the
 key screenshots (`verbs.md`).
@@ -223,14 +287,17 @@ has claim fields, and is never ready, so `find ready` never returns it. It may o
 
 | From → to | Who | When |
 |---|---|---|
-| (new) → proposed | Shape (`create`) | the Shape run writes its plan |
+| (new) → proposed | Shape (`create` as a parent) | the Shape run writes its plan |
 | proposed → approved | owner | owner approves the Shape set |
 | approved → in progress | coordinator (`set state`) | `/ax:build <parent>` starts its first child |
 | in progress → merged | coordinator (`close`) | every child is `merged` or `dropped` |
 | any except merged → dropped | owner, or coordinator with the owner's OK | |
 
 Any other transition of a parent is rejected; `set state` checks which table applies by
-whether the ticket has a `parent` key. While any child is `taste pending`, the parent
+whether the ticket has a `parent` key. **Creating a parent:** `create` with the
+parent-ticket option instead of a parent id (`--parent-ticket` in the plain-files
+script) writes a ticket with no `parent` key; its brief needs `## Children` and is
+refused without it. A parent and a parent id together are refused. While any child is `taste pending`, the parent
 stays `in progress`.
 
 ## Example
@@ -290,7 +357,7 @@ removed, and the milestone log continues:
 - 2026-11-10T11:40Z built: pushed 3f2a9c1 (by t/ACME-12-search-box)
 - 2026-11-10T11:41Z pr: https://github.com/example-org/example-app/pull/34 (by t/ACME-12-search-box)
 - 2026-11-10T11:41Z verifying (by t/ACME-12-search-box)
-- 2026-11-10T12:30Z verdict: pass, round 1; bundle evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
+- 2026-11-10T12:30Z verdict: pass, round 1; bundle evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/ (by coordinator)
   ACME-12 pass on 3f2a9c1 (round 1, 48 min)
   Done when: 1 pass, 0 fail, 0 not verified, 1 taste
   Formal: 212 pass, 0 fail

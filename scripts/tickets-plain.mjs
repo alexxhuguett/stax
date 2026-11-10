@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
 import { parseFrontmatter } from './lib/frontmatter.mjs';
@@ -21,7 +22,7 @@ import { parseFrontmatter } from './lib/frontmatter.mjs';
 const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
 const PARENT_STATES = ['proposed', 'approved', 'in progress', 'merged', 'dropped'];
 const MILESTONES = ['claimed', 'built', 'verifying', 'verdict', 'merged', 'blocked', 'paused', 'resumed', 'dropped',
-  'proposed', 'approved', 'in progress', 'taste pending', 'pr'];
+  'proposed', 'approved', 'in progress', 'taste pending', 'pr', 'decision'];
 const CLAIM_KEYS = ['claimed_by', 'claimed_at', 'heartbeat_at', 'lease_until'];
 const KEYS = ['id', 'title', 'state', 'wave', 'parent', 'owns', 'blocked_by', 'size', 'risk', 'taste', 'surface',
   ...CLAIM_KEYS, 'blocked_reason', 'pr'];
@@ -34,6 +35,10 @@ const LOCK_ABANDONED_MS = 60 * 1000;
 const LOCK_RETRY_MS = 200;
 const LOCK_WAIT_MS = 5000;
 const DROPPED_REASON = 'blocker dropped, needs replanning';
+const SUMMARY_MAX_LINES = 15;
+const SHA_RE = /^[0-9a-f]{40}$/;
+// The verdict validator (docs/contracts/evidence.md) sits next to this script.
+const VALIDATOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'evidence.mjs');
 
 // Child tickets: from -> allowed targets through `set-state`. approved -> in progress
 // happens only through `claim`; "any except merged -> dropped" is added in allowedTargets.
@@ -55,7 +60,7 @@ const PARENT_MOVES = {
   merged: [],
   dropped: [],
 };
-const CLEARS_CLAIM_FROM = ['in progress', 'verifying', 'paused'];
+// A move to any of these clears the claim fields, whatever the state it leaves.
 const CLEARS_CLAIM_TO = ['approved', 'merged', 'taste pending', 'dropped'];
 
 const USAGE = `usage: node scripts/tickets-plain.mjs <command> [args] [options]
@@ -68,18 +73,27 @@ Commands:
       Ready child tickets in order (wave, then natural id). Also lists approved
       tickets with a dropped blocker; --block-dropped moves those to blocked.
   get <id>                         The full ticket: frontmatter, body, milestones.
-  create [--actor <a>] --title <t> --wave <n> --parent <id> --size S|M|L
-         --risk normal|risky --taste true|false --body-file <file>
+  create [--actor <a>] --title <t> --wave <n> (--parent <id> | --parent-ticket)
+         --size S|M|L --risk normal|risky --taste true|false --body-file <file>
          [--id <id> | --prefix <p>] [--owns <path>]... [--blocked-by <id>]...
          [--surface <s>]
       New ticket in state proposed. The body file holds the brief sections
       (## Goal, ## Done when, ...); the heading and milestone log are added.
+      --parent-ticket makes a parent (no parent key; the body needs ## Children).
+      The actor is optional; when given it is recorded on the proposed line.
   claim <id> --holder <h>          Atomic claim; renews the lease for the holder.
   heartbeat <id> --holder <h>      Renews the lease (heartbeat_at, lease_until).
   set-state <id> <state> --actor <a> [--reason <text>]
       Only transitions allowed by the contract; --reason is required for blocked.
   log <id> <milestone> [detail] --actor <a>
-      Appends a milestone line; renews the lease when the actor holds the claim.
+      Appends a milestone line; renews the lease only when the actor holds the
+      claim of an in progress ticket. Milestones (no others):
+      ${MILESTONES.slice(0, 9).join(', ')},
+      ${MILESTONES.slice(9).join(', ')}.
+  attach-evidence <id> pass|fail --verdict-file <path> --bundle <pointer> --actor <a>
+      Validates verdict.md with evidence.mjs validate (next to this script) and
+      appends the verdict line and its summary (at most 15 lines) in one locked
+      write. The ticket must be verifying; the pointer is evidence/<id>/<sha>/.
   link-pr <id> <url-or-branch> --actor <a>   Stores pr and logs a pr milestone.
   close <id> merged|dropped --actor <a> [--reason <text>]
   release <id> --actor <a>         in progress -> approved, claim cleared.
@@ -358,10 +372,11 @@ export function editFrontmatter(text, changes) {
   return [lines[0], ...fm, ...lines.slice(close)].join('\n');
 }
 
-function appendMilestone(text, line) {
+// Appends "- <line>" and, for a verdict, its summary lines indented by two spaces.
+function appendMilestone(text, line, summary = []) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const sep = text.endsWith('\n') ? '' : eol;
-  return `${text}${sep}- ${line}${eol}`;
+  return `${text}${sep}- ${line}${eol}${summary.map((s) => `  ${s}${eol}`).join('')}`;
 }
 
 function milestoneLine(nowMs, milestone, detail, actor) {
@@ -488,9 +503,9 @@ function lockedUpdate(dir, id, actor, fn) {
   return withLock(dir, id, actor, () => {
     const t = readTicketFile(file);
     const now = Date.now();
-    const { changes = {}, milestone = null, result } = fn(t, now);
+    const { changes = {}, milestone = null, summary = [], result } = fn(t, now);
     let text = editFrontmatter(t.text, changes);
-    if (milestone) text = appendMilestone(text, milestone);
+    if (milestone) text = appendMilestone(text, milestone, summary);
     const after = parseTicketText(file, text); // never write a ticket we can't read back
     writeAtomic(file, text);
     return { ticket: after, result, milestone };
@@ -560,9 +575,12 @@ function cmdGet(dir, id) {
 
 function cmdCreate(dir, opts) {
   assertMainCheckout(dir);
-  // The contract gives create no actor yet: optional here, recorded when given.
+  // The actor is optional on create (verbs.md); recorded on the proposed line when given.
   const actor = opts.actor === undefined ? null : checkHolder(opts.actor, '--actor');
-  for (const k of ['title', 'wave', 'parent', 'size', 'risk', 'taste', 'body-file']) {
+  const asParent = opts['parent-ticket'] === true;
+  if (asParent && opts.parent !== undefined) throw usage('give --parent and --parent-ticket, not both: a parent ticket has no parent');
+  if (!asParent && opts.parent === undefined) throw usage('create needs --parent <id> for a child, or --parent-ticket for a parent (a W2 brief field is missing)');
+  for (const k of ['title', 'wave', 'size', 'risk', 'taste', 'body-file']) {
     if (opts[k] === undefined) throw usage(`create needs --${k} (a W2 brief field is missing)`);
   }
   if (!/^(?:0|[1-9][0-9]*)$/.test(opts.wave)) throw usage(`--wave must be an integer >= 0, got "${opts.wave}"`);
@@ -579,6 +597,8 @@ function cmdCreate(dir, opts) {
     if (!heads.includes(h)) throw new Fail(`${opts['body-file']}: a W2 brief field is missing: no "## ${h}" section`);
   }
   if (heads.includes('Milestone log')) throw new Fail(`${opts['body-file']}: leave out "## Milestone log"; create adds it`);
+  // tickets.md, Body: a parent ticket has "## Children" (its waves and ids) instead of "## Scope".
+  if (asParent && !heads.includes('Children')) throw new Fail(`${opts['body-file']}: a parent ticket needs a "## Children" section (its waves and child ids)`);
   const all = readAll(dir);
   let id = opts.id;
   if (id === undefined) {
@@ -592,11 +612,12 @@ function cmdCreate(dir, opts) {
     id = `${prefix}${max + 1}`;
   }
   const file = ticketPath(dir, id);
-  const data = {
-    id, title: opts.title, state: 'proposed', wave: Number(opts.wave), parent: opts.parent,
+  const data = { id, title: opts.title, state: 'proposed', wave: Number(opts.wave) };
+  if (!asParent) data.parent = opts.parent;
+  Object.assign(data, {
     owns: opts.owns ?? [], blocked_by: opts['blocked-by'] ?? [], size: opts.size, risk: opts.risk,
     taste: opts.taste === 'true',
-  };
+  });
   if (opts.surface !== undefined) data.surface = opts.surface;
   const fm = [];
   for (const [k, v] of Object.entries(data)) {
@@ -611,7 +632,7 @@ function cmdCreate(dir, opts) {
   for (const b of t.data.blocked_by) {
     if (!all.has(b)) throw new Fail(`${file}: blocked_by names "${b}", which has no ticket file in ${dir}`);
   }
-  if (!all.has(t.data.parent)) throw new Fail(`${file}: parent "${t.data.parent}" has no ticket file in ${dir}`);
+  if (!asParent && !all.has(t.data.parent)) throw new Fail(`${file}: parent "${t.data.parent}" has no ticket file in ${dir}`);
   try {
     fs.writeFileSync(file, text, { flag: 'wx' });
   } catch (err) {
@@ -698,11 +719,13 @@ function transition(t, to, actor, reason, now) {
   const changes = { state: to };
   if (to === 'blocked') changes.blocked_reason = reason;
   if (from === 'blocked') changes.blocked_reason = undefined;
-  if (CLEARS_CLAIM_FROM.includes(from) && CLEARS_CLAIM_TO.includes(to)) {
+  if (CLEARS_CLAIM_TO.includes(to)) {
+    // tickets.md, Claiming 9: approved, merged, taste pending and dropped never keep a claim.
     for (const k of CLAIM_KEYS) changes[k] = undefined;
   }
   if (to === 'in progress' && !isParent(t)) {
     // Back to work (from paused, blocked or verifying): a fresh lease, so it is not stale on arrival.
+    // No claim to resume: refused rather than half-filled (claim fields are all or none).
     if (!hasClaim(t)) throw new Fail(`${file}: "${from}" -> "in progress" needs an existing claim to resume; this ticket has none, so move it to approved and claim it`);
     Object.assign(changes, leaseFields(now));
   }
@@ -730,6 +753,56 @@ function cmdLog(dir, id, milestone, detail, opts) {
     return { changes: renew ? leaseFields(now) : {}, milestone: line, result: renew };
   });
   return { json: { id, line: `- ${out.milestone}`, lease_renewed: out.result }, human: `${id}: - ${out.milestone}` };
+}
+
+// tickets.md, Milestone log ("Attach evidence"); evidence.md for verdict.md and the summary.
+// The validator runs before the lock is taken, so the locked part stays well under a second.
+function cmdAttachEvidence(dir, id, verdict, opts, validator = VALIDATOR) {
+  const actor = checkHolder(opts.actor, '--actor');
+  if (!['pass', 'fail'].includes(verdict)) throw usage(`attach-evidence: verdict must be pass or fail, got "${verdict}"`);
+  for (const k of ['verdict-file', 'bundle']) {
+    if (typeof opts[k] !== 'string' || opts[k] === '') throw usage(`attach-evidence: --${k} is required`);
+  }
+  const file = ticketPath(dir, id);
+  const verdictFile = path.resolve(opts['verdict-file']);
+  if (!fs.existsSync(validator)) {
+    throw new Fail(`validator missing: ${validator} not found, so ${verdictFile} cannot be validated; attach evidence only once scripts/evidence.mjs is on this branch`);
+  }
+  const v = spawnSync(process.execPath, [validator, 'validate', verdictFile], { encoding: 'utf8' });
+  if (v.error) throw new Fail(`${validator}: cannot run the validator: ${v.error.message}`);
+  if (v.status !== 0) {
+    const out = `${v.stdout}${v.stderr}`.trim();
+    if (v.status === 1) throw new Fail(`${verdictFile}: verdict.md is not valid:\n${out}`);
+    throw new Fail(`${validator}: validator failed with exit ${v.status}:\n${out}`);
+  }
+  // The summary is what the validator prints (evidence.md, Summary).
+  const summary = v.stdout.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+  if (summary.length > SUMMARY_MAX_LINES) throw new Fail(`${verdictFile}: summary has ${summary.length} lines; at most ${SUMMARY_MAX_LINES}`);
+  if (summary.some((l) => l.trim() === '')) throw new Fail(`${verdictFile}: the validator printed an empty summary line`);
+  let fm;
+  try {
+    fm = parseFrontmatter(fs.readFileSync(verdictFile, 'utf8')).data;
+  } catch (err) {
+    throw new Fail(`${verdictFile}: cannot read the verdict frontmatter: ${err.message}`);
+  }
+  if (fm.ticket !== id) throw new Fail(`${verdictFile}: verdict.md names ticket "${fm.ticket}", not "${id}"`);
+  if (fm.verdict !== verdict) throw new Fail(`${verdictFile}: verdict "${verdict}" does not match verdict.md (${fm.verdict})`);
+  if (typeof fm.commit !== 'string' || !SHA_RE.test(fm.commit)) throw new Fail(`${verdictFile}: commit must be a full 40-character SHA`);
+  if (!Number.isInteger(fm.round)) throw new Fail(`${verdictFile}: round must be an integer`);
+  if (!summary[0].startsWith(`${id} ${verdict} `)) throw new Fail(`${verdictFile}: the summary's first line does not start with "${id} ${verdict}"`);
+  // The pointer is relative to the run folder (run-folder.md): evidence/<id>/<full sha>/.
+  const pointer = opts.bundle.endsWith('/') ? opts.bundle : `${opts.bundle}/`;
+  const expected = `evidence/${id}/${fm.commit}/`;
+  if (pointer !== expected) throw new Fail(`${file}: bundle pointer "${opts.bundle}" must be "${expected}", relative to the run folder`);
+  if (!verdictFile.split(path.sep).join('/').endsWith(`/${expected}verdict.md`)) {
+    throw new Fail(`${verdictFile}: the verdict file is not inside the bundle ${expected}`);
+  }
+  lockedUpdate(dir, id, actor, (t, now) => {
+    if (isParent(t)) throw new Fail(`${file}: ${id} is a parent ticket; evidence goes on its children`);
+    if (t.data.state !== 'verifying') throw new Fail(`${file}: attach-evidence needs state "verifying", the ticket is "${t.data.state}"`);
+    return { milestone: milestoneLine(now, 'verdict', `${verdict}, round ${fm.round}; bundle ${pointer}`, actor), summary };
+  });
+  return { json: { id, verdict, pointer, summary_lines: summary.length }, human: `${id}: verdict ${verdict} attached, bundle ${pointer}` };
 }
 
 function cmdLinkPr(dir, id, link, opts) {
@@ -772,7 +845,8 @@ function run(argv) {
         id: { type: 'string' }, prefix: { type: 'string' }, title: { type: 'string' }, wave: { type: 'string' },
         owns: { type: 'string', multiple: true }, 'blocked-by': { type: 'string', multiple: true },
         size: { type: 'string' }, risk: { type: 'string' }, taste: { type: 'string' },
-        surface: { type: 'string' }, 'body-file': { type: 'string' },
+        surface: { type: 'string' }, 'body-file': { type: 'string' }, 'parent-ticket': { type: 'boolean' },
+        'verdict-file': { type: 'string' }, bundle: { type: 'string' },
       },
     });
   } catch (err) {
@@ -798,6 +872,7 @@ function run(argv) {
     case 'heartbeat': arity(1); return cmdHeartbeat(dir, need(a, 'a ticket id'), o);
     case 'set-state': arity(2); return cmdSetState(dir, need(a, 'a ticket id'), need(b, 'a state'), o);
     case 'log': arity(3); return cmdLog(dir, need(a, 'a ticket id'), need(b, 'a milestone'), c, o);
+    case 'attach-evidence': arity(2); return cmdAttachEvidence(dir, need(a, 'a ticket id'), need(b, 'a verdict (pass or fail)'), o);
     case 'link-pr': arity(2); return cmdLinkPr(dir, need(a, 'a ticket id'), need(b, 'a PR URL or branch'), o);
     case 'close': {
       arity(2);
