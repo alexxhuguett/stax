@@ -219,6 +219,56 @@ describe('rejected constructs', () => {
   test('flow sequence items are checked too', () => rejects(['a: [x, 1.5]'], 1, /number format/i));
 });
 
+// Keys that name Object.prototype members must become ordinary own properties:
+// never dropped, never a prototype, always caught as duplicates.
+describe('keys named like Object.prototype members', () => {
+  const own = (json) => JSON.parse(json); // JSON.parse defines "__proto__" as an own key
+
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    test(`${key} as a top-level key is an own property`, () => {
+      const data = y([`${key}: 1`, 'b: 2']);
+      assert.deepEqual(Object.keys(data), [key, 'b']);
+      assert.ok(Object.prototype.hasOwnProperty.call(data, key));
+      assert.equal(Object.getPrototypeOf(data), Object.prototype);
+      assert.deepEqual(data, own(`{"${key}": 1, "b": 2}`));
+    });
+
+    test(`${key} as a nested key holding a block is an own property`, () => {
+      const data = y(['top:', `  ${key}:`, '    polluted: true']);
+      assert.equal(Object.getPrototypeOf(data.top), Object.prototype);
+      assert.equal(Object.keys(data.top).length, 1);
+      assert.deepEqual(data.top, own(`{"${key}": {"polluted": true}}`));
+      assert.equal({}.polluted, undefined);
+    });
+
+    test(`${key} inside a sequence item mapping is an own property`, () => {
+      const data = y([`- ${key}: x`]);
+      assert.deepEqual(data, [own(`{"${key}": "x"}`)]);
+    });
+
+    test(`${key} repeated is a duplicate key`, () =>
+      rejects([`${key}: 1`, `${key}: 2`], 2, new RegExp(`duplicate key "${key}"`)));
+
+    test(`${key} repeated in a nested mapping is a duplicate key`, () =>
+      rejects(['top:', `  ${key}:`, '    a: 1', `  ${key}: 2`], 4, new RegExp(`duplicate key "${key}"`)));
+  }
+
+  test('a nested __proto__ block does not change the result prototype', () => {
+    const data = y(['__proto__:', '  polluted: true']);
+    assert.equal(data.polluted, undefined);
+    assert.deepEqual(Object.keys(data), ['__proto__']);
+  });
+});
+
+test('a comment inside a one-line flow sequence gets an accurate error', () =>
+  rejects(['a: [x #y]'], 1, /comment inside a flow sequence/i));
+
+test('a comment after a quoted flow item gets an accurate error', () =>
+  rejects(['a: ["x" #y]'], 1, /comment inside a flow sequence/i));
+
+test('an unclosed flow sequence followed by a comment is still multi-line', () =>
+  rejects(['a: [x, y # more below'], 1, /multi-line flow sequence/i));
+
 test('errors are YamlError instances with a line property', () => {
   try {
     parseYaml('a: *x');

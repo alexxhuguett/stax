@@ -50,3 +50,12 @@ test('frontmatter that is not a mapping is an error', () => {
     (err) => err instanceof FrontmatterError && err.line === 2 && /mapping/i.test(err.message),
   );
 });
+
+test('keys named like Object.prototype members stay own properties', () => {
+  const { data } = parseFrontmatter('---\nname: x\n__proto__:\n  polluted: true\nconstructor: c\n---\n');
+  assert.deepEqual(Object.keys(data), ['name', '__proto__', 'constructor']);
+  assert.equal(Object.getPrototypeOf(data), Object.prototype);
+  assert.equal(data.polluted, undefined);
+  assert.equal(data.name, 'x');
+  assert.equal(data.constructor, 'c');
+});

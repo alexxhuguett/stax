@@ -71,6 +71,36 @@ describe('repos without skills', () => {
   });
 });
 
+describe('frontmatter keys named like Object.prototype members', () => {
+  const desc = 'description: Shows odd keys. Use when testing the lint.';
+  test('a valid skill with __proto__, constructor and prototype keys passes', () => {
+    const root = tempRoot({
+      'skills/odd-keys/SKILL.md': `---\nname: odd-keys\n${desc}\n__proto__:\n  name: other\nconstructor: x\nprototype: [a]\n---\n# Odd\n`,
+    });
+    const r = check(root, '--lint-only');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.problems.length, 0);
+  });
+
+  test('a name hidden under __proto__ does not count as the name', () => {
+    const root = tempRoot({
+      'skills/odd-keys/SKILL.md': `---\n__proto__:\n  name: odd-keys\n${desc}\n---\n# Odd\n`,
+    });
+    const r = check(root, '--lint-only');
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.problems, ['skills/odd-keys/SKILL.md:1: error: frontmatter has no "name"']);
+  });
+
+  test('a duplicate __proto__ key is reported with its line', () => {
+    const root = tempRoot({
+      'skills/odd-keys/SKILL.md': `---\nname: odd-keys\n${desc}\n__proto__: 1\n__proto__: 2\n---\n`,
+    });
+    const r = check(root, '--lint-only');
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.problems, ['skills/odd-keys/SKILL.md:5: error: duplicate key "__proto__"']);
+  });
+});
+
 describe('running tests', () => {
   const pass = "import { test } from 'node:test';\ntest('ok', () => {});\n";
   const fail = "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => assert.fail('boom'));\n";

@@ -89,6 +89,10 @@ function parseBlock(state, indent) {
 
 function parseMapping(state, indent) {
   const result = {};
+  // Every key becomes an ordinary own property, even "__proto__": plain
+  // assignment would set the prototype instead (or drop the value).
+  const set = (key, value) =>
+    Object.defineProperty(result, key, { value, enumerable: true, writable: true, configurable: true });
   const { lines } = state;
   while (state.i < lines.length) {
     const cur = lines[state.i];
@@ -106,17 +110,17 @@ function parseMapping(state, indent) {
     state.i++;
     const inline = parseInline(rest, cur.line);
     if (!inline.empty) {
-      result[key] = inline.value;
+      set(key, inline.value);
       continue;
     }
     const next = lines[state.i];
     if (next && next.indent > indent) {
-      result[key] = parseBlock(state, next.indent);
+      set(key, parseBlock(state, next.indent));
     } else if (next && next.indent === indent && isSeqItem(next.content)) {
       // "key:" followed by "- item" at the same indentation.
-      result[key] = parseSequence(state, indent, true);
+      set(key, parseSequence(state, indent, true));
     } else {
-      result[key] = null;
+      set(key, null);
     }
   }
   return result;
@@ -326,7 +330,8 @@ function readFlowSequence(text, line) {
         if (text[j] === '#' && /\s/.test(text[j - 1])) break;
         j++;
       }
-      if (text[j] === '#' || j >= text.length) break;
+      if (text[j] === '#') flowComment(text, j, line);
+      if (j >= text.length) break;
       items.push(plainScalar(text.slice(i, j).trimEnd(), line, true));
       i = j;
     }
@@ -335,8 +340,18 @@ function readFlowSequence(text, line) {
       continue;
     }
     if (text[i] === ']') return { value: items, end: i + 1 };
-    if (i >= text.length || text[i] === '#') break;
+    if (text[i] === '#') flowComment(text, i, line);
+    if (i >= text.length) break;
     throw new YamlError(line, `unexpected "${text[i]}" in a flow sequence; expected "," or "]"`);
+  }
+  throw new YamlError(line, 'multi-line flow sequences are not supported; close "[...]" on the same line');
+}
+
+// A "#" after whitespace inside an open flow sequence starts a comment. If the
+// sequence closes later on the line, the comment would swallow the "]".
+function flowComment(text, at, line) {
+  if (text.indexOf(']', at) !== -1) {
+    throw new YamlError(line, 'comment inside a flow sequence is not supported; put the comment after "]" or quote the "#"');
   }
   throw new YamlError(line, 'multi-line flow sequences are not supported; close "[...]" on the same line');
 }
