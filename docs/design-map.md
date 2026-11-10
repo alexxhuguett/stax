@@ -46,7 +46,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
   self-paced, interval), concurrency cap, stop conditions, budgets.
 - Loops beyond building (QA sweeps, triage): report-only or allowed to create work?
 
-### W7. Verification ⬜ (the load-bearing part)
+### W7. Verification 🟨 (the load-bearing part)
 - The per-project verification skill: launch, health check, drive the app like a user,
   collect evidence, clean up.
 - What counts as proof of done (screenshots, test output, logs) and where it's kept.

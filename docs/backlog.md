@@ -28,3 +28,14 @@ the morning.
 - **To decide then:** how it notifies me, how to capture critique quickly (voice, comments,
   screenshots), and which changes count as taste-sensitive.
 - Added 2026-11-10.
+
+## B3. Codebase gardener
+An agent that regularly reviews the codebase on its own and cleans up or refactors: dead
+code, duplication, inconsistent patterns, anti-patterns, outdated docs, missing lint rules.
+- Inspired by poteto's sweep agents (report-only, findings grouped before anything is done)
+  and "gardening" PRs.
+- **To decide then:** report-only vs opening small PRs; how findings are grouped and
+  prioritised; which changes it may merge after verification vs which need my approval
+  (large refactors, anything touching taste); how often it runs; how a repeated finding
+  becomes a lint rule instead of a recurring fix.
+- Added 2026-11-10.
