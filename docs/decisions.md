@@ -58,5 +58,29 @@ employer-, client- or data-specific, and keep quotes from others attributed and 
   enough that I don't review every PR.
 **Why:** my own way of working; matches where the research converges (strong verification,
 human at the high-leverage points, irreversible actions gated).
-Still open: the exact modes, each mode's gates, the coordinator's definition, and how much
-review remains (see `progress.md`).
+
+## 2026-11-10: W1 operating model (settled)
+- **Four modes:**
+  - **Explore:** research, spikes, 2–3 rival prototypes in parallel. High autonomy,
+    throwaway branches, never merges. I choose between prototypes.
+  - **Shape:** turns the chosen prototype into a design and tickets; interviews me on open
+    questions. I approve the plan and tickets.
+  - **Build:** a light coordinator works through approved tickets. High autonomy inside a
+    ticket; merges into dev on its own once verification passes.
+  - **Ship:** dev → production. Always my explicit approval.
+- **A chosen prototype is the spec.** For small work, Shape can be skipped and the
+  prototype hardened directly.
+- **Permission in conversation counts.** Each mode has default gates. If I explicitly
+  grant something mid-session ("you may force-push"), the agent may do that action in that
+  context; no flag is needed when starting a run. The grant is logged. (Claude Code's own
+  permission system can still block an action; the plugin can't override that, so such
+  actions may need a permission rule or me running the command.)
+- **Light review:** a morning digest (contents to be defined) plus spot checks, instead of
+  reviewing every PR.
+- **I am the verifier of taste:** every user-experience choice (UI, flows, wording) gets my
+  review. A process for this is in `backlog.md` (B2).
+- **Parallel limit:** the number of Build workers running at once. Start at 4; raise it
+  when the signals allow (see `backlog.md`, B1).
+**Why:** machine-checkable work can run unattended; judgment needs me at the start (choosing
+prototypes, approving plans) or the end (taste). The parallel limit guards against merge
+conflicts, cost, shared test resources and the coordinator's own load, not my review time.

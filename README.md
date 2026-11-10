@@ -21,6 +21,7 @@ research behind this is in [`docs/research.md`](docs/research.md).
 | `skills/` | The workflow skills (to be designed) |
 | `docs/progress.md` | Where things stand and what's next. **Read first.** |
 | `docs/design-map.md` | Every component to decide, with status |
+| `docs/backlog.md` | Ideas to pick up after the first version |
 | `docs/decisions.md` | Decisions with their reasons |
 | `docs/research.md` | What expert practitioners recommend, with sources |
 
