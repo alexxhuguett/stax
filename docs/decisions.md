@@ -552,3 +552,15 @@ writing our own keeps the repo clean to open-source and fitted to these decision
   checks, fast-forwards `dev` and pushes it; ticket branches are deleted after merge.
 **Why:** no install step anywhere; the YAML schemas from P5 stay as decided; the kickoff's
 `work/` evidence and run log conflicted with W7 and W10, which win.
+
+## 2026-11-10: Typed scalars in the stax YAML subset
+- The only plain (unquoted) scalars that get a type are plain integers, `true`, `false`
+  and `null`, in exact lowercase. Every other plain value that a YAML 1.1 or 1.2 reader
+  would type as a number, boolean or null (`~`, `Null`, `yes`/`no`/`on`/`off`, `True`,
+  floats, octal, hex, binary, `1_000`, `1:30`, `1,000`, `+1`...) is rejected with an
+  error asking for quotes. Strings no reader types, such as `0.1.0-dev` and `2026-11-10`,
+  stay plain.
+- `null` stays because the contracts use it for "not set".
+**Why:** the parser must never guess, and a file must mean the same thing to any YAML
+reader. Two verification rounds of T00 failed on number forms the brief never listed;
+briefs for parsers and validators now list their reject cases (W9).
