@@ -52,7 +52,7 @@ export function parseShell(source, depth = 0) {
   const pendingHeredocs = [];
 
   function newCommand() {
-    return { words: [], assigns: [], stdin: '', sep: '', nested: false, redirects: [] };
+    return { words: [], assigns: [], stdin: '', stdinUnknown: false, sep: '', nested: false, redirects: [] };
   }
   function startWord() {
     if (!word) word = { text: '', unknown: false, glob: false, quoted: false, raw: '' };
@@ -64,7 +64,10 @@ export function parseShell(source, depth = 0) {
     // Brace expansion such as {a,b} or {1..3} in unquoted text changes the words.
     if (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w.raw)) w.unknown = true;
     if (redirect) {
-      if (redirect.op === '<<<') cmd.stdin += w.text + '\n';
+      if (redirect.op === '<<<') {
+        cmd.stdin += w.text + '\n';
+        if (w.unknown) cmd.stdinUnknown = true;
+      }
       else if (redirect.op === '<<' || redirect.op === '<<-') {
         pendingHeredocs.push({ delim: w.text, quoted: w.quoted, strip: redirect.op === '<<-', command: cmd });
       } else cmd.redirects.push({ op: redirect.op, target: { text: w.text, unknown: w.unknown } });

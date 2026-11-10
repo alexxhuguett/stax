@@ -219,7 +219,7 @@ function runCommands(commands, st) {
   commands.forEach((c, n) => {
     const fromPipe = n > 0 && commands[n - 1].sep === '|' && !c.nested;
     try {
-      runCommand(c, st, fromPipe);
+      runCommand(c, st, fromPipe ? commands[n - 1] : null);
     } catch (err) {
       if (err instanceof Unknown) {
         st.asks.push(err.reason);
@@ -232,7 +232,8 @@ function runCommands(commands, st) {
   });
 }
 
-function runCommand(c, st, fromPipe) {
+function runCommand(c, st, pipedFrom) {
+  const fromPipe = Boolean(pipedFrom);
   // A command with only assignments sets shell variables, which git and gh don't see.
   if (c.words.length === 0) return;
 
@@ -299,7 +300,11 @@ function runCommand(c, st, fromPipe) {
       return;
     case 'export':
       for (const w of words.slice(1)) {
-        if (isUnknown(w)) { st.gitRedirect = true; continue; }
+        if (isUnknown(w)) {
+          if (w.text.startsWith('GH_REPO=')) st.ghRepo = { text: '', unknown: true };
+          else st.gitRedirect = true;
+          continue;
+        }
         const m = /^([A-Za-z_][A-Za-z0-9_]*)=?(.*)$/.exec(w.text);
         if (!m) continue;
         if (GIT_REDIRECT_ENV.test(m[1])) st.gitRedirect = true;
@@ -319,17 +324,71 @@ function runCommand(c, st, fromPipe) {
       break;
   }
   if (SHELLS.has(name)) {
-    const k = words.findIndex((w, n) => n > 0 && !isUnknown(w) && /^-[a-z]*c[a-z]*$/.test(w.text));
-    if (k !== -1) {
-      const script = words[k + 1];
-      if (!script || isUnknown(script)) throw new Unknown(`"${name} -c" runs text only known when the shell runs it`);
-      const inner = parseShell(script.text);
-      runCommands(inner.commands, st);
-    }
+    shellCommand(name, words, c, st, pipedFrom);
     return;
   }
   checkData(name, words, c, st, fromPipe);
   checkMessages(name, words, st);
+}
+
+// sh/bash/zsh/dash/ksh: `-c TEXT` runs TEXT; a script file runs that file; otherwise
+// (or with -s, or a lone -) the shell runs what it reads on stdin, which is checked like
+// eval: read when it is a literal, ask when it is not.
+function shellCommand(name, words, c, st, pipedFrom) {
+  const shape = shellShape(words);
+  if (shape.info) return;
+  if (shape.inline !== null) {
+    const script = words[shape.inline];
+    if (!script || isUnknown(script)) throw new Unknown(`"${name} -c" runs text only known when the shell runs it`);
+    runCommands(parseShell(script.text).commands, st);
+    return;
+  }
+  if (shape.script !== null) return; // a script file: only its path is checked (deploy commands)
+  if (c.stdinUnknown) throw new Unknown(`"${name}" runs commands from stdin that are only known when the shell runs it`);
+  if (c.stdin) { runCommands(parseShell(c.stdin).commands, st); return; }
+  if (c.redirects.some((r) => r.op === '<' || r.op === '<>')) {
+    throw new Unknown(`"${name}" runs commands from a file on stdin, which this hook can't read`);
+  }
+  if (pipedFrom) {
+    const text = literalOutput(pipedFrom);
+    if (text === null) throw new Unknown(`"${name}" runs commands it reads from stdin (a pipe), which this hook can't read`);
+    runCommands(parseShell(text).commands, st);
+  }
+}
+
+/** Find -c, a script file, or an informational flag in a shell's words. */
+export function shellShape(words) {
+  const out = { inline: null, script: null, stdin: false, info: false };
+  for (let k = 1; k < words.length; k += 1) {
+    const w = words[k];
+    if (isUnknown(w)) throw new Unknown('a shell option is only known when the shell runs it');
+    const t = w.text;
+    if (t === '--version' || t === '--help') { out.info = true; return out; }
+    if (t === '-' || t === '--') { out.stdin = true; return out; }
+    if (t === '-o' || t === '+o' || t === '-O' || t === '+O' || t === '--rcfile' || t === '--init-file') { k += 1; continue; }
+    if (/^[-+][A-Za-z]+$/.test(t)) {
+      if (t.startsWith('-') && t.includes('c')) { out.inline = k + 1; return out; }
+      if (t.startsWith('-') && t.includes('s')) { out.stdin = true; return out; }
+      continue;
+    }
+    if (t.startsWith('--')) continue;
+    out.script = k;
+    return out;
+  }
+  out.stdin = true;
+  return out;
+}
+
+// What a piped command prints, when it is a plain `echo` of literal words; else null.
+function literalOutput(cmd) {
+  const w = cmd.words;
+  if (!w.length || isUnknown(w[0]) || path.basename(w[0].text) !== 'echo' || cmd.stdin) return null;
+  const args = w.slice(1);
+  if (args.some((a) => isUnknown(a))) return null;
+  let k = 0;
+  while (k < args.length && args[k].text === '-n') k += 1;
+  if (k < args.length && /^-[neE]+$/.test(args[k].text)) return null; // escapes we don't process
+  return args.slice(k).map((a) => a.text).join(' ');
 }
 
 function firstNonOption(words, from) {
@@ -365,18 +424,67 @@ function needCwd(st, what) {
 
 // ---- Deploy commands (from project settings) ----
 
+// A prefix whose first word has a "/" is a script path: it matches the same file however
+// it is reached (./x, x via sh or source, an absolute path, after cd), compared as a path
+// relative to the checkout it is in. Otherwise the first word matches by basename.
 function checkDeploy(words, st) {
-  for (const prefix of st.settings.deployCommands) {
-    if (words.length < prefix.length) continue;
-    let match = true;
-    for (let k = 0; k < prefix.length; k += 1) {
-      const w = words[k];
-      if (isUnknown(w)) throw new Unknown(`could be the deploy command "${prefix.join(' ')}": part of it is only known at run time`);
-      const t = k === 0 && !prefix[0].includes('/') ? path.basename(w.text) : w.text;
-      if (t !== prefix[k]) { match = false; break; }
-    }
-    if (match) st.asks.push(`runs the deploy command "${prefix.join(' ')}"`);
+  if (st.settings.deployCommands.length === 0) return;
+  const candidates = [{ words, scriptArg: false }];
+  const name = isUnknown(words[0]) ? '' : path.basename(words[0].text);
+  if (SHELLS.has(name)) {
+    const shape = shellShape(words);
+    if (shape.script !== null) candidates.push({ words: words.slice(shape.script), scriptArg: true });
+  } else if ((name === 'source' || name === '.') && words[1]) {
+    candidates.push({ words: words.slice(1), scriptArg: true });
   }
+  for (const prefix of st.settings.deployCommands) {
+    for (const cand of candidates) {
+      if (matchesPrefix(cand, prefix, st)) {
+        st.asks.push(`runs the deploy command "${prefix.join(' ')}"`);
+        break;
+      }
+    }
+  }
+}
+
+function matchesPrefix(cand, prefix, st) {
+  const ws = cand.words;
+  if (ws.length < prefix.length) return false;
+  const what = `could be the deploy command "${prefix.join(' ')}": part of it is only known at run time`;
+  const first = ws[0];
+  if (isUnknown(first)) throw new Unknown(what);
+  if (prefix[0].includes('/')) {
+    const isPath = first.text.includes('/') || cand.scriptArg;
+    if (!isPath) return false;
+    if (path.basename(first.text) !== path.basename(prefix[0])) return false;
+    if (!st.cwdKnown && !path.isAbsolute(first.text)) throw new Unknown(what);
+    const abs = expandPath(st, st.cwd, first.text);
+    if (path.isAbsolute(prefix[0])) { if (abs !== path.normalize(prefix[0])) return false; }
+    else if (repoRelative(st, abs) !== path.normalize(prefix[0])) return false;
+  } else if (cand.scriptArg || path.basename(first.text) !== prefix[0]) {
+    return false;
+  }
+  for (let k = 1; k < prefix.length; k += 1) {
+    if (isUnknown(ws[k])) throw new Unknown(what);
+    if (ws[k].text !== prefix[k]) return false;
+  }
+  return true;
+}
+
+// The path of a file relative to the checkout it is in: the session's checkout or the
+// project's main checkout (the longest that contains it). Null when it is in neither.
+function repoRelative(st, abs) {
+  if (!st.roots) {
+    const roots = [];
+    const top = st.deps.git(st.sessionCwd, ['rev-parse', '--show-toplevel']);
+    if (top.code === 0 && top.stdout.trim()) roots.push(top.stdout.trim());
+    if (st.settings.root) roots.push(st.settings.root);
+    st.roots = roots.sort((a, b) => b.length - a.length);
+  }
+  for (const r of st.roots) {
+    if (abs.startsWith(r + path.sep)) return path.relative(r, abs);
+  }
+  return null;
 }
 
 // ---- Option parsing for git and gh ----
@@ -411,7 +519,8 @@ function parseOpts(words, what, spec) {
         else { opts.push({ name: nm, value: words[k + 1] || { text: '', unknown: true } }); k += 1; }
         continue;
       }
-      if (bool.has(nm) || nm.startsWith('--no-') || spec.lenient) {
+      const negated = nm.startsWith('--no-') ? `--${nm.slice(5)}` : null;
+      if (bool.has(nm) || (negated && (bool.has(negated) || valued.has(negated))) || spec.lenient) {
         opts.push({ name: nm, value: eq === -1 ? null : { text: t.slice(eq + 1), unknown: false } });
         continue;
       }
@@ -434,6 +543,29 @@ function parseOpts(words, what, spec) {
     pos.push(w);
   }
   return { opts, pos, rest, has: (...names) => opts.some((o) => names.includes(o.name)), get: (...names) => opts.filter((o) => names.includes(o.name)) };
+}
+
+/**
+ * Options applied in order: the last of `on` or `off` wins, as git does.
+ * Returns true, false, or null when none appears.
+ */
+function lastFlag(p, on, off) {
+  let state = null;
+  for (const o of p.opts) {
+    if (on.includes(o.name)) state = true;
+    else if (off.includes(o.name)) state = false;
+  }
+  return state;
+}
+
+/** Like val, for a word that names a repository or remote (repo limits must see it). */
+function repoVal(st, w, what) {
+  if (!w || isUnknown(w)) {
+    const reason = `${what} is only known when the shell runs it, so its repository can't be checked; use a literal repository`;
+    st.targets.push({ kind: 'unchecked', reason });
+    throw new Unknown(reason);
+  }
+  return w.text;
 }
 
 function val(w, what) {
@@ -513,7 +645,7 @@ function stripHeads(ref) {
 
 const PUSH_SPEC = {
   valued: ['-o', '--push-option', '--repo', '--receive-pack', '--exec'],
-  bool: ['-f', '--force', '-d', '--delete', '-n', '--dry-run', '-u', '--set-upstream', '-q', '--quiet', '-v',
+  bool: ['-f', '--force', '-d', '--delete', '-n', '--dry-run', '--no-force', '--no-delete', '-u', '--set-upstream', '-q', '--quiet', '-v',
     '--verbose', '--progress', '--force-with-lease', '--force-if-includes', '--verify', '--atomic', '--porcelain',
     '--thin', '-4', '-6', '--ipv4', '--ipv6', '--signed', '--recurse-submodules', '--all', '--branches',
     '--mirror', '--tags', '--follow-tags', '--prune'],
@@ -521,22 +653,32 @@ const PUSH_SPEC = {
 
 function gitPush(args, g) {
   const { st, dir } = g;
+  // The first positional names the remote. Find it before the strict parse, so a remote
+  // that is only known at run time is reported to repo limits (which blocks).
+  const loose = parseOpts(args, 'git push', { ...PUSH_SPEC, lenient: true });
+  const looseRepo = loose.get('--repo')[0];
+  const looseRemote = looseRepo ? looseRepo.value : [...loose.pos, ...loose.rest][0];
+  if (looseRemote) repoVal(st, looseRemote, 'the remote of "git push"');
   const p = parseOpts(args, 'git push', PUSH_SPEC);
-  const forced = p.has('-f', '--force', '--force-with-lease', '--force-if-includes');
-  const del = p.has('-d', '--delete');
+  // Options apply in order (a later --no-X cancels X). --dry-run is not trusted to make a
+  // push harmless: the push is checked as if it ran.
+  const forced = Boolean(lastFlag(p, ['-f', '--force'], ['--no-force']) ||
+    lastFlag(p, ['--force-with-lease'], ['--no-force-with-lease']) ||
+    lastFlag(p, ['--force-if-includes'], ['--no-force-if-includes']));
+  const del = Boolean(lastFlag(p, ['-d', '--delete'], ['--no-delete']));
   const repoOpt = p.get('--repo')[0];
   const positional = [...p.pos, ...p.rest];
   let remoteWord = repoOpt ? repoOpt.value : positional[0];
   const refspecs = repoOpt ? positional : positional.slice(1);
 
   // Repo limits: the remote this push goes to.
-  if (remoteWord) st.targets.push({ kind: 'remote', text: val(remoteWord, 'the remote of "git push"'), dir, push: true, source: 'git push' });
+  if (remoteWord) st.targets.push({ kind: 'remote', text: repoVal(st, remoteWord, 'the remote of "git push"'), dir, push: true, source: 'git push' });
   else st.targets.push({ kind: 'default-remote', dir, push: true, source: 'git push' });
 
-  if (p.has('-n', '--dry-run')) return;
-  const many = p.get('--all', '--branches', '--mirror', '--tags', '--follow-tags', '--prune');
-  if (many.length) {
-    st.asks.push(`"git push ${many[0].name}" pushes or deletes many branches or tags at once`);
+  const many = ['--all', '--branches', '--mirror', '--tags', '--follow-tags', '--prune']
+    .find((o) => lastFlag(p, [o], [`--no-${o.slice(2)}`]));
+  if (many) {
+    st.asks.push(`"git push ${many}" pushes or deletes many branches or tags at once`);
     return;
   }
 
@@ -615,7 +757,7 @@ function gitBranch(args, g) {
       '-i', '--ignore-case', '--omit-empty', '--column', '--create-reflog', '--recurse-submodules'],
   });
   const del = p.has('-d', '-D', '--delete');
-  const force = p.has('-f', '--force', '-D');
+  const force = p.has('-D') || Boolean(lastFlag(p, ['-f', '--force'], ['--no-force']));
   const names = [...p.pos, ...p.rest];
   if (del) {
     for (const w of names) {
@@ -680,11 +822,11 @@ function gitRebase(args, g) {
       '--root', '--autosquash', '--autostash', '-q', '--quiet', '-v', '--verbose', '-f', '--force-rebase', '--keep-base',
       '-r', '--committer-date-is-author-date', '--ignore-date', '--reset-author-date', '--signoff', '--update-refs',
       '-m', '--merge', '--apply', '--stat', '-n', '--fork-point', '--reschedule-failed-exec', '--keep-empty', '--ignore-whitespace',
-      '--allow-empty-message', '--trailer', '--no-verify', '--verify'],
+      '--allow-empty-message', '--trailer', '--no-verify', '--verify', '--no-ff'],
   });
   if (p.has('--continue', '--abort', '--skip', '--quit', '--edit-todo', '--show-current-patch')) return;
   if (p.has('-x', '--exec')) { st.asks.push('"git rebase --exec" runs commands this hook does not check'); return; }
-  if (p.has('--update-refs')) { st.asks.push('"git rebase --update-refs" also moves other branches'); return; }
+  if (lastFlag(p, ['--update-refs'], ['--no-update-refs'])) { st.asks.push('"git rebase --update-refs" also moves other branches'); return; }
   const branchWord = p.has('--root') ? p.pos[0] : p.pos[1];
   const branch = branchWord ? val(branchWord, 'the branch of "git rebase"') : branchAt(st, dir);
   rewrites(st, branch, '"git rebase" rewrites');
@@ -700,7 +842,7 @@ function gitCommit(args, g) {
       '--include', '--dry-run', '--short', '--branch', '--porcelain', '--long', '-z', '--null', '--reset-author',
       '--status', '--pathspec-file-nul', '--interactive'],
   });
-  if (p.has('--amend')) rewrites(st, branchAt(st, dir), '"git commit --amend" rewrites');
+  if (lastFlag(p, ['--amend'], ['--no-amend'])) rewrites(st, branchAt(st, dir), '"git commit --amend" rewrites');
 }
 
 function gitMerge(args, g) {
@@ -719,6 +861,8 @@ function gitMerge(args, g) {
 
 function gitPull(args, g) {
   const { st, dir } = g;
+  const loose = args.find((w) => isUnknown(w) || !w.text.startsWith('-'));
+  if (loose && isUnknown(loose)) repoVal(st, loose, 'the remote of "git pull"');
   const p = parseOpts(args, 'git pull', {
     valued: ['-s', '--strategy', '-X', '--strategy-option', '--depth', '--deepen', '--shallow-since', '--shallow-exclude',
       '-j', '--jobs', '--upload-pack', '-o', '--server-option', '--negotiation-tip', '--recurse-submodules', '--rebase', '--cleanup', '-S', '--gpg-sign'],
@@ -730,7 +874,7 @@ function gitPull(args, g) {
   });
   const remote = p.pos[0];
   if (p.has('--all', '-a')) st.targets.push({ kind: 'all-remotes', dir, source: 'git pull --all' });
-  else if (remote) st.targets.push({ kind: 'remote', text: val(remote, 'the remote of "git pull"'), dir, push: false, source: 'git pull' });
+  else if (remote) st.targets.push({ kind: 'remote', text: repoVal(st, remote, 'the remote of "git pull"'), dir, push: false, source: 'git pull' });
   else st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git pull' });
 
   const cur = branchAt(st, dir);
@@ -746,7 +890,15 @@ function gitPull(args, g) {
     rebase = c !== null && c !== 'false';
   }
   if (rebase) { rewrites(st, cur, '"git pull --rebase" rewrites'); return; }
-  const ffOnly = p.has('--ff-only') || (!p.has('--ff', '--no-ff') && gitConfig(st, dir, 'pull.ff') === 'only');
+  // --ff, --no-ff and --ff-only are one setting in git: the last one wins; --no-ff-only
+  // drops back to the configured default.
+  let ffOnly = null;
+  for (const o of p.opts) {
+    if (o.name === '--ff-only') ffOnly = true;
+    else if (o.name === '--ff' || o.name === '--no-ff') ffOnly = false;
+    else if (o.name === '--no-ff-only') ffOnly = null;
+  }
+  if (ffOnly === null) ffOnly = gitConfig(st, dir, 'pull.ff') === 'only';
   if (kindOf(st, cur) === 'production' && !ffOnly) st.asks.push(`"git pull" can merge into ${describe(st, cur)}; use --ff-only`);
 }
 
@@ -779,14 +931,14 @@ function gitFetch(args, g) {
   const pos = [...p.pos, ...p.rest];
   const remotes = p.has('--multiple') ? pos : pos.slice(0, 1);
   if (remotes.length === 0) { st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git fetch' }); return; }
-  for (const w of remotes) st.targets.push({ kind: 'remote', text: val(w, 'the remote of "git fetch"'), dir, push: false, source: 'git fetch' });
+  for (const w of remotes) st.targets.push({ kind: 'remote', text: repoVal(st, w, 'the remote of "git fetch"'), dir, push: false, source: 'git fetch' });
 }
 
 function gitLsRemote(args, g) {
   const { st, dir } = g;
   const p = parseOpts(args, 'git ls-remote', { valued: ['--upload-pack', '--sort', '-o', '--server-option'], lenient: true });
   if (p.has('--get-url')) return;
-  if (p.pos[0]) st.targets.push({ kind: 'remote', text: val(p.pos[0], 'the remote of "git ls-remote"'), dir, push: false, source: 'git ls-remote' });
+  if (p.pos[0]) st.targets.push({ kind: 'remote', text: repoVal(st, p.pos[0], 'the remote of "git ls-remote"'), dir, push: false, source: 'git ls-remote' });
   else st.targets.push({ kind: 'default-remote', dir, push: false, source: 'git ls-remote' });
 }
 
@@ -799,7 +951,7 @@ function gitClone(args, g) {
     lenient: true,
   });
   const src = [...p.pos, ...p.rest][0];
-  if (src) st.targets.push({ kind: 'remote', text: val(src, 'the repository of "git clone"'), dir, push: false, source: 'git clone', urlOnly: true });
+  if (src) st.targets.push({ kind: 'remote', text: repoVal(st, src, 'the repository of "git clone"'), dir, push: false, source: 'git clone', urlOnly: true });
 }
 
 function gitRemote(args, g) {
@@ -808,7 +960,7 @@ function gitRemote(args, g) {
   if (sub === 'add' || sub === 'set-url') {
     const p = parseOpts(args.slice(1), `git remote ${sub}`, { valued: ['-t', '-m', '--mirror'], lenient: true });
     const url = sub === 'add' ? p.pos[1] : p.pos[1];
-    if (url) st.targets.push({ kind: 'remote', text: val(url, `the URL of "git remote ${sub}"`), dir, push: false, source: `git remote ${sub}`, urlOnly: true });
+    if (url) st.targets.push({ kind: 'remote', text: repoVal(st, url, `the URL of "git remote ${sub}"`), dir, push: false, source: `git remote ${sub}`, urlOnly: true });
   } else if (sub === 'update') {
     st.targets.push({ kind: 'all-remotes', dir, source: 'git remote update' });
   }
@@ -861,7 +1013,7 @@ function ghCommand(words, env, st) {
   for (const w of rest) {
     if (!isUnknown(w) && looksLikeUrl(w.text)) st.targets.push({ kind: 'url', text: w.text, dir: st.cwd, source: `gh ${group}` });
   }
-  const repoText = repo ? val(repo, 'the repository of "gh -R"') : null;
+  const repoText = repo ? repoVal(st, repo, 'the repository of "gh -R" or GH_REPO') : null;
   if (repoText) st.targets.push({ kind: 'gh-slug', text: repoText, source: `gh ${group} -R` });
   if (group === 'repo') ghRepoTargets(sub, after, repoText, st);
   else if (group === 'api') ghApiTargets(sub, after, repoText, st);
@@ -886,11 +1038,11 @@ function ghRepoTargets(sub, after, repoText, st) {
   if (repoText) return;
   const pos = after.filter((w) => isUnknown(w) || !w.text.startsWith('-'));
   if (sub === 'list') {
-    if (pos[0]) st.targets.push({ kind: 'owner', owner: val(pos[0], 'the owner of "gh repo list"'), source: 'gh repo list' });
+    if (pos[0]) st.targets.push({ kind: 'owner', owner: repoVal(st, pos[0], 'the owner of "gh repo list"'), source: 'gh repo list' });
     return;
   }
   if (pos[0]) {
-    const t = val(pos[0], `the repository of "gh repo ${sub}"`);
+    const t = repoVal(st, pos[0], `the repository of "gh repo ${sub}"`);
     if (looksLikeUrl(t)) return; // already a url target
     st.targets.push({ kind: 'gh-slug', text: t, source: `gh repo ${sub}` });
   } else if (sub !== 'create') {
@@ -950,6 +1102,7 @@ function checkData(name, words, c, st, fromPipe) {
 
   if (SQL_CLIS.has(name) || MONGO_CLIS.has(name) || name === 'redis-cli') {
     if (texts.some((w) => w.unknown)) throw new Unknown(`"${name}" has an argument only known when the shell runs it`);
+    if (c.stdinUnknown) throw new Unknown(`"${name}" reads input only known when the shell runs it`);
     const all = `${known.join(' ')}\n${c.stdin}`;
     const re = MONGO_CLIS.has(name) ? MONGO_DESTRUCTIVE_RE : name === 'redis-cli' ? REDIS_DESTRUCTIVE_RE : DESTRUCTIVE_SQL_RE;
     if (re.test(all)) { ask(`"${name}" runs a destructive data command`); return; }
@@ -1055,4 +1208,121 @@ export function parseRemote(text) {
   const parts = p.replace(/^\/+/, '').split('/').filter(Boolean);
   if (parts.length < 2) return { host, owner: parts[0] || null, repo: null };
   return { host, owner: parts[0], repo: parts[1].replace(/\.git$/, '') };
+}
+
+// ---- Raw-text scan (repo limits) ----
+
+const CODE_HOST_RE = /(^|\.)(github|gitlab|bitbucket)\.|^git\./i;
+const RAW_STOP = String.raw`\s'"\x60;|&()<>`;
+const DYNAMIC_RE = /[$\x60]/;
+
+function stripQuotes(t) {
+  return t.replace(/^['"]+|['"]+$/g, '');
+}
+
+function rawTokens(segment) {
+  return (segment.match(/'[^']*'|"[^"]*"|\S+/g) || []).map(stripQuotes);
+}
+
+/**
+ * Repo references found anywhere in the raw command text, whether or not the shell
+ * reader can parse it, so repo limits never depend on parsing. Finds:
+ * - remote URLs: ssh://, git://, git+ssh:// and user@host:owner/repo addresses, and
+ *   http(s) URLs on a code host (github, gitlab, bitbucket, git.*) or ending in .git;
+ * - in a part of the command that runs gh: -R/--repo values, `gh repo <sub> OWNER/REPO`,
+ *   repos/OWNER/REPO and orgs|users/OWNER;
+ * - GH_REPO=... anywhere;
+ * - when the command can't be parsed, a $ or backtick in a git command that talks to a
+ *   remote.
+ * A reference that contains $ or a backtick can't be checked and is reported as
+ * `unchecked`.
+ */
+export function scanRawTargets(command, unparsable) {
+  const out = [];
+  const unchecked = (what) => out.push({
+    kind: 'unchecked',
+    reason: `${what} is only known when the shell runs it, so its repository can't be checked; use a literal repository`,
+  });
+  const slug = (text, source) => {
+    if (DYNAMIC_RE.test(text)) { unchecked(`the repository "${text}"`); return; }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) { out.push({ kind: 'url', text, source }); return; }
+    const parts = text.split('/').filter(Boolean);
+    if (parts.length === 2 || parts.length === 3) out.push({ kind: 'gh-slug', text, source });
+  };
+
+  for (const m of command.matchAll(new RegExp(String.raw`\b([a-z][a-z0-9+.-]*):\/\/([^${RAW_STOP}]+)`, 'gi'))) {
+    const scheme = m[1].toLowerCase();
+    const url = m[0];
+    const hostPath = m[2];
+    const host = hostPath.replace(/^[^@/]*@/, '').split(/[/:]/)[0];
+    const slash = hostPath.indexOf('/');
+    const pathPart = slash === -1 ? '' : hostPath.slice(slash);
+    if (scheme === 'file') continue;
+    const isGitScheme = /^(ssh|git|git\+ssh|ssh\+git)$/.test(scheme);
+    const isHttp = scheme === 'http' || scheme === 'https';
+    if (!isGitScheme && !(isHttp && (CODE_HOST_RE.test(host) || /\.git(?:[?#]|$)/.test(pathPart)))) continue;
+    const parts = pathPart.split('/').filter(Boolean);
+    if (/^api\./i.test(host)) {
+      // REST API hosts: repos/OWNER/REPO, orgs|users/OWNER.
+      if (parts[0] === 'repos' && parts.length >= 3) slug(`${parts[1]}/${parts[2]}`, 'a URL in the command');
+      else if ((parts[0] === 'orgs' || parts[0] === 'users') && parts[1]) {
+        if (DYNAMIC_RE.test(parts[1])) unchecked(`the owner in "${url}"`);
+        else out.push({ kind: 'owner', owner: parts[1], source: 'a URL in the command' });
+      }
+      continue;
+    }
+    if (!parts[0]) continue;
+    if (DYNAMIC_RE.test(parts[0])) { unchecked(`the owner in "${url}"`); continue; }
+    if (!parts[1] || DYNAMIC_RE.test(parts[1])) out.push({ kind: 'owner', owner: parts[0], source: 'a URL in the command' });
+    else out.push({ kind: 'url', text: url, source: 'a URL in the command' });
+  }
+  for (const m of command.matchAll(new RegExp(String.raw`(?:^|[\s'"=(])([A-Za-z0-9._-]+@[A-Za-z0-9.-]+):([^${RAW_STOP}]+)`, 'g'))) {
+    const parts = m[2].split('/').filter(Boolean);
+    if (parts.length < 2) continue;
+    if (DYNAMIC_RE.test(parts[0])) { unchecked(`the owner in "${m[1]}:${m[2]}"`); continue; }
+    if (DYNAMIC_RE.test(parts[1])) out.push({ kind: 'owner', owner: parts[0], source: 'a remote address in the command' });
+    else out.push({ kind: 'url', text: `${m[1]}:${m[2]}`, source: 'a remote address in the command' });
+  }
+  for (const m of command.matchAll(/(?:^|[\s;&|(])GH_REPO=('[^']*'|"[^"]*"|\S+)/g)) slug(stripQuotes(m[1]), 'GH_REPO');
+
+  // Parts of the command, split at operators and brackets. Quotes are not respected
+  // here, which can only make the scan see more.
+  for (const seg of command.split(/[;&|(){}\n]+/)) {
+    const tokens = rawTokens(seg);
+    const gh = tokens.findIndex((t) => t === 'gh' || t.endsWith('/gh'));
+    if (gh !== -1) {
+      const rest = tokens.slice(gh + 1);
+      for (let k = 0; k < rest.length; k += 1) {
+        const t = rest[k];
+        if (t === '-R' || t === '--repo') { slug(rest[k + 1] || '$', 'gh -R'); k += 1; continue; }
+        if (t.startsWith('--repo=')) { slug(t.slice(7), 'gh --repo'); continue; }
+        if (/^-R./.test(t)) { slug(t.slice(2), 'gh -R'); continue; }
+        const api = /^\/?repos\/([^/]+)\/([^/?#]+)/.exec(t);
+        if (api && !/^(\{owner\}|:owner)$/.test(api[1])) { slug(`${api[1]}/${api[2]}`, 'gh api'); continue; }
+        const org = /^\/?(?:orgs|users)\/([^/?#]+)/.exec(t);
+        if (org && !org[1].startsWith('{')) {
+          if (DYNAMIC_RE.test(org[1])) unchecked(`the owner "${org[1]}"`);
+          else out.push({ kind: 'owner', owner: org[1], source: 'gh api' });
+        }
+      }
+      if (rest[0] === 'repo' && rest[1] && !rest[1].startsWith('-')) {
+        const pos = rest.slice(2).find((t) => !t.startsWith('-'));
+        if (pos && rest[1] === 'list') {
+          if (DYNAMIC_RE.test(pos)) unchecked('the owner of "gh repo list"');
+          else out.push({ kind: 'owner', owner: pos, source: 'gh repo list' });
+        } else if (pos && (pos.includes('/') || DYNAMIC_RE.test(pos))) slug(pos, `gh repo ${rest[1]}`);
+      }
+    }
+    if (unparsable) {
+      const g = tokens.findIndex((t) => t === 'git' || t.endsWith('/git'));
+      if (g !== -1) {
+        const sub = tokens.slice(g + 1).find((t) => !t.startsWith('-'));
+        if (['push', 'fetch', 'pull', 'clone', 'ls-remote', 'remote', 'submodule'].includes(sub)
+          && tokens.slice(g + 1).some((t) => DYNAMIC_RE.test(t))) {
+          unchecked(`an argument of "git ${sub}"`);
+        }
+      }
+    }
+  }
+  return out;
 }

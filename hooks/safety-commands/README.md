@@ -42,8 +42,9 @@ dir is `$CLAUDE_CONFIG_DIR`, or else `~/.claude`.
 ## Shell grammar (`lib/shell.mjs`)
 
 The reader accepts a strict subset of POSIX shell. **If any part of a command is outside
-it, the whole command is unparsable and always-stop asks.** repo-limits then allows,
-because always-stop's ask already stops the command.
+it, the whole command is unparsable and always-stop asks.** repo-limits does not rely
+on this reader alone: it also scans the raw text for repo references (see "Repo limits
+grammar"), so an outside repo in an unparsable command is still blocked.
 
 - **Separators:** `&&`, `||`, `;`, `|`, `|&`, `&` and newline split the command into simple
   commands. Each one is checked, so **if any part asks, the whole command asks; if any
@@ -59,7 +60,8 @@ because always-stop's ask already stops the command.
   is a literal string (the usual way to pass a commit message).
 - **Redirections** (`>`, `>>`, `<`, `2>&1`, `&>`, ...) are removed from the words.
   Here-documents and here-strings become the command's stdin. An unquoted here-document
-  that contains `$(` or a backtick is unparsable.
+  that contains `$(` or a backtick is unparsable. A here-string with an unknown value
+  makes the stdin unknown.
 - **Keywords:** `if`, `then`, `else`, `elif`, `while`, `until`, `do`, `!` and `time`
   before a command are dropped, a lone `fi` or `done` is skipped, and `for NAME in ...`
   only sets a variable.
@@ -69,8 +71,17 @@ because always-stop's ask already stops the command.
 - **Wrappers** are stripped before checking: `sudo`, `env` (its `NAME=value` items count as
   assignments), `nohup`, `time`, `command`, `exec`, `nice`, `timeout`, `stdbuf` and
   `xargs`. Words given to `xargs` are unknown, so `xargs git ...` asks. Exceptions:
-  `env -C` and `env -S` ask, and `eval` always asks. `sh`, `bash`, `zsh`, `dash` and
-  `ksh` with `-c '<text>'` have their text read and checked as a command.
+  `env -C` and `env -S` ask, and `eval` always asks.
+- **Shells** (`sh`, `bash`, `zsh`, `dash`, `ksh`) are treated like `eval`. They check
+  what they will run when that is a literal, and ask when it is not:
+  - `-c '<text>'`: the text is read and checked as a command.
+  - A script file (`bash ./x.sh`, `sh -x x.sh`): only its path is checked (deploy
+    commands); its contents are not read.
+  - No script, `-s`, or `-`: the shell runs its stdin. A here-document or here-string
+    with a literal body is read and checked as a command. `echo LITERAL | bash` (plain
+    `echo`, no `-e`) is read the same way. Anything else asks: a pipe from any other
+    command (`cat x | sh`, `curl ... | sh`, `printf ... | bash`), `< file`, or a
+    here-string with an unknown value.
 - **Folder:** `cd DIR` (and `pushd`) followed by `&&`, `;`, `||` or a newline changes the
   folder for the commands after it. `cd -`, `popd`, or `cd` to an unknown value makes the
   folder unknown, so a later git or gh command asks.
@@ -90,6 +101,11 @@ because always-stop's ask already stops the command.
 
 ## git grammar (always-stop)
 
+**Options apply in order, as git applies them.** A later `--no-X` cancels an earlier `X`,
+and for `pull`, the last of `--ff`, `--no-ff` and `--ff-only` wins. A `--no-X` option is
+accepted only when `X` is an option this grammar models; any other `--no-*` asks, as does
+any unknown option. `-n`/`--dry-run` is never trusted: a push is checked as if it ran.
+
 Global options: `-C DIR` changes the folder. With `-c KEY=VALUE` or
 `--config-env=KEY=ENV`, a key under `push.`, `remote.`, `branch.`, `url.`, `pull.`,
 `alias.`, `include` or `core.sshCommand` asks, because the hook reads those settings from
@@ -98,15 +114,15 @@ option asks.
 
 | Command | Asks when |
 |---|---|
-| `git push` | `--all`, `--branches`, `--mirror`, `--tags`, `--follow-tags`, `--prune`; any refspec with `*`; a destination under `refs/` that is not `refs/heads/` (tags, notes); destination = **production** (always, even fast-forward); destination = **integration** and forced (`-f`, `--force`, `--force-with-lease[=...]`, `--force-if-includes`, or a `+` refspec); destination = any branch that is not own (forced or not); deleting (`-d`, `--delete`, or `:dst`) anything that is not own. `-n`/`--dry-run` never asks. |
+| `git push` | `--all`, `--branches`, `--mirror`, `--tags`, `--follow-tags`, `--prune`; any refspec with `*`; a destination under `refs/` that is not `refs/heads/` (tags, notes); destination = **production** (always, even fast-forward); destination = **integration** and forced (`-f`, `--force`, `--force-with-lease[=...]`, `--force-if-includes`, or a `+` refspec); destination = any branch that is not own (forced or not); deleting (`-d`, `--delete`, or `:dst`) anything that is not own. Each of these flags counts only if no later `--no-` form cancels it (`--no-force`, `--no-force-with-lease`, `--no-delete`, `--no-tags`, ...). `-n`/`--dry-run` does not exempt a push. |
 | `git push` destinations | `src:dst` → `dst`; `src` alone → `src` (`HEAD` → the current branch); no refspec → the current branch (or its upstream with `push.default=upstream`); `push.default=matching` asks; a detached HEAD asks. |
 | `git branch` | `-d`/`--delete` of a branch that is not own; `-D` or `-d -f` of any branch (it may not be merged); `-m`, `-M`, `-c`, `-C` (rename or copy); `-f NAME` when NAME is not own. With `-r`, `origin/X` means `X`. Listing and creating new branches never ask. |
 | `git tag` | Anything except listing (no arguments, `-l`, `--list`, `-n`, `--contains`, ...) and `-v`. Creating, moving, or deleting a tag asks. |
 | `git reset` | A commit argument other than `HEAD` or `@` while a branch that is not own is checked out (it moves that branch). `git reset`, `git reset -- paths`, `git reset --hard` and `-p` never ask. |
 | `git rebase` | The rewritten branch (the `<branch>` argument, else the current one) is a branch that is not own; `--exec`; `--update-refs`. `--continue`, `--abort`, `--skip`, `--quit` never ask. A detached HEAD never asks. |
-| `git commit --amend` | The current branch is a branch that is not own. |
+| `git commit --amend` | The current branch is a branch that is not own (unless a later `--no-amend` cancels it). |
 | `git merge` | The current branch is production. `--abort` and `--continue` never ask. |
-| `git pull` | Rebasing (`-r`, `--rebase`, `pull.rebase`, `branch.X.rebase`) on a branch that is not own; merging into production without `--ff-only` (or `pull.ff=only`). |
+| `git pull` | Rebasing (`-r`, `--rebase`, `pull.rebase`, `branch.X.rebase`) on a branch that is not own; merging into production unless the last of `--ff`/`--no-ff`/`--ff-only` is `--ff-only` (or none is given and `pull.ff=only`). `--no-ff-only` drops back to `pull.ff`. |
 | `git checkout -B` / `git switch -C` | The branch named is not own (it resets that branch). |
 | `git update-ref`, `filter-branch`, `filter-repo`, `replace` | Always. |
 | `git reflog expire/delete`, `git symbolic-ref A B`, `git symbolic-ref -d` | Always. |
@@ -132,10 +148,18 @@ and the next non-option word is the subcommand.
 ## Other always-stop actions
 
 - **Deploy commands:** each `deploy.commands` entry is a prefix of words. A simple command
-  (after wrappers) whose first words equal the prefix asks. When the prefix has no `/`,
-  the first word is compared by basename. An unknown word inside the compared part asks.
-  Commands hidden inside scripts can't be seen; list the script itself as a deploy
-  command.
+  (after wrappers) whose first words equal the prefix asks. An unknown word inside the
+  compared part asks.
+  - **A prefix with no `/` in its first word:** the first word is compared by basename
+    (`npm` matches `/usr/bin/npm`).
+  - **A prefix with a `/` in its first word** is a script path, relative to the checkout
+    (or absolute). It matches the same file however it is reached: `./scripts/ship.sh`,
+    `bash scripts/ship.sh`, `sh -x ./scripts/ship.sh`, `source`/`.`, an absolute path,
+    `cd scripts && ./ship.sh`, or `./scripts/../scripts/ship.sh`. The path is resolved
+    against the current folder (after `cd`) and compared relative to the checkout that
+    contains it (the session's checkout or the project's main checkout).
+  - Commands hidden inside scripts can't be seen; list the script itself as a deploy
+    command.
 - **Destructive data:**
   - SQL clients (`psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `clickhouse-client`,
     `cockroach`, `duckdb`, `bq`, `snowsql`) whose arguments or stdin contain
@@ -164,6 +188,26 @@ A *target* is an owner/repo (or just an owner) on a code host. A target outside
 `allowed.orgs` (by owner) and `allowed.repos` (by `owner/repo`) blocks; both checks ignore
 case. The host is not checked. Local paths and `file://` URLs are not targets.
 
+Targets come from two places, and both are always used:
+
+1. **The command grammar** (below), for commands the shell reader can parse.
+2. **A scan of the raw command text** (`scanRawTargets` in `lib/analyze.mjs`), parsed or
+   not, so that no shell form hides a repo:
+   - `ssh://`, `git://` and `git+ssh://` URLs, and `user@host:owner/repo` addresses;
+   - `http(s)` URLs on a code host (`github`, `gitlab`, `bitbucket`, `git.*`) or ending
+     in `.git` (`api.*` hosts by `repos/OWNER/REPO`, `orgs|users/OWNER`);
+   - in any part of the command that runs `gh`: `-R`/`--repo` values,
+     `gh repo <sub> OWNER/REPO`, `gh repo list OWNER`, `repos/OWNER/REPO` and
+     `orgs|users/OWNER`;
+   - `GH_REPO=...` anywhere.
+
+**A repo argument only known at run time blocks**, with a reason that asks for a literal
+repository. This covers a `$VAR`, `${...}`, `$(...)` or backtick in a remote position
+(`git push|fetch|pull|ls-remote|clone` remote, `git remote add|set-url` URL),
+`gh -R`/`--repo`/`GH_REPO`, `gh repo <sub>`, or a URL's owner. In a command the reader
+can't parse, a `$` or backtick anywhere in a `git push|fetch|pull|clone|ls-remote|remote|submodule`
+part also blocks.
+
 - **git:** any argument that is a URL (`scheme://...` or `user@host:path`), after
   `insteadOf` rewrites (`git ls-remote --get-url`). Also the remote of `push` (its push
   URLs), `fetch`, `pull` and `ls-remote`; with no remote given, the branch's
@@ -179,9 +223,13 @@ case. The host is not checked. Local paths and `file://` URLs are not targets.
   `gh-resolved`, or else every remote.
 - **MCP:** an input with `owner` and `repo`, or a `repo`, `repository`, `full_name`,
   `repo_full_name` or `repository_full_name` field shaped `OWNER/REPO`, or only `owner`.
-  Free text is not scanned, so a link in a ticket body doesn't count.
+  Free text in MCP inputs is not scanned, so a link in a ticket body doesn't count.
 
 ## Known limits
+
+The raw-text scan is broad on purpose. A code-host URL that names an outside repo
+anywhere in a Bash command blocks, even inside a commit message or an `echo`. Use the
+`OWNER/REPO#N` form in such text.
 
 These are guardrails, not a sandbox. They don't see what scripts, Makefiles, package
 scripts or aliases run inside; a deploy hidden in a script is caught only if the script is

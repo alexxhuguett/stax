@@ -123,11 +123,14 @@ export function loadProjectSettings(cwd, deps) {
         if (typeof v !== 'string' || v.trim() === '') {
           throw new ConfigError(`${file}: "deploy.commands" item ${n + 1} must be a non-empty command; fix the file`);
         }
-        return v.trim().split(/ +/);
+        const words = v.trim().split(/ +/);
+        // A script path is compared as a normalized, checkout-relative path.
+        if (words[0].includes('/')) words[0] = path.normalize(words[0]);
+        return words;
       });
     }
   }
-  return { ...branches, deployCommands, source: file };
+  return { ...branches, deployCommands, source: file, root: project.mainCheckout };
 }
 
 /**

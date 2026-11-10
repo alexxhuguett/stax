@@ -5,11 +5,12 @@
 //
 // Event PreToolUse, matcher Bash and MCP tools. Reads domain.yml (allowed.orgs,
 // allowed.repos), only when a command touches a hosted repo. Fails closed: a crash, a
-// missing or malformed domain.yml, or a remote it can't resolve blocks. A command it can't
-// read at all is left to always-stop, which asks.
+// missing or malformed domain.yml, a remote it can't resolve, or a repo named by a variable
+// blocks. Repo references are found both by the command grammar and by a scan of the raw
+// text, so a command the shell reader can't parse is still checked.
 
 import { pathToFileURL } from 'node:url';
-import { analyzeBash, analyzeMcp, parseRemote } from './lib/analyze.mjs';
+import { analyzeBash, analyzeMcp, parseRemote, scanRawTargets } from './lib/analyze.mjs';
 import { loadDomainAllowed, ConfigError, DEFAULT_BRANCHES } from './lib/config.mjs';
 import { allow, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
 
@@ -43,8 +44,13 @@ function decide(payload, deps) {
     // Branch names don't matter here; only the targets are used.
     const settings = { ...DEFAULT_BRANCHES, deployCommands: [] };
     const r = analyzeBash(input.command, { cwd: payload.cwd, settings, deps, homedir: deps.homedir });
-    if (r.unparsable) return allow(); // always-stop asks for any command it can't read
-    targets = r.targets.filter((t) => t.kind !== 'unknown'); // likewise: always-stop asks
+    // Other values only known at run time make always-stop ask; repo positions are
+    // reported as `unchecked` and block here.
+    const parsed = r.unparsable ? [] : r.targets.filter((t) => t.kind !== 'unknown');
+    const raw = scanRawTargets(input.command, Boolean(r.unparsable)).map((t) => ({ dir: payload.cwd, ...t }));
+    targets = [...parsed, ...raw];
+    const unchecked = targets.find((t) => t.kind === 'unchecked');
+    if (unchecked) return block(`${NAME}: ${unchecked.reason}. Blocked (fail closed).`);
   } else {
     return allow();
   }
