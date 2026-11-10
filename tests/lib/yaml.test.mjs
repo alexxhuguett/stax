@@ -96,17 +96,20 @@ describe('accepted constructs', () => {
   });
 
   test('integers', () => {
-    assert.deepEqual(y(['a: 0', 'b: 42', 'c: -7', 'd: +3']), { a: 0, b: 42, c: -7, d: 3 });
+    assert.deepEqual(y(['a: 0', 'b: 42', 'c: -7', 'd: 1000000']), { a: 0, b: 42, c: -7, d: 1000000 });
   });
 
   test('booleans and null', () => {
-    assert.deepEqual(y(['a: true', 'b: false', 'c: null', 'd: ~']), {
+    assert.deepEqual(y(['a: true', 'b: false', 'c: null']), {
       a: true,
       b: false,
       c: null,
-      d: null,
     });
   });
+
+  // Formerly accepted; now rejected because other readers type them.
+  test('a signed integer "+3" is rejected', () => rejects(['d: +3'], 1, /quote/i));
+  test('"~" is rejected as null', () => rejects(['d: ~'], 1, /quote/i));
 
   test('single-quoted strings, with doubled quote as escape', () => {
     assert.deepEqual(y(["a: 'it''s # not a comment'", "b: ''", "c: 'true'"]), {
@@ -217,6 +220,75 @@ describe('rejected constructs', () => {
   test('YAML 1.1 style booleans', () => rejects(['a: yes'], 1, /ambiguous/i));
   test('capitalised booleans and nulls', () => rejects(['a: True'], 1, /ambiguous/i));
   test('flow sequence items are checked too', () => rejects(['a: [x, 1.5]'], 1, /number format/i));
+});
+
+// Typed plain scalars are plain integers, true, false and null
+// only. Every other plain value a YAML 1.1 or 1.2 reader would type as a number,
+// boolean or null is rejected with a line-numbered error asking for quotes.
+describe('plain values other YAML readers would type', () => {
+  const typed = {
+    'YAML 1.2 null': ['~', 'Null', 'NULL'],
+    'YAML 1.1 null': ['~'],
+    'YAML 1.2 bool': ['True', 'TRUE', 'False', 'FALSE'],
+    'YAML 1.1 bool': ['y', 'Y', 'n', 'N', 'yes', 'Yes', 'YES', 'no', 'No', 'NO', 'on', 'On', 'ON', 'off', 'Off', 'OFF'],
+    'bool and null in any case': ['yEs', 'nO', 'oN', 'oFf', 'TrUe', 'fAlSe', 'nULL'],
+    'signed integers': ['+1', '+0', '-0', '+42'],
+    'leading-zero integers (1.1 octal)': ['007', '-007', '+007', '00', '0_7', '-0_7'],
+    'YAML 1.2 octal': ['0o7', '0o17'],
+    'YAML 1.2 hex': ['0x1F', '0x1f', '0xABC', '0xff'],
+    'YAML 1.1 hex, signed and underscored': ['-0x1F', '+0x1f', '0x1_F'],
+    'YAML 1.1 binary': ['0b1', '0b1_0', '-0b10', '+0b10'],
+    'underscore integers (1.1)': ['1_000', '685_230', '-1_000', '+1_000'],
+    'sexagesimal integers (1.1)': ['1:30', '190:20:30', '-1:30', '+1:30'],
+    'sexagesimal floats (1.1)': ['190:20:30.15', '-190:20:30.15', '1:30.5'],
+    'comma-grouped numbers': ['1,000', '-1,000', '+1,000', '1,000.5'],
+    'YAML 1.2 floats': ['1.5', '-1.5', '+1.5', '.5', '-.5', '1.', '1e3', '1E3', '-1e-3', '+1.5E+3', '0.0'],
+    'YAML 1.1 floats': ['1.5e+3', '6.8523015e+5', '685_230.15', '1.2.3', '.'],
+    'infinity and not-a-number': ['.inf', '.Inf', '.INF', '-.inf', '-.Inf', '+.INF', '.nan', '.NaN', '.NAN'],
+  };
+
+  for (const [form, values] of Object.entries(typed)) {
+    test(`rejects ${form}: ${values.join(' ')}`, () => {
+      for (const v of values) {
+        rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+        rejects(['ok: 1', `v: [a, ${v}]`], 2, /quote/i); // in a flow sequence too
+        rejects(['- ok', `- ${v}`], 2, /quote/i); // as a sequence item
+      }
+    });
+  }
+
+  test('quoting keeps any of them as text', () => {
+    assert.deepEqual(y(['a: "~"', "b: 'yes'", 'c: "0x1F"', 'd: "1_000"', 'e: "1:30"', 'f: "1,000"', 'g: "+1"']), {
+      a: '~', b: 'yes', c: '0x1F', d: '1_000', e: '1:30', f: '1,000', g: '+1',
+    });
+  });
+
+  test('still plain strings', () => {
+    const strings = [
+      '0.1.0-dev', '2026-11-10', '2026-11-10T10:00:00Z', 't/**', 'ACME-12', 'v1', 'v1.5', '1a', 'a1_000',
+      '0x', '0xZZ', '0b2', '0X1F', 'x:30', 'nulls', 'trueish', 'Yesterday', 'one,two', 'e3', 'inf', 'nan',
+      'example-org', '1-2', '-x', '--', 'a-', '12px',
+    ];
+    for (const s of strings) {
+      assert.deepEqual(y([`v: ${s}`]), { v: s }, `"${s}" should stay a string`);
+    }
+  });
+
+  test('plain integers, true, false and null are typed', () => {
+    assert.deepEqual(y(['a: 0', 'b: 7', 'c: -7', 'd: 10', 'e: true', 'f: false', 'g: null']), {
+      a: 0, b: 7, c: -7, d: 10, e: true, f: false, g: null,
+    });
+  });
+});
+
+describe('plain values that are lone indicators', () => {
+  for (const v of ['-', ']', '}', ',', ',x', ']x']) {
+    test(`rejects "${v}"`, () => {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      // "- -" is a valid nested sequence, so the lone "-" is checked after a key only.
+      if (v !== '-') rejects(['- ok', `- ${v}`], 2, /quote/i);
+    });
+  }
 });
 
 // Keys that name Object.prototype members must become ordinary own properties:

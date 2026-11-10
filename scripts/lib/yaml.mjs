@@ -1,10 +1,11 @@
 // Parser for the stax YAML subset (see docs/conventions.md, "The stax YAML subset").
 //
-// It accepts block mappings, block sequences, quoted and plain scalars, integers,
-// booleans, null, one-line flow sequences of scalars, and empty [] / {}.
+// It accepts block mappings, block sequences, quoted and plain scalars, one-line
+// flow sequences of scalars, and empty [] / {}. The only typed plain scalars are
+// plain integers, true, false and null; any other plain value that a YAML 1.1 or
+// 1.2 reader would type as a number, boolean or null is an error asking for quotes.
 // Everything else is rejected with a YamlError naming the line and what is
-// unsupported. It never guesses: values that other YAML parsers would read
-// differently (floats, `yes`, `True`, `007`) are errors that ask for quotes.
+// unsupported. It never guesses.
 
 export class YamlError extends Error {
   constructor(line, message) {
@@ -16,14 +17,44 @@ export class YamlError extends Error {
 }
 
 const KEY_RE = /^[A-Za-z0-9_-]+$/;
-const INT_RE = /^[-+]?[0-9]+$/;
-// Number forms YAML 1.1/1.2 parsers would convert; the subset rejects them.
-const OTHER_NUMBER_RE =
-  /^(?:[-+]?(?:\.[0-9]+|[0-9]+\.[0-9]*|[0-9]+(?:\.[0-9]*)?[eE][-+]?[0-9]+|\.[0-9]+[eE][-+]?[0-9]+)|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)|0x[0-9a-fA-F]+|0o[0-7]+|0b[01]+|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+)$/;
-const AMBIGUOUS = new Set([
-  'True', 'TRUE', 'False', 'FALSE', 'Null', 'NULL',
-  'yes', 'Yes', 'YES', 'no', 'No', 'NO', 'on', 'On', 'ON', 'off', 'Off', 'OFF', 'y', 'Y', 'n', 'N',
-]);
+// The only plain scalars that get a type: plain decimal
+// integers with no sign other than "-" and no leading zero, and exact lowercase
+// true, false and null. Everything below that a YAML reader would type differently
+// is rejected and must be quoted.
+const PLAIN_INT_RE = /^(?:0|-?[1-9][0-9]*)$/;
+
+// Resolution patterns of the YAML 1.2 core schema (spec 1.2.2, section 10.3.2).
+const YAML12 = {
+  null: /^(?:null|Null|NULL|~)$/,
+  bool: /^(?:true|True|TRUE|false|False|FALSE)$/,
+  int: /^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$/,
+  float: /^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
+};
+
+// Resolution patterns of the YAML 1.1 type repository (yaml.org/type: null, bool,
+// int, float), including base 2, 8, 16 and 60 and "_" separators.
+const YAML11 = {
+  null: /^(?:~|null|Null|NULL)$/,
+  bool: /^(?:y|Y|yes|Yes|YES|n|N|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$/,
+  int: /^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$/,
+  float: /^(?:[-+]?(?:[0-9][0-9_]*)?\.[0-9.]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
+};
+
+// Stricter than both schemas: the boolean and null words in
+// any letter case, and comma-grouped numbers (accepted by some older readers).
+const ANY_CASE_WORD_RE = /^(?:y|n|yes|no|on|off|true|false|null)$/i;
+const COMMA_NUMBER_RE = /^[-+]?[0-9][0-9_]*(?:,[0-9_]+)+(?:\.[0-9_]*)?$/;
+
+// What a YAML 1.1 or 1.2 reader would type this plain value as, or null.
+export function otherReaderType(s) {
+  if (YAML12.null.test(s) || YAML11.null.test(s)) return 'null';
+  if (YAML12.bool.test(s) || YAML11.bool.test(s) || ANY_CASE_WORD_RE.test(s)) {
+    return /^null$/i.test(s) ? 'null' : 'boolean';
+  }
+  if (YAML12.int.test(s) || YAML11.int.test(s) || YAML12.float.test(s) || YAML11.float.test(s)) return 'number';
+  if (COMMA_NUMBER_RE.test(s)) return 'number';
+  return null;
+}
 
 /**
  * Parse text in the stax YAML subset.
@@ -250,22 +281,26 @@ function plainScalar(s, line, inFlow) {
   if (inFlow && /[[\]{},]/.test(s)) {
     throw new YamlError(line, 'nested flow collections are not supported');
   }
+  if (s === '-' || /^[\]},]/.test(s)) {
+    throw new YamlError(line, `plain value "${s}" starts with a YAML indicator and is not supported; quote it`);
+  }
   if (s === 'true') return true;
   if (s === 'false') return false;
-  if (s === 'null' || s === '~') return null;
-  if (AMBIGUOUS.has(s)) {
-    throw new YamlError(line, `ambiguous value "${s}"; use true, false or null, or quote it to keep it as text`);
-  }
-  if (INT_RE.test(s)) {
-    if (/^[-+]?0[0-9]/.test(s)) {
-      throw new YamlError(line, `integer "${s}" has a leading zero; quote it to keep it as text`);
-    }
+  if (s === 'null') return null;
+  if (PLAIN_INT_RE.test(s)) {
     const n = Number(s);
-    if (!Number.isSafeInteger(n)) throw new YamlError(line, `integer "${s}" is out of range`);
+    if (!Number.isSafeInteger(n)) throw new YamlError(line, `integer "${s}" is out of range; quote it to keep it as text`);
     return n;
   }
-  if (OTHER_NUMBER_RE.test(s)) {
-    throw new YamlError(line, `number format "${s}" is not supported (only integers); quote it to keep it as text`);
+  const type = otherReaderType(s);
+  if (type === 'null' || type === 'boolean') {
+    throw new YamlError(line, `ambiguous value "${s}": YAML readers type it as ${type === 'null' ? 'null' : 'a boolean'}; use exactly true, false or null, or quote it to keep it as text`);
+  }
+  if (type === 'number') {
+    if (/^[-+]?0[0-9_]/.test(s)) {
+      throw new YamlError(line, `integer "${s}" has a leading zero (YAML 1.1 reads it as octal); quote it to keep it as text`);
+    }
+    throw new YamlError(line, `number format "${s}" is not supported: YAML readers type it as a number, and only plain integers like 42 or -7 are allowed; quote it to keep it as text`);
   }
   return s;
 }
