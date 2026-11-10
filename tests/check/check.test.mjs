@@ -1,0 +1,109 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const script = path.resolve(here, '../../scripts/check.mjs');
+const fixtures = path.join(here, 'fixtures');
+
+function check(root, ...args) {
+  const r = spawnSync(process.execPath, [script, '--root', root, ...args], { encoding: 'utf8' });
+  const problems = r.stdout.split('\n').filter((l) => /^\S+:\d+: (error|warning): /.test(l));
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, problems };
+}
+
+function tempRoot(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-check-'));
+  for (const [rel, text] of Object.entries(files)) {
+    const p = path.join(root, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, text);
+  }
+  return root;
+}
+
+// Each case: fixture folder, expected exit code, and the exact problem lines.
+const cases = [
+  ['good', 0, []],
+  ['missing-frontmatter', 1, [/^skills\/no-frontmatter\/SKILL\.md:1: error: .*missing frontmatter/]],
+  ['name-mismatch', 1, [/^skills\/alpha\/SKILL\.md:2: error: name "beta" does not match its folder "alpha"$/]],
+  ['bad-name', 1, [/^skills\/Bad_Name\/SKILL\.md:2: error: name "Bad_Name" .*lowercase letters, digits and hyphens/]],
+  ['missing-use-when', 1, [/^skills\/no-trigger\/SKILL\.md:3: error: description has no "Use when" clause/]],
+  ['long-description', 1, [/^skills\/long-description\/SKILL\.md:3: error: description is \d+ characters; the limit is 1024$/]],
+  ['warn-150', 0, [/^skills\/long-body\/SKILL\.md:151: warning: SKILL\.md is 200 lines; aim for about 150/]],
+  ['over-500', 1, [/^skills\/too-long\/SKILL\.md:501: error: SKILL\.md is 520 lines; the limit is 500/]],
+  ['broken-link', 1, [/^skills\/broken-link\/SKILL\.md:9: error: link target "missing\.md" does not exist$/]],
+  ['bad-yaml', 1, [/^skills\/bad-yaml\/SKILL\.md:3: error: .*block scalars/]],
+  ['missing-skill-file', 1, [/^skills\/empty-folder\/SKILL\.md:1: error: missing SKILL\.md in a skill folder$/]],
+];
+
+describe('skill lint fixtures', () => {
+  for (const [name, status, expected] of cases) {
+    test(`${name}: exit ${status}, ${expected.length} problem(s)`, () => {
+      const r = check(path.join(fixtures, name));
+      assert.equal(r.status, status, `exit code\n${r.stdout}${r.stderr}`);
+      assert.equal(r.problems.length, expected.length, `problem lines:\n${r.problems.join('\n')}`);
+      expected.forEach((re, i) => assert.match(r.problems[i], re));
+    });
+  }
+
+  test('the summary counts errors and warnings', () => {
+    assert.match(check(path.join(fixtures, 'over-500')).stdout, /1 error\(s\), 0 warning\(s\)/);
+    assert.match(check(path.join(fixtures, 'warn-150')).stdout, /0 error\(s\), 1 warning\(s\)/);
+    assert.match(check(path.join(fixtures, 'good')).stdout, /1 skill\(s\) linted, 0 error\(s\), 0 warning\(s\)/);
+  });
+});
+
+describe('repos without skills', () => {
+  test('passes with no skills folder', () => {
+    const r = check(tempRoot({ 'README.md': '# x\n' }));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /0 skill\(s\) linted/);
+  });
+
+  test('passes with an empty skills folder (only .gitkeep)', () => {
+    const r = check(tempRoot({ 'skills/.gitkeep': '' }));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  });
+});
+
+describe('running tests', () => {
+  const pass = "import { test } from 'node:test';\ntest('ok', () => {});\n";
+  const fail = "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('bad', () => assert.fail('boom'));\n";
+
+  test('runs every tests/**/*.test.mjs and passes when they pass', () => {
+    const root = tempRoot({ 'tests/a/one.test.mjs': pass, 'tests/b/c/two.test.mjs': pass, 'tests/helper.mjs': 'throw new Error("not a test")' });
+    const r = check(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /tests: 2 file\(s\), passed/);
+  });
+
+  test('fails when a test fails', () => {
+    const root = tempRoot({ 'tests/a/one.test.mjs': pass, 'tests/a/bad.test.mjs': fail });
+    const r = check(root);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /tests: 2 file\(s\), FAILED/);
+  });
+
+  test('--lint-only skips tests and --tests-only skips the lint', () => {
+    const root = tempRoot({ 'tests/bad.test.mjs': fail, 'skills/x/SKILL.md': '# no frontmatter\n' });
+    const lint = check(root, '--lint-only');
+    assert.equal(lint.status, 1);
+    assert.equal(lint.problems.length, 1);
+    assert.doesNotMatch(lint.stdout, /tests:/);
+    const tests = check(root, '--tests-only');
+    assert.equal(tests.status, 1);
+    assert.equal(tests.problems.length, 0);
+    assert.doesNotMatch(tests.stdout, /linted/);
+  });
+
+  test('an unknown option fails loudly', () => {
+    const r = check(fixtures, '--nope');
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /unknown option "--nope"/);
+  });
+});
