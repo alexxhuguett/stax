@@ -115,7 +115,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How skills are evaluated (eval suites, dogfooding on real projects, before/after
   comparisons of time, tokens and bugs caught).
 
-### P8. Reuse of others' work ⬜
+### P8. Reuse of others' work ✅
 - pstack, Matt Pocock's skills, others: depend on them, copy parts (licenses), or only
   take ideas?
 

@@ -510,3 +510,16 @@ lookup order means every session finds its context the same way.
   interventions. The first trial's numbers become the baseline and feed B7 and B10.
 - **Release gate:** a version is tagged only when the script tests and evals pass (plus the
   rehearsal run once B11 exists, when the build core changed).
+
+## 2026-11-10: P8 reuse of others' work (settled)
+- **Ideas only, no copied text or code, from any source,** whatever its license. Every
+  skill is written from scratch to fit the decisions here. Ideas taken: pstack (verify
+  skill structure, `correct`, autopilot-stack flow, report-only sweeps), Matt Pocock
+  (grill-me interviews, skills as written-down process), HumanLayer (separate research,
+  plan and implement; small context), Anthropic (skill authoring guidance; `skill-creator`
+  as a tool while building).
+- **No runtime dependencies on other plugins.** stax works on its own in every domain;
+  other plugins can be installed alongside but are never relied on.
+- **Credits section in the README** naming every source of ideas.
+**Why:** the original pstack has no license, and copying anything means tracking notices;
+writing our own keeps the repo clean to open-source and fitted to these decisions.

@@ -30,3 +30,15 @@ research behind this is in [`docs/research.md`](docs/research.md).
 - Generic only: nothing about a specific employer, client, codebase or dataset.
   Project-specific settings live in each project, through adapters.
 - Every design decision goes into `docs/decisions.md`; progress into `docs/progress.md`.
+
+## Credits
+
+The ideas here come from people who shared how they work with coding agents. No text or
+code is copied; everything is written from scratch. Sources, with links, are in
+[`docs/research.md`](docs/research.md). In particular:
+
+- Lauren Tan (poteto) and pstack: the verification skill, `correct`, autopilot flows,
+  report-only sweeps.
+- Matt Pocock: interviewing before building ("grill me"), skills as written-down process.
+- HumanLayer: separating research, planning and implementation; keeping context small.
+- Anthropic: guidance on writing skills and agent harnesses.

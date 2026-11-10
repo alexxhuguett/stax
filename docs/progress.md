@@ -7,13 +7,13 @@
 - Principles decided in `decisions.md`.
 - `design-map.md` lists every component to decide. Settled: W1 (operating model),
   W2 (intake and shaping), W3 (work units and tracking), W4 (planning), W5 (execution), W6 (coordination), W7 (verification), W8 (review
-  and merge), W9 (learning loop), W10 (memory and docs), W11 (human interface), W12 (safety, permissions, cost). Part 1 is done; P1 (packaging) P2 (skills) P3 (agents) P4 (hooks) P5 (adapters) P6 (onboarding) and P7 (testing) settled.
+  and merge), W9 (learning loop), W10 (memory and docs), W11 (human interface), W12 (safety, permissions, cost). Part 1 is done; P1 (packaging) P2 (skills) P3 (agents) P4 (hooks) P5 (adapters) P6 (onboarding) P7 (testing) and P8 (reuse) settled.
 - Ideas for after the first version are in `backlog.md`.
 
 ## Next
 
 1. Work through `design-map.md` component by component, next the plugin part,
-   P1–P9, next P8 (reuse of others' work). Open questions below feed into it.
+   P1–P9, next P9 (open-source readiness). Open questions below feed into it.
 2. Build the first skill: `make-verifier` (generates a project's verification skill), since
    every source agrees verification matters most.
 3. Try it on a real project's tickets and measure it (time, tokens, bugs caught by the
