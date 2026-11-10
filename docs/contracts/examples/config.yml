@@ -1,0 +1,52 @@
+# Project settings: .stax/config.yml in the repo, or
+# <claude config dir>/stax/projects/<repo>.yml when the repo isn't mine to change.
+version: 1
+project: example-app
+
+tracker:
+  adapter: plain-files
+  space: null
+  tickets_folder: work/tickets
+
+docs:
+  location: repo
+  path: docs
+  start_here: docs/start-here.md
+  decisions: docs/decisions.md
+  handoffs: work/handoffs
+  digests: docs/digests
+
+branches:
+  integration: dev
+  production: main
+
+worktree:
+  copy: [.env.test, .vscode/settings.json]
+
+parallel_limit: 4
+
+budgets:
+  per_ticket_usd: 25
+  per_day_usd: 150
+  per_ticket_tokens: null
+  per_day_tokens: null
+
+workday_end: "18:30"
+timezone: Europe/London
+
+deploy:
+  commands:
+    - npm run deploy
+    - npm run migrate:prod
+
+verify_skill: .claude/skills/verify/
+
+roles:
+  worker:
+    model: strongest
+    effort: high
+  verifier:
+    model: strongest
+    effort: high
+
+run_folder: null

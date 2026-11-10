@@ -1,0 +1,35 @@
+# Domain settings: <claude config dir>/stax/domain.yml
+# One file per Claude config (domain). Never committed to any repo.
+version: 1
+domain: example-work
+
+identity:
+  name: Jane Example
+  email: jane@example.com
+  github: jane-example
+
+# Orgs and repos agents may touch; anything else is blocked by the repo-limits hook.
+allowed:
+  orgs: [example-org]
+  repos:
+    - partner-org/shared-config
+
+# Files agents never read (glob patterns; ~ is the home folder). Quoted because they
+# start with characters YAML reserves.
+never_read:
+  - "**/.env"
+  - "**/.env.*"
+  - "**/*.pem"
+  - "**/id_rsa*"
+  - "~/.ssh/**"
+  - "**/recovery-codes*"
+
+# Placeholder until secrets from a password manager are designed (backlog B9).
+password_manager: null
+
+# Defaults for projects in this domain; project settings override them.
+defaults:
+  tracker: github-issues
+  docs:
+    location: repo
+    path: docs
