@@ -311,3 +311,70 @@ test('CLI: a broken domain.yml exits 1; --no-domain skips it; bad option exits 2
   assert.equal(skip.stdout, 'x');
   assert.equal(spawnSync(process.execPath, [SCRIPT, '--nope'], { input: '', encoding: 'utf8' }).status, 2);
 });
+
+test('CLI: --help prints the usage and exits 0', () => {
+  const r = spawnSync(process.execPath, [SCRIPT, '--help'], { input: '', encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /usage: node scripts\/scrub.mjs/);
+});
+
+// ---- Linear-time rewrites match the original regular expressions ----
+// secret-assignment and email were single regular expressions that backtracked
+// super-linearly on long lines. They are now a code scan and a bounded check; on short
+// inputs, where the old expressions are fast, both must find exactly the same spans.
+
+const OLD_ASSIGNMENT = /(?<![A-Za-z0-9_])([A-Za-z0-9_.-]*(?:[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z0-9_.-]*=)(?!\[REDACTED:)("[^"\r\n]+"|'[^'\r\n]+'|[^\s&"'#;,)]+)/dg;
+const OLD_EMAIL = /(?<![A-Za-z0-9._%+-])(?<!:\/\/[^\s\/@"'<>]*)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g;
+const PIECES = ['KEY', 'key', 'Token', 'PASSWORD', 'secret', '=', '"', "'", 'a', 'b1', '.', '-', '_', ' ', '\n', '&', '#', ';', ',', ')', '[REDACTED:x]', ':', '//', '://', '@', 'example.org', 'x.io', '/', '<', '%', '+'];
+
+function randomTexts(count, seed) {
+  let x = seed;
+  const next = (n) => {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    return x % n;
+  };
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    let s = '';
+    const len = 1 + next(14);
+    for (let j = 0; j < len; j++) s += PIECES[next(PIECES.length)];
+    out.push(s);
+  }
+  return out;
+}
+
+function oldSpans(re, group, text) {
+  const r = new RegExp(re.source, re.flags);
+  const spans = [];
+  let m;
+  while ((m = r.exec(text)) !== null) spans.push(group === 0 ? [m.index, m.index + m[0].length] : m.indices[group]);
+  return spans;
+}
+
+function newSpans(id, text) {
+  const p = BUILT_IN_PATTERNS.find((x) => x.id === id);
+  if (p.find) return p.find(text);
+  const r = new RegExp(p.re.source, p.re.flags);
+  const spans = [];
+  let m;
+  while ((m = r.exec(text)) !== null) if (!p.reject(text, m.index)) spans.push([m.index, m.index + m[0].length]);
+  return spans;
+}
+
+test('secret-assignment scan finds the same values as the original expression', () => {
+  for (const t of randomTexts(20000, 11)) assert.deepEqual(newSpans('secret-assignment', t), oldSpans(OLD_ASSIGNMENT, 2, t), JSON.stringify(t));
+});
+
+test('email check finds the same addresses as the original expression', () => {
+  for (const t of randomTexts(20000, 23)) assert.deepEqual(newSpans('email', t), oldSpans(OLD_EMAIL, 0, t), JSON.stringify(t));
+});
+
+test('every pattern runs in linear time on 300 KB pathological lines', () => {
+  const fill = (s) => s.repeat(Math.ceil(307200 / s.length)).slice(0, 307200);
+  for (const shape of ['my-token-value-', 'key.', 'TOKEN-', 'a:', 'eyJa.', 'a.b@', '@a.', 'b.', 'KEY="', "KEY='", 'a=', 'x://a:b@', 'ghp_', 'xoxb-', 'sk-', 'AIza', '-----BEGIN ', 'Authorization: ']) {
+    const t0 = performance.now();
+    scrub(fill(shape));
+    const ms = performance.now() - t0;
+    assert.ok(ms < 250, `${JSON.stringify(shape)}: ${ms.toFixed(0)} ms`);
+  }
+});

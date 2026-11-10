@@ -41,7 +41,7 @@ export const BUILT_IN_PATTERNS = [
   {
     id: 'pem-private-key',
     text: 'a PEM private key block, from "-----BEGIN ... PRIVATE KEY-----" to its END line (or to the end of the text if the END line is missing)',
-    re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)/g,
+    re: /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|[\s\S]*$)/g,
     group: 0,
   },
   {
@@ -107,16 +107,75 @@ export const BUILT_IN_PATTERNS = [
   {
     id: 'secret-assignment',
     text: 'the value in NAME=value where NAME contains KEY, SECRET, TOKEN or PASSWORD in any letter case (environment lines, URL query strings, command options)',
-    re: /(?<![A-Za-z0-9_])([A-Za-z0-9_.-]*(?:[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z0-9_.-]*=)(?!\[REDACTED:)("[^"\r\n]+"|'[^'\r\n]+'|[^\s&"'#;,)]+)/dg,
-    group: 2,
+    // A scan in code, not one regular expression: a regex with a repeated name around the
+    // keyword backtracks super-linearly on long runs of name characters.
+    find: findSecretAssignments,
   },
   {
     id: 'email',
     text: 'email addresses: local part, @, a domain with at least one dot and a letters-only top-level part (not the user part of a URL, which url-credentials covers)',
-    re: /(?<![A-Za-z0-9._%+-])(?<!:\/\/[^\s\/@"'<>]*)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g,
+    re: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g,
     group: 0,
+    reject: inUrlUserPart,
   },
 ];
+
+// ---- Code scans used by the list (each runs in linear time) ----
+
+const NAME_CHAR_RE = /[A-Za-z0-9_.-]/;
+const SECRET_WORDS = ['KEY', 'SECRET', 'TOKEN', 'PASSWORD'];
+const BARE_VALUE_RE = /[^\s&"'#;,)]+/y;
+
+/**
+ * secret-assignment: for each "=", the run of name characters ([A-Za-z0-9_.-]) right
+ * before it is the name; if it contains KEY, SECRET, TOKEN or PASSWORD (any case), the
+ * value after it is the secret: a "double-quoted" or 'single-quoted' string on one line,
+ * or a bare run up to whitespace or one of & " ' # ; , ). Already-redacted values are
+ * skipped. Every character is looked at a bounded number of times: name runs end at "="
+ * and never overlap, and after a match the scan goes on from the end of the value.
+ */
+function findSecretAssignments(text) {
+  const spans = [];
+  let from = 0;
+  for (;;) {
+    const eq = text.indexOf('=', from);
+    if (eq === -1) break;
+    from = eq + 1;
+    let s = eq;
+    while (s > 0 && NAME_CHAR_RE.test(text[s - 1])) s--;
+    if (s === eq) continue;
+    const name = text.slice(s, eq).toUpperCase();
+    if (!SECRET_WORDS.some((w) => name.includes(w))) continue;
+    const v = eq + 1;
+    if (text.startsWith('[REDACTED:', v)) continue;
+    let end = -1;
+    const q = text[v];
+    if (q === '"' || q === "'") {
+      const close = text.indexOf(q, v + 1);
+      if (close > v + 1 && !/[\r\n]/.test(text.slice(v + 1, close))) end = close + 1;
+    } else {
+      BARE_VALUE_RE.lastIndex = v;
+      const m = BARE_VALUE_RE.exec(text);
+      if (m) end = v + m[0].length;
+    }
+    if (end === -1) continue;
+    spans.push([v, end]);
+    from = end;
+  }
+  return spans;
+}
+
+// How far back the email check looks for "://"; a URL user part longer than this is
+// treated as an email address, which only redacts more.
+const URL_LOOKBACK = 256;
+const URL_STOP = new Set([' ', '\t', '\n', '\r', '\f', '\v', '/', '@', '"', "'", '<', '>']);
+
+/** True when the match starts in the user part of a URL (scheme://user@host). */
+function inUrlUserPart(text, start) {
+  let k = start - 1;
+  while (k >= 0 && start - k <= URL_LOOKBACK && !URL_STOP.has(text[k]) && !/\s/.test(text[k])) k--;
+  return k >= 2 && text[k] === '/' && text[k - 1] === '/' && text[k - 2] === ':';
+}
 
 // ---- Extra patterns from domain.yml ----
 
@@ -213,6 +272,10 @@ export function scrub(text, { extra = [] } = {}) {
   const patterns = [...BUILT_IN_PATTERNS, ...extra];
   const spans = [];
   patterns.forEach((p, priority) => {
+    if (p.find) {
+      for (const [start, end] of p.find(text)) if (end > start) spans.push({ start, end, id: p.id, priority });
+      return;
+    }
     const re = new RegExp(p.re.source, p.re.flags.includes('g') ? p.re.flags : `${p.re.flags}g`);
     let m;
     while ((m = re.exec(text)) !== null) {
@@ -221,6 +284,7 @@ export function scrub(text, { extra = [] } = {}) {
         continue;
       }
       const [start, end] = p.group === 0 ? [m.index, m.index + m[0].length] : m.indices[p.group];
+      if (p.reject && p.reject(text, start)) continue;
       if (end > start) spans.push({ start, end, id: p.id, priority });
     }
   });
@@ -268,7 +332,10 @@ function main(argv) {
   let useDomain = true;
   for (const a of argv) {
     if (a === '--no-domain') useDomain = false;
-    else {
+    else if (a === '--help' || a === '-h') {
+      process.stdout.write('usage: node scripts/scrub.mjs [--no-domain] < input > output\nRedacts the secret patterns listed in hooks/scrub/README.md; the report goes to stderr.\n');
+      process.exit(0);
+    } else {
       process.stderr.write(`scrub: unknown option "${a}"\nusage: node scripts/scrub.mjs [--no-domain] < input > output\n`);
       process.exit(2);
     }
