@@ -119,6 +119,9 @@ Once the system runs on real tickets, go back through every settled component (W
 P1–P9) and the backlog reminders with real data, and look properly for the best solution
 to each. Many were accepted as a sensible first version, not a final answer.
 - Added 2026-11-10.
+- Revisit YAML plus a home-made reader vs JSON or one vetted dependency, with data from
+  the T00 rounds (five verification rounds on the YAML reader during the v1 build).
+  Added 2026-11-10.
 
 ## B11. Rehearsal project with planted problems (first to pick up)
 A tiny fixture repo on the plain-files tracker with a few tickets and planted problems: a

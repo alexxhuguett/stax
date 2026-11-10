@@ -583,3 +583,16 @@ Parser and validator tickets define the accepted grammar in their "done when", n
 list of bad cases. Status: proposed by the owner after the second occurrence of the
 signal (T00); to be built into the Shape brief template (T34) and the `work-ticket`
 skill's brief checks.
+
+## 2026-11-10: Plain values are classified by first character
+- A plain value starting with a digit, `+` or `-` is only a plain integer, a date
+  (`YYYY-MM-DD`) or a suffixed version (`0.1.0-dev`); anything else starting that way must
+  be quoted. A value starting with `.` needs a letter next and must not be an `.inf` or
+  `.nan` spelling. Words keep the closed list (`true`/`false`/`null` typed; every other
+  bool or null spelling quoted). U+0020 is the only whitespace outside quotes; one space
+  after `key:` and `-`; no trailing spaces.
+- The reader never matches YAML's own number patterns.
+- T00 gets a final fix round 5; if it fails, T00 merges with a follow-up ticket and wave 1
+  starts without asking again.
+**Why:** four T00 rounds failed on corners of YAML's own patterns; classifying by first
+character closes the class instead of patching it.
