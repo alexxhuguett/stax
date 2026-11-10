@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+// never-read: blocks Read, Grep, Glob and Bash calls that touch a file matching the
+// domain's never_read patterns. Rules and limits: hooks/safety-content/README.md.
+//
+// Event: PreToolUse. Matcher: Read|Grep|Glob|Bash.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from '../../scripts/lib/yaml.mjs';
+import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
+import { runHook } from './run.mjs';
+
+const NAME = 'never-read';
+
+// Used only when the domain has no domain.yml yet (before domain setup). A domain.yml
+// that exists but can't be read or has no valid never_read list blocks every call.
+export const FALLBACK_NEVER_READ = [
+  '**/.env',
+  '**/.env.*',
+  '**/*.pem',
+  '**/*.key',
+  '**/id_rsa*',
+  '**/id_ed25519*',
+  '~/.ssh/**',
+  '**/recovery-codes*',
+];
+
+/** Where the domain settings live: <config dir>/stax/domain.yml (docs/contracts/config.md). */
+export function domainFile(env, home) {
+  const configDir = env.CLAUDE_CONFIG_DIR ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
+  return path.join(configDir, 'stax', 'domain.yml');
+}
+
+/** The never_read patterns for this domain. Throws when they can't be trusted. */
+export function loadPatterns(deps) {
+  const file = domainFile(deps.env, deps.homedir());
+  let text;
+  try {
+    text = deps.readFile(file);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { patterns: FALLBACK_NEVER_READ, source: 'built-in list' };
+    throw new Error(`cannot read ${file}: ${err && err.message ? err.message : err}`);
+  }
+  const data = parseYaml(text);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'never_read')) {
+    throw new Error(`${file} has no never_read list; add one (docs/contracts/config.md)`);
+  }
+  const list = data.never_read;
+  if (!Array.isArray(list) || !list.every((p) => typeof p === 'string' && p.length > 0)) {
+    throw new Error(`never_read in ${file} must be a list of non-empty quoted glob patterns`);
+  }
+  return { patterns: list, source: file };
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Turns one never_read glob into an anchored regular expression over absolute paths.
+ * `**` is any number of folders (also none), `*` and `?` stay inside one folder, `[...]`
+ * is a character class, a leading `~` is the home folder, and a pattern that is not
+ * absolute matches at any depth (as if it started with `**\/`). A trailing `/**` also
+ * matches the folder itself.
+ */
+export function globToRegExp(glob, home) {
+  let g = glob;
+  if (g === '~' || g.startsWith('~/')) g = home.replace(/\/+$/, '') + g.slice(1);
+  if (!g.startsWith('/')) g = g.startsWith('**/') ? `/${g}` : `/**/${g}`;
+  let re = '';
+  let i = 0;
+  while (i < g.length) {
+    if (g.startsWith('/**/', i)) {
+      re += '(?:/.*)?/';
+      i += 4;
+    } else if (g.startsWith('/**', i) && i + 3 === g.length) {
+      re += '(?:/.*)?';
+      i += 3;
+    } else if (g.startsWith('**', i)) {
+      re += '.*';
+      i += 2;
+    } else if (g[i] === '*') {
+      re += '[^/]*';
+      i += 1;
+    } else if (g[i] === '?') {
+      re += '[^/]';
+      i += 1;
+    } else if (g[i] === '[' && g.indexOf(']', i + 2) !== -1) {
+      const end = g.indexOf(']', i + 2);
+      let body = g.slice(i + 1, end);
+      const negate = body.startsWith('!') || body.startsWith('^');
+      if (negate) body = body.slice(1);
+      re += `[${negate ? '^' : ''}${body.replace(/[\\\]^]/g, '\\$&')}]`;
+      i = end + 1;
+    } else {
+      re += escapeRe(g[i]);
+      i += 1;
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/**
+ * The absolute paths a raw path-like string may refer to: the string resolved against
+ * cwd (after `~`, `$HOME` and `${HOME}`), and the same with glob wildcards removed, so a
+ * tool glob such as `.env*` is caught by `**\/.env`.
+ */
+export function candidates(raw, cwd, home) {
+  let s = raw.trim();
+  if (s === '') return [];
+  if (s === '~' || s.startsWith('~/')) s = home + s.slice(1);
+  s = s.replace(/^\$\{HOME\}|^\$HOME(?![A-Za-z0-9_])/, home);
+  const abs = (p) => {
+    const r = path.posix.resolve(cwd, p);
+    return r.length > 1 ? r.replace(/\/+$/, '') : r;
+  };
+  const out = new Set([abs(s)]);
+  const stripped = s.replace(/\*\*\//g, '').replace(/[*?]/g, '');
+  if (stripped !== s && stripped !== '') out.add(abs(stripped));
+  return [...out];
+}
+
+// Characters that separate words in a shell command, for the text match. This is a
+// split, not a parse: it never fails, whatever the command looks like.
+const SHELL_SPLIT_RE = /[\s;|&<>()`'"=,]+/;
+
+/** Path-like words in a raw shell command. */
+export function commandWords(command, home) {
+  const expanded = command.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
+  return expanded.split(SHELL_SPLIT_RE).filter((w) => w !== '');
+}
+
+function firstMatch(raws, cwd, home, regexes) {
+  for (const raw of raws) {
+    for (const c of candidates(raw, cwd, home)) {
+      for (const { pattern, re } of regexes) {
+        if (re.test(c)) return { raw, pattern };
+      }
+    }
+  }
+  return null;
+}
+
+function optionalString(input, key, tool) {
+  if (!Object.hasOwn(input, key) || input[key] === undefined || input[key] === null) return null;
+  if (typeof input[key] !== 'string') throw new Error(`${tool} tool_input.${key} is not a string`);
+  return input[key];
+}
+
+function requiredString(input, key, tool) {
+  const v = optionalString(input, key, tool);
+  if (v === null) throw new Error(`${tool} tool_input.${key} is missing`);
+  return v;
+}
+
+/**
+ * @param {object} payload the PreToolUse payload
+ * @param {{ env: object, homedir: () => string, cwd: () => string, readFile: (p: string) => string }} deps
+ * @returns {{ decision: 'allow' } | { decision: 'block', reason: string }}
+ */
+export function handle(payload, deps) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('the payload is not a JSON object');
+  }
+  const tool = payload[FIELD_TOOL_NAME];
+  const input = payload[FIELD_TOOL_INPUT];
+  if (typeof tool !== 'string') throw new Error('the payload has no tool_name');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('the payload has no tool_input object');
+  }
+  if (!Object.hasOwn(TOOL_FIELDS, tool)) return { decision: 'allow' };
+
+  const home = deps.homedir();
+  const cwd = typeof payload[FIELD_CWD] === 'string' && payload[FIELD_CWD] ? payload[FIELD_CWD] : deps.cwd();
+  const { patterns } = loadPatterns(deps);
+  const regexes = patterns.map((pattern) => ({ pattern, re: globToRegExp(pattern, home) }));
+  const f = TOOL_FIELDS[tool];
+
+  let raws;
+  if (tool === 'Read') {
+    raws = [requiredString(input, f.path, tool)];
+  } else if (tool === 'Grep') {
+    const p = optionalString(input, f.path, tool);
+    const glob = optionalString(input, f.glob, tool);
+    raws = [];
+    if (p !== null) raws.push(p);
+    if (glob !== null) raws.push(path.posix.join(p !== null ? p : cwd, glob));
+  } else if (tool === 'Glob') {
+    const pattern = requiredString(input, f.pattern, tool);
+    const p = optionalString(input, f.path, tool);
+    raws = [path.posix.isAbsolute(pattern) ? pattern : path.posix.join(p !== null ? p : cwd, pattern)];
+    if (p !== null) raws.push(p);
+  } else {
+    raws = commandWords(requiredString(input, f.command, tool), home);
+  }
+
+  const hit = firstMatch(raws, cwd, home, regexes);
+  if (!hit) return { decision: 'allow' };
+  return {
+    decision: 'block',
+    reason: `${tool} would touch "${hit.raw}", which matches the never-read pattern "${hit.pattern}" in the domain settings. Agents never read secret files; ask the engineer for what you need instead.`,
+  };
+}
+
+export const defaultDeps = {
+  env: process.env,
+  homedir: () => os.homedir(),
+  cwd: () => process.cwd(),
+  readFile: (p) => fs.readFileSync(p, 'utf8'),
+};
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runHook(NAME, handle, defaultDeps);
+}

@@ -1,0 +1,10 @@
+# Test domain settings for the never-read hook.
+version: 1
+domain: example-work
+never_read:
+  - "**/.env"
+  - "**/.env.*"
+  - "**/*.pem"
+  - "**/id_rsa*"
+  - "~/.ssh/**"
+  - "**/recovery-codes*"

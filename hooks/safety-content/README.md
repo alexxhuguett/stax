@@ -1,0 +1,114 @@
+# Safety hooks: content
+
+Two safety hooks (P4, W12): **never-read** keeps agents away from secret files, and
+**no-ai-attribution** keeps AI attribution out of commit, pull request and issue text.
+
+**These hooks are guardrails, not a sandbox.** They match text: paths in tool input and
+the raw text of shell commands. They stop the ordinary ways an agent reaches a secret or
+writes an attribution line, so that an honest mistake is caught. A determined command can
+evade a text match (a path built from variables, a glob that doesn't spell the name, an
+encoded string, a script that reads the file, a symlink). Real isolation needs OS-level
+controls such as file permissions or a sandboxed user; these hooks don't provide it.
+
+## Registration (done in `hooks/hooks.json` by T40)
+
+| Hook | Event | Matcher | Command |
+|---|---|---|---|
+| never-read | `PreToolUse` | `Read\|Grep\|Glob\|Bash` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/never-read.mjs"` |
+| no-ai-attribution | `PreToolUse` | `^(Bash\|mcp__.*)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/no-ai-attribution.mjs"` |
+
+The second matcher is a regular expression (Claude Code reads a matcher with characters
+other than letters, digits, `_`, `-`, spaces, `,` and `|` as an unanchored regex), so it is
+anchored to keep tools such as `BashOutput` out.
+
+## How they run
+
+- Input: the `PreToolUse` payload as JSON on stdin (`tool_name`, `tool_input`, `cwd`).
+- Allow: exit 0, no output. Block: exit 2, the reason on stderr (Claude sees it).
+- **Fail closed.** Invalid JSON, a missing or wrong-typed field, an unreadable file or any
+  other error blocks with exit 2 and says why. No flag or variable turns a hook off.
+- Each file exports `handle(payload, deps)`; `run.mjs` is the shared entry and
+  `constants.mjs` holds the exit codes and payload field names.
+
+## never-read
+
+**Patterns** come from `never_read` in `<config dir>/stax/domain.yml` (config dir is
+`$CLAUDE_CONFIG_DIR`, else `~/.claude`), read with `scripts/lib/yaml.mjs`. Project files
+can't set them. If `domain.yml` exists but can't be read, is outside the YAML subset, or
+has no list of patterns, every Read, Grep, Glob and Bash call is blocked until it is
+fixed. If there is no `domain.yml` yet, a built-in list applies (`FALLBACK_NEVER_READ`:
+`.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `~/.ssh/**`,
+`recovery-codes*`, at any depth).
+
+**Glob syntax:** `**` any number of folders (also none), `*` and `?` within one folder,
+`[abc]` / `[!abc]` a character, a leading `~` the home folder. A pattern that is not
+absolute matches at any depth. A trailing `/**` also matches the folder itself.
+
+**What is matched** (relative paths are resolved against the payload's `cwd`; `~`,
+`$HOME` and `${HOME}` become the home folder):
+
+| Tool | Checked |
+|---|---|
+| Read | `file_path` |
+| Grep | `path`, and `glob` joined to `path` (or `cwd`). The search `pattern` is not a path. |
+| Glob | `pattern` joined to `path` (or `cwd`), and `path` |
+| Bash | every word of the raw command text, split at whitespace and `; \| & < > ( ) \` ' " = ,` |
+
+A tool glob is also tried with its wildcards removed, so `.env*` is caught by `**/.env`.
+The Bash check is a split, not a parse: a command that a shell parser would reject is
+never blocked for that reason, only when one of its words matches a pattern. The flip
+side: any command that names a secret path is blocked, even `git commit -m 'remove .env'`.
+
+## no-ai-attribution
+
+**Where it looks.** Only at text that becomes a commit, pull request or issue:
+
+- Bash commands containing `git commit` (global options such as `-C dir` allowed before
+  `commit`) or `gh pr|issue create|edit|comment|review|merge|close|reopen`: the whole
+  command text, plus the contents of every file named with `-F`, `--file` or
+  `--body-file` in those commands (`-` means stdin, which is in the command text). A
+  message file that can't be read blocks the call.
+- MCP tools (`mcp__<server>__<tool>`) whose tool name has a verb (create, update, add,
+  edit, merge, submit, post, reply, push, write, comment, close, reopen) and a noun
+  (issue, pull, pr, comment, review, commit, ticket, discussion, file, context, and their
+  plurals) as words: the string values under the keys `title`, `body`, `message`,
+  `commit_message`, `commit_title`, `description`, `comment`, `comments`, `text`,
+  `subject`, at any depth. Values under `content` (file contents) are never checked.
+
+Everything else is not checked: code written with Write or Edit, other shell commands,
+other MCP tools. Code may mention any of these words freely.
+
+**Blocked forms.** Letter case and spacing don't matter; Markdown or quotes may sit
+between a phrase and the name.
+
+1. A `Co-authored-by:` trailer whose value (to the end of its line) contains an AI name,
+   the word `AI` or `LLM` in capitals, or an address at an AI vendor domain.
+2. Each of these phrases followed by an AI name or a generic AI name:
+   `Generated with`, `Generated by`, `Generated using`, `Written by`, `Written with`,
+   `Written using`, `Authored by`, `Co-authored with`, `Co-written with`,
+   `Co-written by`, `Created with`, `Created by`, `Created using`, `Drafted by`,
+   `Drafted with`, `Drafted using`, `Made with`, `Built with`, `Assisted by`,
+   `With help from`, `With the help of`.
+3. A self-description: `This` + one of commit, change, changeset, patch, PR, pull
+   request, issue, comment, description, message, code, review + `was`, `is` or
+   `has been` + optionally fully, partly, partially, mostly or entirely + generated,
+   written, created, drafted, authored or produced + `by`, `with` or `using` + an AI name
+   or a generic AI name.
+
+**AI names** (whole words): Claude Code, Claude, Anthropic, ChatGPT, GPT models
+(`GPT-4`, `GPT4o`, `GPT-5.1`, ...), OpenAI, Codex, GitHub Copilot, Copilot, Gemini, Bard,
+Cursor, Devin, Aider, Amazon Q, CodeWhisperer, Tabnine, Codeium, Windsurf, Cody, Llama,
+Mistral, Grok, DeepSeek, Qwen. **Generic AI names** (forms 2 and 3 only): `AI` or `LLM`
+in capitals, optionally preceded by "an" and followed by assistant, model, agent or tool;
+"a language model"; "a large language model". **AI vendor domains** (form 1):
+anthropic.com, openai.com, cursor.com, cursor.sh, cognition.ai, devin.ai, aider.chat,
+codeium.com, windsurf.com, tabnine.com, and their subdomains.
+
+A `Co-authored-by:` trailer naming a person, "generated with" followed by a tool that
+isn't an AI, and a sentence that mentions an AI without one of these phrasings are all
+allowed.
+
+**Limits.** Commits whose message is written in an editor, or built at run time
+(`-m "$(cat file)"`, a variable), are not seen; nor is `gh api`. A person whose name is
+on the AI name list (say, a co-author called Claude) is blocked in forms 1 and 2. A
+command that only mentions `git commit` inside a string is still checked.
