@@ -1,6 +1,6 @@
 {
   "name": "ax",
-  "version": "0.0.1",
+  "version": "0.1.0-dev",
   "description": "My way of working with coding agents: shape, plan tickets, build and verify in parallel, review.",
   "author": {
     "name": "Alejandro Huguet Lorente",

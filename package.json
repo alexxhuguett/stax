@@ -1,0 +1,14 @@
+{
+  "name": "stax",
+  "version": "0.1.0-dev",
+  "private": true,
+  "description": "The ax Claude Code plugin: skills, agents, hooks and their scripts.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node scripts/check.mjs --tests-only",
+    "check": "node scripts/check.mjs"
+  }
+}

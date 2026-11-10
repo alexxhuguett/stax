@@ -1,0 +1,15 @@
+{
+  "name": "stax",
+  "description": "Local marketplace for the ax plugin.",
+  "owner": {
+    "name": "Alejandro Huguet Lorente",
+    "email": "alejandrohuguetlorente@gmail.com"
+  },
+  "plugins": [
+    {
+      "name": "ax",
+      "source": "./",
+      "description": "My way of working with coding agents: shape, plan tickets, build and verify in parallel, review."
+    }
+  ]
+}

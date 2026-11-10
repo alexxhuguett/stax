@@ -1,0 +1,19 @@
+# Dependencies (there should be none, but never commit them)
+node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs and local environment
+*.log
+.env
+.env.*
