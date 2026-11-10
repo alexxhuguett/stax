@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "project": "example-shop",
+  "type": "web",
+  "summary": "a small orders page served by Node",
+  "stack": ["Node.js 20", "node:http"],
+  "run_folder": null,
+  "prerequisites": [{ "name": "node", "check": "node --version" }],
+  "files": [".env.test"],
+  "credentials": [
+    { "name": "TEST_USER_EMAIL", "source": ".env.test" },
+    { "name": "TEST_USER_PASSWORD", "source": ".env.test" }
+  ],
+  "ports": { "base": 43100, "per_slot": 2 },
+  "database": {
+    "name": "example_shop_test_{slot}",
+    "create": "node db.mjs create {db}",
+    "migrate": "node db.mjs migrate {db}",
+    "seed": null,
+    "drop": "node db.mjs drop {db}"
+  },
+  "env": { "PORT": "{port}", "DB_NAME": "{db}" },
+  "setup": ["node --check server.mjs"],
+  "launch": { "command": "node server.mjs", "ready_url": "http://127.0.0.1:{port}/health", "timeout_s": 20 },
+  "smoke": null,
+  "formal": [{ "name": "syntax", "command": "npm run check" }],
+  "behaviour": [],
+  "drive": {
+    "tool": "the browser tool named in the project instructions",
+    "entry": "http://127.0.0.1:{port}/",
+    "notes": ["The orders list is the start page."]
+  },
+  "cleanup": []
+}

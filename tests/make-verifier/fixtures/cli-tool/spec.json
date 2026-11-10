@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "project": "example-greet",
+  "type": "cli",
+  "summary": "a command line tool that greets by name",
+  "stack": ["Node.js 20"],
+  "run_folder": null,
+  "prerequisites": [{ "name": "node", "check": "node --version" }],
+  "files": [],
+  "credentials": [],
+  "ports": null,
+  "database": null,
+  "env": {},
+  "setup": [],
+  "launch": null,
+  "smoke": "node cli.mjs --help",
+  "formal": [{ "name": "syntax", "command": "node --check cli.mjs" }],
+  "behaviour": [],
+  "drive": { "tool": "a POSIX shell", "entry": "node cli.mjs", "notes": [] },
+  "cleanup": []
+}
