@@ -230,7 +230,8 @@ them mechanically.
   `Cc`, `Cf`, `Z`: tab, vertical tab, form feed, carriage return, NEL, no-break space,
   U+2000–U+200A, zero width space, U+2028, U+2029, U+3000, U+FEFF, ...) is rejected with
   a line-numbered error, wherever it is: indentation, after `:` or `-`, inside a plain
-  value, before or inside a comment. Inside quotes, any character is allowed.
+  value, before or inside a comment. Inside quotes, the accepted set is wider and is
+  `QCHAR` (see "Structure").
 - Indentation is spaces only. Children are indented deeper than their parent; siblings
   line up exactly.
 - **No trailing spaces** on any line, including blank and comment lines.
@@ -248,10 +249,21 @@ sequence-line = "-"     ( "" | " " value | " " key ": " ... | " " "- " ... | " "
                 # (or, for a key, a sequence at the key's own indentation), else null.
                 # "- key: value" starts a mapping whose further keys line up with "key".
 value         = ( quoted | plain | "[]" ) [ " "+ comment ]
-quoted        = "'" { any char except "'" | "''" } "'"
-              | '"' { any char except '"' and "\" | "\" ( '"' | "\" | "n" | "t" ) } '"'
+quoted        = "'" { QCHAR except "'" | "''" } "'"
+              | '"' { QCHAR except '"' and "\" | "\" ( '"' | "\" | "n" | "t" ) } '"'
                 # on one line
+QCHAR         = one character matching QUOTED_CHAR_RE
+QUOTED_CHAR_RE = /^[^\x00-\x08\x0A-\x1F\x7F-\x9F\u2028\u2029]$/u
 ```
+
+**Inside single- and double-quoted strings**, the accepted set is every character except
+the control characters U+0000–U+001F (tab U+0009 is allowed) and U+007F–U+009F, and the
+line terminators CR, LF, U+2028 and U+2029 (CR and LF are among the controls). The rule
+is the same in every context: after a key, as a sequence item, nested. Any other
+character, including a line feed reached inside an open quote, is rejected with an error
+naming the line and the character (`character U+2028 (line separator) is not allowed
+inside a quoted string`). Write a line break as `\n` in a double-quoted string. A CR
+right before LF is a CRLF line ending, not part of the string.
 
 The **only flow form** is the exact token `[]` as a whole value, meaning an empty list.
 `[ ]`, `[a]`, `{}` and every other flow collection are rejected; write a block sequence.
@@ -281,7 +293,10 @@ CHAR          = [A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]
 
 1. **First character is a digit, `+` or `-`.** Accepted only as one of:
    - (a) a plain integer, typed as a number: `INT_RE = /^(?:0|-?[1-9][0-9]*)$/`
-     (`0`, `42`, `-7`; no `+`, no leading zero, no `-0`);
+     **and** `Number.isSafeInteger(Number(value))`, that is from -9007199254740991 to
+     9007199254740991 (2^53 - 1) (`0`, `42`, `-7`; no `+`, no leading zero, no `-0`).
+     A value matching `INT_RE` outside that range (`9007199254740992`, `-9007199254740992`)
+     is rejected with an error asking to quote it;
    - (b) a date, kept as a string: `DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/`
      (`2026-11-10`);
    - (c) a suffixed version, kept as a string:
@@ -297,8 +312,9 @@ CHAR          = [A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]
    must be quoted.**
 2. **First character is `.`.** Accepted, as a string, only if the second character is an
    ASCII letter (`DOT_START_RE = /^\.[A-Za-z]/`), the value matches `TEXT_RE`, and it is
-   not one of `DOT_WORDS_RE = /^\.(?:inf|Inf|INF|nan|NaN|NAN)$/`. So `.env.test` and
-   `.vscode/settings.json` stay plain; `.5`, `.`, `./x` and `.inf` must be quoted.
+   not `.inf` or `.nan` in any letter case (`DOT_WORDS_RE = /^\.(?:inf|nan)$/i`). So
+   `.env.test`, `.vscode/settings.json`, `.info` and `.nano` stay plain; `.5`, `.`, `./x`,
+   `.inf`, `.iNf` and `.Nan` must be quoted.
 3. **First character is an ASCII letter, `_`, `/` or a Unicode letter**
    (`WORD_START_RE = /^(?:[A-Za-z_/]|\p{L})/u`). Exact lowercase `true`, `false` and
    `null` are typed. Any other value matching `TYPED_WORD_RE` (every case variant of
@@ -349,6 +365,9 @@ checks:
 Anything not in the grammar, including:
 
 - any whitespace other than U+0020, or any control or format character, outside quotes;
+- inside quotes, any character outside `QUOTED_CHAR_RE` (controls other than tab, CR,
+  LF, U+2028, U+2029);
+- plain integers outside `Number.isSafeInteger` (quote them);
 - trailing spaces, more than one space after `key:` or `-` before a value;
 - anchors `&` and aliases `*`; tags `!`;
 - block scalars `|` and `>` (use a quoted string with `\n`);

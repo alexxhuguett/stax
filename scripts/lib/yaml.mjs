@@ -25,14 +25,16 @@ export const KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 export const TYPED_WORD_RE = /^(?:true|false|null|yes|no|on|off|y|n)$/i;
 
 // Plain values whose first character is a digit, "+" or "-": only these three.
+// INT_RE is typed as a number only within Number.isSafeInteger (-(2^53 - 1) to
+// 2^53 - 1); a larger one is rejected, quote it.
 export const INT_RE = /^(?:0|-?[1-9][0-9]*)$/; // typed as a number
 export const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/; // kept as a string
 export const VERSION_RE = /^(?=[0-9.]*\.)[0-9][0-9.]*-[A-Za-z0-9.-]+$/; // kept as a string
 
 // Plain values whose first character is ".": an ASCII letter second, then TEXT,
-// and not one of DOT_WORDS.
+// and not one of DOT_WORDS (.inf and .nan in any letter case).
 export const DOT_START_RE = /^\.[A-Za-z]/;
-export const DOT_WORDS_RE = /^\.(?:inf|Inf|INF|nan|NaN|NAN)$/;
+export const DOT_WORDS_RE = /^\.(?:inf|nan)$/i;
 
 // Plain values whose first character is an ASCII letter, "_", "/" or a Unicode letter.
 export const WORD_START_RE = /^(?:[A-Za-z_/]|\p{L})/u;
@@ -46,6 +48,12 @@ const CHAR = String.raw`[A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]`;
 const WORD = String.raw`${CHAR}+(?::${CHAR}+)*`;
 export const TEXT_RE = new RegExp(String.raw`^${WORD}(?: +${WORD})*$`, 'u');
 
+// Inside single- and double-quoted strings: one character of the accepted set, every
+// character except the control characters U+0000-U+0008, U+000A-U+001F, U+007F-U+009F
+// (tab is allowed) and the line terminators U+2028 and U+2029 (CR and LF are controls).
+// Anything else is rejected with an error naming the character, in every context.
+export const QUOTED_CHAR_RE = /^[^\x00-\x08\x0A-\x1F\x7F-\x9F\u2028\u2029]$/u;
+
 // Outside quotes, U+0020 is the only whitespace allowed; every other whitespace,
 // separator, control or format character is rejected.
 const BAD_CHAR_RE = /[\p{Cc}\p{Cf}\p{Z}]/u;
@@ -55,6 +63,13 @@ const CHAR_NAMES = {
   0x2028: 'line separator', 0x2029: 'paragraph separator', 0x202f: 'narrow no-break space',
   0x205f: 'medium mathematical space', 0x3000: 'ideographic space', 0xfeff: 'zero width no-break space',
 };
+
+const charLabel = (cp) => {
+  const code = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+  return CHAR_NAMES[cp] ? `${code} (${CHAR_NAMES[cp]})` : code;
+};
+
+const notInQuotes = (cp) => `character ${charLabel(cp)} is not allowed inside a quoted string`;
 
 /**
  * Classify a plain value (comment already removed).
@@ -114,37 +129,37 @@ export function parseYaml(text, options = {}) {
   return value;
 }
 
-// Reject any whitespace other than U+0020, and any control or format character,
-// outside quoted strings (comments included). A quote opens a quoted string only at
-// the start of the content or right after ": " or "- ".
+// Check every character of a line: inside quoted strings against QUOTED_CHAR_RE;
+// outside them (comments included), reject any whitespace other than U+0020 and any
+// control or format character. A quote opens a quoted string only at the start of the
+// content or right after ": " or "- ". Returns true when the line ends inside a quote.
 function checkChars(raw, line) {
   let quote = null;
+  let escaped = false;
   let comment = false;
   const first = raw.search(/[^ ]/);
   for (let i = 0; i < raw.length; ) {
     const cp = raw.codePointAt(i);
     const ch = String.fromCodePoint(cp);
     const step = ch.length;
-    if (quote === '"') {
-      if (ch === '\\') i += 1 + (raw[i + 1] === undefined ? 0 : String.fromCodePoint(raw.codePointAt(i + 1)).length);
-      else {
-        if (ch === '"') quote = null;
-        i += step;
+    if (quote) {
+      if (!QUOTED_CHAR_RE.test(ch)) throw new YamlError(line, notInQuotes(cp));
+      if (quote === '"') {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') quote = null;
+      } else if (ch === "'") {
+        if (raw[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        quote = null;
       }
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'" && raw[i + 1] === "'") i += 2;
-      else {
-        if (ch === "'") quote = null;
-        i += step;
-      }
+      i += step;
       continue;
     }
     if (ch !== ' ' && BAD_CHAR_RE.test(ch)) {
-      const code = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
-      const name = CHAR_NAMES[cp] ? ` (${CHAR_NAMES[cp]})` : '';
-      throw new YamlError(line, `character ${code}${name} is not allowed outside quotes; the only whitespace allowed is the space U+0020`);
+      throw new YamlError(line, `character ${charLabel(cp)} is not allowed outside quotes; the only whitespace allowed is the space U+0020`);
     }
     if (!comment) {
       if (ch === '#' && (i === first || raw[i - 1] === ' ')) comment = true;
@@ -152,6 +167,7 @@ function checkChars(raw, line) {
     }
     i += step;
   }
+  return quote !== null;
 }
 
 // Split into significant lines: { line, indent, content }. Drops blank lines and
@@ -164,7 +180,11 @@ function tokenize(text, startLine) {
   let seenMarker = false;
   raw.forEach((rawLine, idx) => {
     const line = startLine + idx;
-    checkChars(rawLine, line);
+    // A line that ends inside a quote, with another line after it: the quoted string
+    // holds a line feed. (On the last line it is simply unterminated.)
+    if (checkChars(rawLine, line) && idx < raw.length - 1) {
+      throw new YamlError(line, `${notInQuotes(0x0a)}: unterminated quoted string (multi-line strings are not supported)`);
+    }
     if (rawLine.endsWith(' ')) {
       throw new YamlError(line, 'trailing space at the end of the line');
     }
@@ -280,7 +300,7 @@ function parseSequence(state, indent, underKey) {
 // True when a sequence item's text is "key: ..." rather than a scalar.
 function startsMappingEntry(text) {
   if (/^["'[\]{}&*!|>@`%?,]/.test(text)) return false;
-  return /^[^ ].*?:(?: |$)/.test(cutComment(text));
+  return /^[^ ].*?:(?: |$)/s.test(cutComment(text));
 }
 
 function splitKey(cur) {
@@ -292,7 +312,7 @@ function splitKey(cur) {
   if (c === '!') throw new YamlError(line, 'tags ("!tag") are not supported');
   if (c === '"' || c === "'") throw new YamlError(line, 'quoted keys are not supported; keys must match [A-Za-z_][A-Za-z0-9_-]*');
   if ('[]{}'.includes(c)) throw new YamlError(line, 'flow collections ("[...]", "{...}") are not supported');
-  const m = /^(.*?):( .*|)$/.exec(content);
+  const m = /^(.*?):( .*|)$/s.exec(content);
   if (!m) {
     throw new YamlError(line, 'expected "key: value" (a key, a colon and a space)');
   }
@@ -367,6 +387,7 @@ function readQuoted(text, line) {
   let i = 1;
   while (i < text.length) {
     const ch = text[i];
+    if (!QUOTED_CHAR_RE.test(ch)) throw new YamlError(line, notInQuotes(ch.codePointAt(0)));
     if (q === "'") {
       if (ch === "'") {
         if (text[i + 1] === "'") {
@@ -380,6 +401,7 @@ function readQuoted(text, line) {
       if (ch === '"') return { value: out, end: i + 1 };
       if (ch === '\\') {
         const e = text[i + 1];
+        if (e !== undefined && !QUOTED_CHAR_RE.test(e)) throw new YamlError(line, notInQuotes(e.codePointAt(0)));
         if (e === undefined || !(e in ESCAPES)) {
           throw new YamlError(line, `unsupported escape "\\${e ?? ''}" in a double-quoted string (only \\" \\\\ \\n \\t)`);
         }

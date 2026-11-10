@@ -383,6 +383,23 @@ describe('first character is a digit, "+" or "-"', () => {
     rejects(['ok: 1', 'v: 9007199254740992'], 2, /out of range/);
   });
 
+  test('integers are typed only within Number.isSafeInteger (T03)', () => {
+    // 2^53 - 1 and -(2^53 - 1): the edges of the safe range, accepted as numbers.
+    assert.deepEqual(y(['pos: 9007199254740991', 'neg: -9007199254740991']), {
+      pos: Number.MAX_SAFE_INTEGER,
+      neg: -Number.MAX_SAFE_INTEGER,
+    });
+    assert.deepEqual(y(['- 9007199254740991', '- -9007199254740991']), [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]);
+    // 2^53 and -(2^53), and further out: rejected with a quote-it error.
+    for (const v of ['9007199254740992', '-9007199254740992', '9007199254740993', '-9007199254740993', '99999999999999999999']) {
+      rejects(['ok: 1', `v: ${v}`], 2, /out of range; quote it/);
+      rejects(['- ok', `- ${v}`], 2, /out of range; quote it/);
+      rejects(['a:', '  b: 1', `  v: ${v}`], 3, /out of range; quote it/);
+    }
+    // Quoted, they are strings.
+    assert.deepEqual(y(['v: "9007199254740992"']), { v: '9007199254740992' });
+  });
+
   test('(b) dates YYYY-MM-DD are strings', () => {
     assert.deepEqual(y(['a: 2026-11-10', 'b: 0000-00-00', 'c:', '  - 1999-12-31']), {
       a: '2026-11-10', b: '0000-00-00', c: ['1999-12-31'],
@@ -416,8 +433,30 @@ describe('first character is a digit, "+" or "-"', () => {
 
 describe('first character is "."', () => {
   test('"." and an ASCII letter is a plain string', () => {
-    const ok = ['.env', '.env.test', '.vscode/settings.json', '.claude-plugin/', '.a', '.Z9', '.infinity', '.nano', '.iNf', '.Nan'];
+    const ok = ['.env', '.env.test', '.vscode/settings.json', '.claude-plugin/', '.a', '.Z9', '.infinity', '.nano'];
     for (const v of ok) assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
+  });
+
+  test('.inf and .nan in any letter case must be quoted (T03)', () => {
+    const spellings = ['.iNf', '.inF', '.InF', '.iNF', '.Nan', '.nAn', '.naN', '.nAN', '.NaN'];
+    for (const v of spellings) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      rejects(['- ok', `- ${v}`], 2, /quote/i);
+      rejects(['a:', '  b: 1', `  v: ${v}`], 3, /quote/i);
+    }
+    // Every one of the 2^3 case variants of each word.
+    for (const word of ['inf', 'nan']) {
+      for (let mask = 0; mask < 8; mask++) {
+        const v = '.' + [...word].map((c, k) => (mask & (1 << k) ? c.toUpperCase() : c)).join('');
+        rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      }
+    }
+  });
+
+  test('.info, .nano and other longer words stay plain strings (T03)', () => {
+    for (const v of ['.info', '.nano', '.Info', '.NANO', '.infinity', '.nans', '.in', '.na', '.inf.x', '.nan-1']) {
+      assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
+    }
   });
 
   test('.inf and .nan in YAML spellings must be quoted', () => {
@@ -565,4 +604,122 @@ test('errors are YamlError instances with a line property', () => {
     assert.equal(err.name, 'YamlError');
     assert.equal(err.line, 1);
   }
+});
+
+// T03: the accepted set inside single- and double-quoted strings is every character
+// except the controls U+0000-U+001F (tab excepted) and U+007F-U+009F, and the line
+// terminators CR, LF, U+2028 and U+2029. The rule is the same in every context. The
+// excluded set is written out here independently of QUOTED_CHAR_RE.
+describe('characters inside quotes (T03)', () => {
+  const isExcluded = (cp) =>
+    (cp <= 0x1f && cp !== 0x09) || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029;
+  const hex = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  // Each context: the lines around a quoted string q, and the line the string is on.
+  const contexts = {
+    'mapping value': (q) => [['ok: 1', `v: ${q}`], 2],
+    'sequence item': (q) => [['- ok', `- ${q}`], 2],
+    'nested value': (q) => [['a:', '  b: 1', `  v: ${q}`], 3],
+    'nested sequence item': (q) => [['a:', '  - x', `  - ${q}`], 3],
+    'sequence-item mapping value': (q) => [['- ok', '- k: 1', `  v: ${q}`], 3],
+    'first key of a sequence-item mapping': (q) => [['- ok', `- k: ${q}`], 2],
+  };
+  // Each quoted form, with the character in it.
+  const forms = {
+    'double-quoted': (ch) => `"a${ch}b"`,
+    'double-quoted, alone': (ch) => `"${ch}"`,
+    'double-quoted, after a backslash': (ch) => `"a\\${ch}b"`,
+    'double-quoted, after an escape': (ch) => `"a\\n${ch}"`,
+    'single-quoted': (ch) => `'a${ch}b'`,
+    "single-quoted, after ''": (ch) => `'it''s${ch}'`,
+  };
+
+  // Returns the error reason, after checking it is a YamlError on the given line.
+  function reasonFor(lines, line) {
+    try {
+      y(lines);
+    } catch (err) {
+      assert.ok(err instanceof YamlError, `expected YamlError, got ${err}`);
+      assert.equal(err.line, line, `wrong line in: ${err.message}`);
+      assert.match(err.message, new RegExp(`^line ${line}: `));
+      return err.reason;
+    }
+    return assert.fail(`should have been rejected: ${JSON.stringify(lines)}`);
+  }
+
+  const excluded = [];
+  for (let cp = 0; cp <= 0x9f; cp++) if (isExcluded(cp) && cp !== 0x0a) excluded.push(cp);
+  excluded.push(0x2028, 0x2029);
+
+  for (const cp of excluded) {
+    test(`${hex(cp)} gives the same line-numbered error in every context and form`, () => {
+      const ch = String.fromCodePoint(cp);
+      const reasons = new Set();
+      for (const make of Object.values(contexts)) {
+        for (const form of Object.values(forms)) {
+          const [lines, line] = make(form(ch));
+          reasons.add(reasonFor(lines, line));
+        }
+      }
+      assert.equal(reasons.size, 1, `different errors: ${[...reasons].join(' | ')}`);
+      const [reason] = reasons;
+      assert.match(reason, new RegExp(`^character ${hex(cp).replace('+', '\\+')}\\b`));
+      assert.match(reason, /inside a quoted string/);
+    });
+  }
+
+  test('U+000A (a line feed inside an open quote) gives the same error in every context', () => {
+    const reasons = new Set();
+    for (const make of Object.values(contexts)) {
+      for (const [open, close] of [['"a', 'b"'], ["'a", "b'"], ['"a\\', 'b"']]) {
+        const [lines, line] = make(open);
+        reasons.add(reasonFor([...lines, close, 'z: 1'], line));
+      }
+    }
+    assert.equal(reasons.size, 1, `different errors: ${[...reasons].join(' | ')}`);
+    const [reason] = reasons;
+    assert.match(reason, /^character U\+000A \(line feed\) is not allowed inside a quoted string/);
+    assert.match(reason, /unterminated/);
+  });
+
+  test('a CR right before LF is a line ending, not part of the string', () => {
+    assert.deepEqual(parseYaml('v: "a"\r\nw: \'b\'\r\n'), { v: 'a', w: 'b' });
+  });
+
+  test('the boundary characters just inside the set are accepted in every context and form', () => {
+    // Neighbours of each excluded range, plus the ends of the code space.
+    const inside = [0x09, 0x20, 0x7e, 0xa0, 0xa1, 0x2027, 0x202a, 0xfeff, 0xfffd, 0xffff, 0x1f600, 0x10ffff];
+    const accepted = {
+      'double-quoted': (ch) => [`"a${ch}b"`, `a${ch}b`],
+      'double-quoted, after an escape': (ch) => [`"a\\n${ch}"`, `a\n${ch}`],
+      'single-quoted': (ch) => [`'a${ch}b'`, `a${ch}b`],
+      "single-quoted, after ''": (ch) => [`'it''s${ch}'`, `it's${ch}`],
+    };
+    for (const cp of inside) {
+      const ch = String.fromCodePoint(cp);
+      for (const make of Object.values(contexts)) {
+        for (const form of Object.values(accepted)) {
+          const [q, want] = form(ch);
+          const [lines] = make(q);
+          const got = JSON.stringify(y(lines));
+          assert.ok(got.includes(JSON.stringify(want)), `${hex(cp)} in ${JSON.stringify(lines)} gave ${got}`);
+        }
+      }
+    }
+  });
+
+  test('every code point is accepted exactly when it is in the set', () => {
+    const cps = [];
+    for (let cp = 0; cp <= 0xffff; cp++) if (cp < 0xd800 || cp > 0xdfff) cps.push(cp);
+    cps.push(0x10000, 0x1f600, 0xe0001, 0x10ffff);
+    for (const cp of cps) {
+      if (cp === 0x27 || cp === 0x0a) continue; // the closing quote; LF is tested above
+      const ch = String.fromCodePoint(cp);
+      if (isExcluded(cp)) {
+        assert.match(reasonFor(['ok: 1', `v: '${ch}'`], 2), /inside a quoted string/, hex(cp));
+      } else {
+        assert.deepEqual(y(['ok: 1', `v: '${ch}'`]), { ok: 1, v: ch }, hex(cp));
+      }
+    }
+  });
 });
