@@ -27,7 +27,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   actors, lease renewal on resume), T11 (plain-files ticket script), T19 (GitHub Issues adapter
   and adapter template; first real use should run its `check` and one create/get on a
   scratch repo), T18 (plain-files adapter), T16 (agent hooks: verifier can't edit, no
-  finish without evidence), **T10 (`/ax:make-verifier`)**. Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  finish without evidence), **T10 (`/ax:make-verifier`)**, T13
+  (parallel-safety check and budget counter). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
