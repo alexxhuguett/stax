@@ -12,6 +12,8 @@
 
 ## Next
 
+Start the build by giving a new session `docs/kickoff-v1.md`.
+
 1. Build the first skill: `make-verifier` (generates a project's verification skill), since
    every source agrees verification matters most.
 2. Then the rest of the first version (the P2 inventory, agents, hooks, adapters).

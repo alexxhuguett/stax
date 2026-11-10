@@ -24,6 +24,7 @@ research behind this is in [`docs/research.md`](docs/research.md).
 | `docs/backlog.md` | Ideas to pick up after the first version |
 | `docs/decisions.md` | Decisions with their reasons |
 | `docs/research.md` | What expert practitioners recommend, with sources |
+| `docs/kickoff-v1.md` | The prompt that starts the v1 build session |
 
 ## Rules for this repo
 
