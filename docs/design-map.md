@@ -16,7 +16,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Autonomy levels and how they grow: daytime only → unattended runs → overnight merges?
 - How many parallel threads I can actually review (research says 3–5).
 
-### W2. Intake and shaping ⬜
+### W2. Intake and shaping ✅
 - Where work comes from: my own ideas, tickets, bug reports, findings from sweep agents.
 - How a vague idea becomes buildable: an interview ("grill me"), a written brief, a
   prototype, signatures with empty bodies? Per kind of task?
@@ -87,7 +87,8 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How it's installed into each of my Claude configurations; versioning and updates.
 
 ### P2. Skill inventory and conventions ⬜
-- Which skills exist (follows from Part 1).
+- Which skills exist (follows from Part 1). So far: `/help`, `/triage`, `/explore`,
+  `/shape`, `/make-verifier`.
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 

@@ -145,3 +145,27 @@ ticket; nothing committed to git.
   main (production).
 **Why:** verified work flows without waiting for me; merges in sequence keep dev green;
 taste gates production, where it matters; irreversible actions stay mine.
+
+## 2026-11-10: W2 intake and shaping (settled)
+- **One inbox per project.** Sources: me, the project's ticket system, bug reports and
+  feedback, agent findings (gardener B3, verifier-trust analyst B1, later QA sweeps).
+  **Anything an agent finds arrives as "proposed" and is never built without my approval.**
+- **Three sizes, three routes,** proposed by `/triage`, confirmed by me:
+  - **Tiny** (typo, config, obvious bug with a reproducible signal): fixed in a direct
+    session, no ticket, still verified and merged through the checklist.
+  - **Small** (one clear change): one prototype, hardened directly into one ticket; Shape
+    skipped.
+  - **Large** (new feature or flow, unclear problem): Explore → Shape → tickets.
+- **`/explore <question>`:** a short interview (at most 5 questions, one at a time,
+  skippable with "go"); 2–3 genuinely different prototypes in parallel in throwaway
+  worktrees; a one-page note per prototype (approach, trade-offs, what it would take,
+  screenshots or a link); a side-by-side comparison. I pick, combine, or ask for another round.
+- **`/shape`:** starts from the chosen prototype; interviews me on every open decision, one
+  question at a time with a recommended answer; produces a short design note, decisions for
+  the project's decision log, and the tickets. I approve the set in one go. Prototype code is
+  a reference by default; a ticket may say "harden" to reuse it.
+- **Every ticket brief:** goal, scope, done when (machine-checkable or tagged taste), owns,
+  blocked by, out of scope, references, risk (normal/risky), size (fits one session, or split).
+- **A `/help` command** that lists every command of the plugin with a one-line explanation.
+**Why:** poteto's curated inbox and prototypes-as-spec; Matt Pocock's and Harper Reed's
+one-question-at-a-time shaping; small tickets with checkable "done when" feed verification.
