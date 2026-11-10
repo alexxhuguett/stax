@@ -635,3 +635,25 @@ worktrees.
   `/ax:make-verifier`.
 **Why:** a verify skill the verifier can't load is friction on every ticket; a skill in
 another repo can't link to this repo's contracts, so it carries the part it needs.
+
+## 2026-11-11: Internal skills are hidden but preloadable (P2 refinement)
+- The five internal skills (`work-ticket`, `verify-ticket`, `merge-ticket`, `tickets`,
+  `write-docs`) set `user-invocable: false` (hidden from the `/` menu) and **not**
+  `disable-model-invocation`, so the worker and verifier agents can preload them. Their
+  descriptions are narrowed to their agent role so the main session doesn't pick them up.
+- **Guard:** each internal skill's first step checks its context and stops with a clear
+  message if it is missing: `merge-ticket` and `write-docs` need an active build run (run
+  state in the run folder); `work-ticket` and `verify-ticket` need a claimed ticket;
+  `tickets` needs a project with a configured or default tracker.
+- User commands that start work or have side effects keep `disable-model-invocation`
+  (P2 unchanged for them).
+**Why:** per the current Claude Code docs, `disable-model-invocation` also stops a skill
+from being preloaded into a subagent, so P2 as written would keep agents from loading
+their own process; the guard keeps a misfire harmless.
+
+## 2026-11-11: Agent models and effort (starting point for B7)
+- All four agents use the model alias `fable` (not a pinned ID). The `verifier` runs on
+  effort `xhigh`; `worker`, `prototyper` and `researcher` on `high`.
+- These per-role settings are the starting point for B7 tuning, changed only from data.
+**Why:** P3 says the strongest model for every role; the verifier carries the most
+weight (W7), so it gets the most effort.
