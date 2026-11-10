@@ -100,7 +100,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Which rules are enforced by hooks rather than instructions (e.g. no finishing without
   verification evidence, no AI attribution, session-start context).
 
-### P5. Adapters and project config ⬜
+### P5. Adapters and project config ✅
 - The generic verbs (find ready work, claim, log, link PR, close; write docs; merge
   policy) and which backends implement them first (GitHub Issues, Linear, Jira, a
   company tracker, plain files).

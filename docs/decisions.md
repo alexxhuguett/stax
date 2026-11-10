@@ -451,3 +451,34 @@ when work starts.
   domain config; deploy commands and branch names in the project config.
 **Why:** rules that must hold are enforced mechanically, not by instructions; real
 permission has to come from me, through a prompt the agent can't answer itself.
+
+## 2026-11-10: P5 adapters and project config (settled)
+- **Generic verbs** are all skills ever use: tickets (find ready, get, create as proposed,
+  claim with lease, heartbeat, set state, log milestone, attach evidence, link PR, close),
+  docs (read start-here, write a note in one write and re-read, add a decision), code host
+  (open PR, CI status, merge; `gh` first).
+- **Adapters are mapping files** per backend: each verb mapped to that backend's MCP tools
+  or CLI, scripts for the fiddly parts, and how to emulate missing features (for example a
+  claim without atomic updates: assign, then re-read). Built in: plain files and GitHub
+  Issues. `/ax:onboard` writes any other adapter from a template.
+- **Company-specific adapters live in the domain config** (`~/.claude-<domain>/stax/adapters/`),
+  never in the plugin.
+- **Domain settings:** `~/.claude-<domain>/stax/domain.yml` (identity, allowed orgs and
+  repos, never-read files, password manager, default tracker and docs location).
+- **Project settings:** a committed `.stax/config.yml` where I own the repo or the team
+  agrees; otherwise `~/.claude-<domain>/stax/projects/<repo>.yml`. `/ax:onboard` asks.
+  Project settings override domain defaults.
+- **How a session knows where it is:** domain from the Claude config it was started with,
+  project from the repo it runs in.
+**Why:** skills stay generic and portable; company details stay in their own domain; one
+lookup order means every session finds its context the same way.
+
+## 2026-11-10: B6 answered
+- Each project's context lives in its docs location, found through the start-here pointer
+  in the repo's `CLAUDE.md` (W10) and the project settings (P5).
+- Domains are kept apart by one Claude config each: identity, memory, settings, domain.yml,
+  company adapters. Hooks block repos outside the domain and secret files.
+- Switching domain means starting Claude with that domain's config (the shell functions).
+- Shared across all domains: only this plugin and my personal rules.
+- A project used from two domains is onboarded in each; the project's own docs and
+  `.stax/config.yml` are shared, the domain parts are not.

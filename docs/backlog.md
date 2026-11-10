@@ -57,7 +57,7 @@ taste reviews, and the trust report from B1.
   pick prototypes and give taste feedback, and where it runs.
 - Added 2026-11-10.
 
-## B6. Context across projects, accounts and domains (question)
+## B6. Context across projects, accounts and domains (question) ✅ answered, see decisions 2026-11-10
 How will we keep the context of each project, and manage several projects that belong to
 different accounts or domains (several projects for one employer, plus other
 organisations I work with)?
