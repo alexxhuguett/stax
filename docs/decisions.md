@@ -534,3 +534,21 @@ writing our own keeps the repo clean to open-source and fitted to these decision
   and every backlog item is done.
 - State at 2026-11-10: all commits from my personal email, no AI attribution, no employer
   or client names.
+
+## 2026-11-10: v1 build setup (approved with the plan)
+- **Scripts and hooks:** plain Node.js, ESM, no dependencies, Node >= 20, tests with
+  `node --test`; CI on Node 22.
+- **YAML:** stax reads a strict subset of YAML with its own parser (`scripts/lib/yaml.mjs`);
+  anything outside the subset is rejected with an error naming the line, never guessed.
+- **Run folder:** `<claude config dir>/stax/runs/<project>/` holds the run log and evidence
+  bundles, outside the repo and never committed (W7, W10). This build uses it too; tickets
+  and hand-off notes stay in `work/` and are committed.
+- **Attach evidence for plain-files tickets:** the ≤15-line verdict summary goes into the
+  ticket's milestone log with a pointer to the full bundle in the run folder; the bundle
+  itself is not committed.
+- **Morning digest format** is a shared contract (`docs/contracts/digest.md`) that
+  `/ax:build` writes and `/ax:status digest` shows.
+- **Merging without PRs here:** the coordinator rebases in a scratch worktree, re-runs the
+  checks, fast-forwards `dev` and pushes it; ticket branches are deleted after merge.
+**Why:** no install step anywhere; the YAML schemas from P5 stay as decided; the kickoff's
+`work/` evidence and run log conflicted with W7 and W10, which win.

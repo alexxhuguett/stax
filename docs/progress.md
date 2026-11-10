@@ -10,6 +10,15 @@
   backlog is done.
 - Ideas for after the first version are in `backlog.md`.
 
+## v1 build (in progress, started 2026-11-10)
+
+Run by hand from `docs/kickoff-v1.md`. Tickets are in `work/tickets/` (parent V1), hand-off
+notes in `work/handoffs/`, and the run log and evidence in the run folder
+(`~/.claude/stax/runs/stax/`).
+
+- Wave 0: T01 contracts merged (`docs/contracts/`). T00 skeleton is being verified. T02
+  (contract fixes from the T01 verification) is approved.
+
 ## Next
 
 Start the build by giving a new session `docs/kickoff-v1.md`.

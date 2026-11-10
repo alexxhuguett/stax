@@ -59,7 +59,7 @@ There's no ticket system for this repo, so use the **plain-files format** (W3, P
   pending, blocked and dropped (W3).
 - The first ticket in wave 0 turns this format into the official spec of the plain-files
   adapter. After that, keep the tickets in line with that spec.
-- Run log: `work/run-log.md`. Write one line per event (ticket started, verified, merged,
+- Run log: `work/run-log.md`. **Superseded (2026-11-10):** the run log and evidence live in the run folder outside the repo (`docs/contracts/run-folder.md`), per W7 and W10; see `decisions.md`, "v1 build setup". Write one line per event (ticket started, verified, merged,
   blocked, decision needed) so a new session can pick up from there.
 - Hand-off notes: `work/handoffs/<id>.md`, written by the worker (W5). They say what was
   done, how to check it, what wasn't done, and which shared docs need updating.
