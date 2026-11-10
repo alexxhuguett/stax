@@ -85,6 +85,10 @@ let the system adjust them itself based on data.
 - Added 2026-11-10.
 
 ## B8. Productive time off work, and a better morning brief
+- **Daytime independent runs too:** while I am at work, tell a session in another domain
+  (for example a personal or volunteer project) "just do this exploration" or "build these
+  tickets" and let it run all day unattended. Same mechanism as the off-hours runs: I
+  start it, it runs within limits, it reports in the digest. Added 2026-11-10.
 Design how the hours when I'm not working can still be productive, and improve the morning
 brief.
 - **Ideas:** work that is safe to run unattended (research, Explore prototypes, report-only

@@ -86,7 +86,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Claude Code plugin only, or also other agents (Codex, Cursor) via Agent Skills?
 - How it's installed into each of my Claude configurations; versioning and updates.
 
-### P2. Skill inventory and conventions ⬜
+### P2. Skill inventory and conventions ✅
 - Which skills exist (follows from Part 1). So far: `/help`, `/onboard`, `/triage`,
   `/explore`, `/shape`, `/build`, `/pause`, `/resume`, `/make-verifier`,
   `/correct`, `/retro`, `/status`, `/stop`, all typed with the `/ax:` prefix.

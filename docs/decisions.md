@@ -380,3 +380,31 @@ per domain already keep identities and data apart.
   daily use runs tagged releases.
 **Why:** keeps work days on a stable version while the plugin changes, needs no extra
 account access, and keeps the path to other tools open.
+
+## 2026-11-10: P2 skill inventory and conventions (settled)
+- **14 commands, all `/ax:`:** help, onboard, make-verifier, triage, explore, shape, build,
+  ship (new: dev → main → prod with CI/deploy updates and my approval at each step),
+  status (scopes: ticket, agents, goal, digest), pause, resume, stop, correct, retro.
+- **Five internal skills, hidden from the menu, written once and shared:** `work-ticket`,
+  `verify-ticket`, `merge-ticket`, `tickets` (generic verbs routed to the adapter),
+  `write-docs` (single-writer rules, start-here format).
+- **Only I start work:** every skill that starts work or has side effects sets
+  `disable-model-invocation`. Claude may use `help`, `status`, `triage` and `correct` on
+  its own, since they only report or propose.
+- **Conventions** (from Anthropic's skill authoring guidance, pstack and Pocock):
+  - names: lowercase, hyphens, verb or verb-noun, folder = name;
+  - descriptions: third person, what it does + when to use it, concrete trigger words,
+    within the format's length limit; tested for triggering in P7;
+  - `SKILL.md` aims for ~150 lines (hard ceiling 500, per Anthropic); detail goes in
+    reference files linked directly from `SKILL.md` (one level deep), loaded on demand;
+  - steps as a numbered checklist the agent can tick off; one example beats a paragraph;
+  - anything deterministic is a script with a test (claim and heartbeat, secret scrub,
+    evidence bundle, parallel-safety check, budget counter); scripts fail loudly with a
+    clear message instead of letting the agent guess;
+  - every instruction line names the mistake it prevents (W9); no line explaining what
+    the model already knows;
+  - Claude-specific lines are marked so a port knows what to replace (P1);
+  - English, written for a stranger (P9).
+**Why:** short skills with progressive disclosure keep context small; scripts make the
+deterministic parts reliable; manual-only side-effect commands keep me in control of
+when work starts.
