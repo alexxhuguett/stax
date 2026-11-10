@@ -39,9 +39,57 @@ describe('repo-limits: allowed', () => {
     const deps = makeDeps({ files: { [DOMAIN_FILE]: null } });
     assert.equal(handle(bash('npm test && git status'), deps).decision, 'allow');
   });
-  test('an unparsable command is left to always-stop (which asks)', () => {
-    assert.equal(decide('(git push https://github.com/outside-org/x main)').decision, 'allow');
+  test('an unparsable command with only allowed repos is left to always-stop (which asks)', () => {
+    assert.equal(decide('(git push https://github.com/example-org/app main)').decision, 'allow');
+    assert.equal(decide('gh repo clone example-org/lib && [[ -d lib ]]').decision, 'allow');
   });
+  test('words that only look like paths are not repos', () => {
+    assert.equal(decide('cp -R src/a dist/b && chmod -R u+w dist').decision, 'allow');
+    assert.equal(decide('(ls docs/contracts)').decision, 'allow');
+  });
+});
+
+// Fix round 1: a repo reference anywhere in the raw text blocks, parsed or not; a repo
+// argument that is a variable or substitution blocks.
+describe('repo-limits: raw text and unknown repo arguments block', () => {
+  const cases = [
+    ['subshell around gh repo clone', '(gh repo clone outside-org/x)', /outside-org\/x/],
+    ['command group around git clone', '{ git clone https://github.com/outside-org/x.git; }', /outside-org\/x/],
+    ['[[ ]] after git clone', 'git clone https://github.com/outside-org/x.git && [[ -d x ]]', /outside-org\/x/],
+    ['scp-like URL in an unparsable command', '(git fetch git@github.com:outside-org/x.git)', /outside-org\/x/],
+    ['ssh:// URL in an unparsable command', 'case a in a) git fetch ssh://git@github.com/outside-org/x.git;; esac', /outside-org\/x/],
+    ['gh -R in an unparsable command', '(gh pr list -R outside-org/x)', /outside-org\/x/],
+    ['gh --repo= in an unparsable command', '(gh issue list --repo=outside-org/x)', /outside-org\/x/],
+    ['GH_REPO in an unparsable command', '(GH_REPO=outside-org/x gh pr list)', /outside-org\/x/],
+    ['gh api repos/ in an unparsable command', '(gh api repos/outside-org/x/issues)', /outside-org\/x/],
+    ['gh repo view after flags in an unparsable command', '(gh repo view --web outside-org/x)', /outside-org\/x/],
+  ];
+  for (const [name, command, re] of cases) {
+    test(name, () => {
+      const r = decide(command);
+      assert.equal(r.decision, 'block', `${command}\n${r.reason}`);
+      assert.match(r.reason, re);
+    });
+  }
+  const unknown = [
+    ['gh -R with a variable', 'gh pr list -R $R'],
+    ['gh --repo with a substitution', 'gh pr list --repo "$(cat repo.txt)"'],
+    ['GH_REPO from a variable', 'GH_REPO=$R gh pr list'],
+    ['gh repo clone with a variable', 'gh repo clone "$REPO"'],
+    ['git clone of a URL with a variable', 'git clone https://github.com/outside-org/$NAME.git'],
+    ['git clone of a variable', 'git clone "$URL"'],
+    ['git fetch of a variable remote', 'git fetch "$REMOTE"'],
+    ['git push to a variable remote', 'git push $REMOTE t/T14-safety-commands'],
+    ['git remote add with a variable URL', 'git remote add up "$URL"'],
+    ['gh -R with a variable in an unparsable command', '(gh pr list -R $R)'],
+  ];
+  for (const [name, command] of unknown) {
+    test(`a repo argument only known at run time blocks: ${name}`, () => {
+      const r = decide(command);
+      assert.equal(r.decision, 'block', `${command}\n${r.reason}`);
+      assert.match(r.reason, /only known when the shell runs it.*literal/);
+    });
+  }
 });
 
 describe('repo-limits: out-of-list repo blocks', () => {

@@ -81,6 +81,7 @@ export function makeDeps(opts = {}) {
       if (args[0] === 'ls-remote' && args[1] === '--get-url') return { code: 0, stdout: `${args[2]}\n` };
       return { code: 128, stdout: '' };
     }
+    if (a === 'rev-parse --show-toplevel') return { code: 0, stdout: `${dir}\n` };
     if (a === 'symbolic-ref --quiet --short HEAD') return repo.branch ? { code: 0, stdout: `${repo.branch}\n` } : { code: 1, stdout: '' };
     if (args[0] === 'config' && args[1] === '--get') {
       const v = repo.config[args[2]];
