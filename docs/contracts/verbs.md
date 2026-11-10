@@ -18,23 +18,34 @@ improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, milestones
 
 | Verb | Inputs | Output | Fails when |
 |---|---|---|---|
-| `find ready` | optional `parent` | ready tickets in order (`tickets.md`, Parents): id, title, wave, owns, surface | tracker unreachable; a ticket is malformed |
+| `find ready` | optional `parent` | ready children in order (`tickets.md`, States and Parents): id, title, wave, owns, surface; never a parent ticket | tracker unreachable; a ticket is malformed |
 | `get` | `id` | the full ticket: frontmatter fields, body, milestone lines | not found; malformed |
 | `create` | title, wave, parent, owns, blocked_by, size, risk, taste, surface?, brief body | new id; state is always `proposed` | a W2 brief field is missing |
-| `claim` | `id`, holder | the lease: holder, claimed_at, lease_until | not ready; live claim by another holder; lock busy after retry |
+| `claim` | `id`, holder | the lease: holder, claimed_at, lease_until | not ready and lease not expired; a parent ticket; live claim by another holder; lock busy after retry |
 | `heartbeat` | `id`, holder | new `lease_until` | holder is not the current claimant (the worker has lost the claim and stops) |
-| `set state` | `id`, state, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` |
+| `set state` | `id`, state, reason (required for `blocked`) | new state | transition not allowed by `tickets.md` (the child table, or the parent table for a ticket with no `parent`) |
 | `log milestone` | `id`, milestone, detail | the appended line | unknown milestone |
 | `attach evidence` | `id`, bundle path, summary (≤15 lines) | the pointer as stored | summary over 15 lines; bundle has no valid `verdict.md` |
 | `link PR` | `id`, PR URL or branch | stored link | ticket not found |
 | `close` | `id`, outcome (`merged` or `dropped`) | final state | transition not allowed |
 
 Notes:
-- `log milestone` also renews the lease of the ticket's holder.
+- `log milestone` also renews the lease of the ticket's holder. After each push of the
+  ticket branch the worker calls `heartbeat` (W3 counts pushes as heartbeats).
 - `claim` re-run by the current holder renews the lease and succeeds.
 - `attach evidence` for plain files writes the summary under a `verdict` milestone line
-  and points to the bundle in the run folder; the bundle is never committed. A tracker
-  with attachments also gets the key screenshots.
+  and points to the bundle in the run folder; the bundle and its screenshots are never
+  committed. A tracker with attachments also gets the key screenshots (decision
+  2026-11-10, "Plain-files tickets: evidence, readiness, location").
+- `find ready` counts a `taste pending` blocker as merged, except for a dependent with the
+  same `surface`; a dependent of a `dropped` blocker is not ready and the coordinator
+  moves it to `blocked` (`tickets.md`, States).
+- Plain files: every ticket verb runs through the tickets script against the main
+  checkout's tickets folder, also when called from a ticket worktree; workers never
+  commit ticket files on their own branches (`tickets.md`, Location).
+- `claim` on an `in progress` ticket with an expired lease is a takeover; only the
+  coordinator starts one, after deciding the old worker is not running (`tickets.md`,
+  Staleness).
 - Emulating an atomic claim: a lock file (plain files) or assign-then-re-read (a tracker
   without atomic updates); if the re-read shows another holder, the claim failed.
 

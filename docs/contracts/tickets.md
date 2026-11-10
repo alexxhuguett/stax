@@ -8,9 +8,13 @@ milestones), W4 (`surface`, waves, ownership), W6 (paused), W7 (attach evidence)
 ## Location
 - One file per ticket: `<tickets folder>/<id>.md`. Default folder `work/tickets/`, set by
   `tracker.tickets_folder` in project settings (`config.md`).
-- Tickets are read and written in the project's main checkout, never in a ticket worktree,
-  so every agent sees one copy. The coordinator commits ticket changes to the integration
-  branch.
+- **Main checkout only** (decision 2026-11-10, "Plain-files tickets: evidence,
+  readiness, location"): ticket files live in the project's main checkout, never in a
+  ticket worktree, so every agent sees one copy. The coordinator commits ticket changes
+  to the integration branch. Workers read and update tickets only through the tickets
+  script, run against the main checkout's tickets folder (an absolute path, never their
+  worktree's copy), and never commit ticket files on their own branches. *Prevents:
+  divergent copies of one ticket across worktrees.*
 - Lock files `<id>.lock` sit next to the tickets and are never committed.
 
 ## Frontmatter
@@ -63,9 +67,17 @@ YAML between two `---` lines at the top of the file, stax YAML subset only.
 Stored in `state`: `proposed`, `approved`, `in progress`, `verifying`, `merged`,
 `taste pending`, `blocked`, `paused`, `dropped`.
 
-**`ready` is computed, never stored:** `state: approved` and every id in `blocked_by` is
-`merged` or `taste pending` (both are on the integration branch). A ticket whose blocker
-is `dropped` is not ready; the coordinator reports it.
+**`ready` is computed, never stored** (W3, refined by decision 2026-11-10, "Plain-files
+tickets: evidence, readiness, location"): `state: approved` and every id in `blocked_by`
+counts as merged. A blocker counts as merged when it is:
+- `merged`; or
+- `taste pending` (its code is on the integration branch), **except** when the dependent
+  has a `surface` equal to the blocker's `surface`: then the dependent waits until the
+  blocker leaves `taste pending` (the owner cleared the taste check), so taste on a shared
+  surface settles before the next ticket on it builds (W4).
+
+A `dropped` blocker never counts. The coordinator moves the dependent to `blocked` with
+`blocked_reason: "blocker dropped, needs replanning"`, so it reaches the digest.
 
 | From → to | Who | When |
 |---|---|---|
@@ -78,7 +90,7 @@ is `dropped` is not ready; the coordinator reports it.
 | verifying → taste pending | coordinator | merged with unresolved taste items |
 | taste pending → merged | owner | taste reviewed |
 | in progress / verifying → blocked | worker or coordinator | out-of-scope need, two failed rounds, budget, unanswered ask |
-| approved → blocked | coordinator | a blocker was dropped or a question came up |
+| approved → blocked | coordinator | a blocker was dropped (reason `blocker dropped, needs replanning`) or a question came up |
 | blocked → approved / in progress | coordinator, after the owner's answer | back to where it was |
 | in progress / verifying → paused | coordinator (`/ax:pause`) | worker reached a checkpoint |
 | paused → in progress | coordinator (`/ax:resume`) | work continues from its branch |
@@ -86,8 +98,8 @@ is `dropped` is not ready; the coordinator reports it.
 | any except merged → dropped | owner, or coordinator with the owner's OK | |
 
 Any other transition is rejected. Leaving `in progress`, `verifying` or `paused` for
-`approved`, `merged`, `taste pending` or `dropped` clears the claim fields; a parent
-ticket is never claimed.
+`approved`, `merged`, `taste pending` or `dropped` clears the claim fields. The table
+above is for child tickets; a parent ticket has its own, shorter table (Parents).
 
 ## Claiming
 The lock is a short mutex around each frontmatter write; the lease lives in the
@@ -155,11 +167,30 @@ Milestones: `claimed`, `built`, `verifying`, `verdict`, `merged`, `blocked`, `pa
 milestone log, with a pointer to the full bundle in the run folder. The bundle itself is
 never committed. The summary lines follow the `verdict` line, indented by two spaces; the
 pointer is relative to the project's run folder (`run-folder.md`). Summary format:
-`evidence.md`.
+`evidence.md`. **No screenshots** go into a plain-files ticket: only the summary and the
+pointer (decision 2026-11-10, "Plain-files tickets: evidence, readiness, location",
+refining W7, which forbids committing evidence). Trackers with attachments also get the
+key screenshots (`verbs.md`).
 
 ## Parents
-One parent ticket per Shape run; its children name it in `parent`. "What's next" = the
-ready children, ordered by `wave`, then by id in natural order (`T2` before `T10`).
+One parent ticket per Shape run (W3); its children name it in `parent`. "What's next" =
+the ready children, ordered by `wave`, then by id in natural order (`T2` before `T10`).
+
+A parent ticket (one with no `parent` key) is a container: it is **never claimed**, never
+has claim fields, and is never ready, so `find ready` never returns it. It may only be in
+`proposed`, `approved`, `in progress`, `merged` or `dropped`:
+
+| From → to | Who | When |
+|---|---|---|
+| (new) → proposed | Shape (`create`) | the Shape run writes its plan |
+| proposed → approved | owner | owner approves the Shape set |
+| approved → in progress | coordinator (`set state`) | `/ax:build <parent>` starts its first child |
+| in progress → merged | coordinator (`close`) | every child is `merged` or `dropped` |
+| any except merged → dropped | owner, or coordinator with the owner's OK | |
+
+Any other transition of a parent is rejected; `set state` checks which table applies by
+whether the ticket has a `parent` key. While any child is `taste pending`, the parent
+stays `in progress`.
 
 ## Example
 ```yaml
