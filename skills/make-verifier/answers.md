@@ -44,6 +44,13 @@ two workers running side by side: ports, database names, output folders.
 - `web` and `api` need `ports` and `launch`; `cli` and `library` need `smoke`.
 - `database.name` contains `{slot}`, and `database.drop` is set, so that each worktree
   gets its own database and cleanup can remove it.
+- Never the project's default port or database: `launch.ready_url` and, for `web` and
+  `api`, `drive.entry` use `{port}`; the app gets `{port}` through `env` or in
+  `launch.command`; with a database, `env` sets the app's database to `{db}` (or every
+  database command and `launch.command` name `{db}` themselves).
+- Credentials from a file are read by the generated helpers at run time and put into
+  the environment of the app and of every helper command, by name; `verify.json` and the
+  skill hold only the name and the source.
 - No value looks like a secret: no `user:pass@` in URLs, no token prefixes (`ghp_`,
   `sk-`, `AKIA`, ...), no JSON web tokens, no private keys, no `Authorization` or bearer
   values, no `NAME_KEY=value`. Write `$NAME` to refer to a credential instead.

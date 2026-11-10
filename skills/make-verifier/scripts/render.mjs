@@ -26,7 +26,20 @@ export const TEMPLATES = path.resolve(HERE, '..', 'templates');
 export const DEFAULT_TARGET = '.claude/skills/verify';
 export const DRAFT_BEGIN = '<!-- verify:draft:begin -->';
 export const DRAFT_END = '<!-- verify:draft:end -->';
-export const GENERATED_FILES = ['SKILL.md', 'helpers.mjs', 'verify.json'];
+export const GENERATED_FILES = ['SKILL.md', 'evidence-format.md', 'helpers.mjs', 'verify.json'];
+export const CONTRACTS = path.resolve(HERE, '../../../docs/contracts');
+export const PLUGIN_JSON = path.resolve(HERE, '../../../.claude-plugin/plugin.json');
+export const STAMP_RE = /^<!-- stax-version: (\S+) -->$/m;
+
+// The parts of the contracts the generated skill carries in evidence-format.md:
+// [contract file, section heading]. Only what a verify skill needs.
+export const EVIDENCE_SECTIONS = [
+  ['run-folder.md', 'Location'],
+  ['run-folder.md', 'Layout'],
+  ['evidence.md', 'Where'],
+  ['evidence.md', 'verdict.md'],
+  ['evidence.md', 'Rules'],
+];
 
 const TYPES = ['web', 'api', 'cli', 'library'];
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -194,12 +207,110 @@ export function validateSpec(spec) {
       if (re.test(s)) fail(`${where}: looks like it contains ${what}; reference test credentials by name under "credentials", never by value`);
     }
   }
+  checkOwnSlot(out);
   const names = new Set();
   for (const c of out.credentials) {
     if (names.has(c.name)) fail(`credentials: "${c.name}" is listed twice`);
     names.add(c.name);
   }
   return out;
+}
+
+/**
+ * True when `text` carries this slot's value for `token`: directly ("{port}") or
+ * through an env entry whose value does ("$PORT" or "${PORT}" with PORT = "{port}").
+ */
+function carries(spec, text, token) {
+  if (text.includes(`{${token}}`)) return true;
+  return Object.entries(spec.env).some(([k, v]) => v.includes(`{${token}}`) && new RegExp(`\\$(?:${k}\\b|\\{${k}\\})`).test(text));
+}
+
+/**
+ * Every worker uses its own ports and test database (W5), never the project's
+ * defaults: whatever starts, reaches or changes the app must carry the slot's values.
+ */
+function checkOwnSlot(spec) {
+  const envHas = (token) => Object.values(spec.env).some((v) => v.includes(`{${token}}`));
+  if (spec.launch) {
+    if (!spec.launch.ready_url.includes('{port}')) fail('launch.ready_url: must use {port}, so that the doctor checks this slot\'s app, not one on the default port');
+    if (!envHas('port') && !carries(spec, spec.launch.command, 'port')) fail('launch: the app must get this slot\'s port, through env (for example "PORT": "{port}") or {port} in launch.command; otherwise it starts on its default port');
+  }
+  if ((spec.type === 'web' || spec.type === 'api') && !spec.drive.entry.includes('{port}')) {
+    fail('drive.entry: must use {port}, so that driving reaches this slot\'s app, not one on the default port');
+  }
+  // Every command runs with the slot's env, so an env entry set to {db} reaches them all;
+  // without one, each database command and the launch must name {db} themselves.
+  if (spec.database && !envHas('db')) {
+    for (const step of ['create', 'migrate', 'seed', 'drop']) {
+      const c = spec.database[step];
+      if (c && !c.includes('{db}')) fail(`database.${step}: must use {db}, or env must set the app's database to {db} (for example "DATABASE_NAME": "{db}"), so that it never touches the project's default database`);
+    }
+    if (spec.launch && !spec.launch.command.includes('{db}')) {
+      fail('env: the app must get this slot\'s database (for example "DATABASE_NAME": "{db}"), or launch.command must use {db}; otherwise it uses its default database');
+    }
+  }
+}
+
+// ---- Evidence format, carried from the contracts ----
+
+export function staxVersion(pluginJson = PLUGIN_JSON) {
+  let v;
+  try {
+    v = JSON.parse(fs.readFileSync(pluginJson, 'utf8')).version;
+  } catch (err) {
+    fail(`cannot read the stax version from ${pluginJson}: ${err.message}`);
+  }
+  if (typeof v !== 'string' || !/^\S+$/.test(v)) fail(`${pluginJson}: "version" must be a string`);
+  return v;
+}
+
+/** The body of a "## <heading>" section, up to the next "## " heading outside code fences. */
+export function contractSection(text, heading, where = 'contract') {
+  const lines = text.split('\n');
+  let fence = null;
+  let start = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
+    if (f) {
+      if (fence === null) fence = f[1][0];
+      else if (f[1][0] === fence) fence = null;
+      continue;
+    }
+    if (fence !== null || !/^## /.test(lines[i])) continue;
+    if (start === -1 && lines[i] === `## ${heading}`) start = i + 1;
+    else if (start !== -1) {
+      end = i;
+      break;
+    }
+  }
+  if (start === -1) fail(`${where} has no "## ${heading}" section; update EVIDENCE_SECTIONS in render.mjs to match the contract`);
+  return lines.slice(start, end).join('\n').trim();
+}
+
+/** evidence-format.md: the contract sections a verify skill needs, stamped with the stax version. */
+export function renderEvidenceFormat({ contractsDir = CONTRACTS, pluginJson = PLUGIN_JSON } = {}) {
+  const version = staxVersion(pluginJson);
+  const parts = [
+    '# Evidence format',
+    '',
+    `<!-- stax-version: ${version} -->`,
+    `Carried from the stax contracts \`run-folder.md\` and \`evidence.md\`, stax version ${version}.`,
+    'make-verifier rewrites this file from the contracts on every re-run; never edit it by hand,',
+    'otherwise the next re-run shows the edit as a diff to undo. When the installed stax version',
+    'differs from the stamp above, re-run make-verifier so that evidence follows the current format.',
+  ];
+  for (const [file, heading] of EVIDENCE_SECTIONS) {
+    const p = path.join(contractsDir, file);
+    let text;
+    try {
+      text = fs.readFileSync(p, 'utf8');
+    } catch (err) {
+      fail(`cannot read the contract ${p}: ${err.message}`);
+    }
+    parts.push('', `## ${heading} (from ${file})`, '', contractSection(text, heading, file));
+  }
+  return parts.join('\n') + '\n';
 }
 
 // ---- Rendering ----
@@ -229,7 +340,7 @@ export function normalizeTarget(target) {
 }
 
 /** Renders the verify skill. Returns { name: content } for every generated file. */
-export function renderSkill(rawSpec, target = DEFAULT_TARGET, templates = TEMPLATES) {
+export function renderSkill(rawSpec, target = DEFAULT_TARGET, { templates = TEMPLATES, contractsDir = CONTRACTS, pluginJson = PLUGIN_JSON } = {}) {
   const spec = validateSpec(rawSpec);
   const dir = normalizeTarget(target);
   const name = path.posix.basename(dir);
@@ -244,8 +355,8 @@ export function renderSkill(rawSpec, target = DEFAULT_TARGET, templates = TEMPLA
 
   const doctorChecks = [
     ...spec.prerequisites.map((p) => `\`${p.check}\` succeeds (${p.name})`),
-    ...spec.files.map((f) => `\`${f}\` exists in the worktree (never read)`),
-    ...spec.credentials.map((c) => `credential \`${c.name}\` is available from ${c.source} (never read)`),
+    ...spec.files.map((f) => `\`${f}\` exists in the worktree`),
+    ...spec.credentials.map((c) => `credential \`${c.name}\` is set in ${c.source === 'env' ? 'the environment' : `\`${c.source}\``} (its value is never printed)`),
     spec.ports ? `this slot's ports are free` : null,
     ...spec.setup.map((c) => `setup \`${c}\` succeeds`),
     spec.database ? `the test database is rebuilt (${['drop', 'create', 'migrate', 'seed'].filter((k) => spec.database[k]).join(', ')})` : null,
@@ -289,7 +400,7 @@ export function renderSkill(rawSpec, target = DEFAULT_TARGET, templates = TEMPLA
     dir,
     helpers,
     description: quoteYaml(
-      `Launches, health-checks, drives and cleans up ${spec.project} (${spec.type}) for verification, and says which evidence to capture and where. Use when verifying a ticket, self-checking a "done when" item, or running the doctor for ${spec.project}.`,
+      `Verifies a ticket or change in ${spec.project} against its "done when" items: runs the doctor, starts the ${spec.type} on this worktree's own ports and test database, drives it like a user and captures evidence. Use when verifying a ticket, branch or change in ${spec.project} against its "done when" items.`,
     ),
     slot_desc: `${ports}; ${db}.`,
     doctor_app: server ? 'starts the app, waits until it answers, and stops it' : 'runs the smoke command',
@@ -310,6 +421,7 @@ export function renderSkill(rawSpec, target = DEFAULT_TARGET, templates = TEMPLA
 
   return {
     'SKILL.md': fill(read('SKILL.md.tmpl'), ctx, 'SKILL.md.tmpl'),
+    'evidence-format.md': renderEvidenceFormat({ contractsDir, pluginJson }),
     'helpers.mjs': read('helpers.mjs'),
     'verify.json': JSON.stringify(spec, null, 2) + '\n',
   };

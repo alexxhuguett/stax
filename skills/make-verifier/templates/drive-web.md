@@ -11,7 +11,8 @@ Browser tool: {{drive_tool}}. Start page: `{{drive_entry}}` (the port is this sl
    `logs/network.txt`; an item with unexplained errors is not a pass.
 5. Also try one bad input and one edge case per item, so that a happy-path-only fix is
    caught.
-6. Sign in only with the test credentials below.
+6. Sign in only with the test credentials below, typed by a script run through
+   `{{helpers}} exec` that reads `process.env.NAME`, so that no value lands in a note.
 
 Project notes:
 {{drive_notes}}

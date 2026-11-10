@@ -17,9 +17,98 @@ import {
   diffDirs,
   lineDiff,
   normalizeTarget,
+  renderEvidenceFormat,
+  contractSection,
   DRAFT_BEGIN,
   DRAFT_END,
+  STAMP_RE,
+  EVIDENCE_SECTIONS,
 } from '../../skills/make-verifier/scripts/render.mjs';
+import { relativeLinks } from '../../scripts/lib/skill-lint.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const contractsDir = path.join(repoRoot, 'docs/contracts');
+const pluginVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin/plugin.json'), 'utf8')).version;
+
+// A copy of the contracts and plugin.json that a test can change.
+function contractsCopy() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-mv-contracts-'));
+  fs.cpSync(contractsDir, path.join(dir, 'contracts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ name: 'ax', version: '9.9.9-test' }));
+  return { contractsDir: path.join(dir, 'contracts'), pluginJson: path.join(dir, 'plugin.json') };
+}
+
+describe('evidence-format.md: the contracts carried into the project', () => {
+  const text = renderSkill(loadSpecFor('web-app'))['evidence-format.md'];
+  const evidence = fs.readFileSync(path.join(contractsDir, 'evidence.md'), 'utf8');
+  const runFolder = fs.readFileSync(path.join(contractsDir, 'run-folder.md'), 'utf8');
+
+  test('is rendered and stamped with the stax version from plugin.json', () => {
+    assert.equal(STAMP_RE.exec(text)?.[1], pluginVersion);
+    assert.match(text, new RegExp(`stax version ${pluginVersion.replace(/\./g, '\\.')}\\.`));
+  });
+
+  test('carries each needed contract section verbatim, as the contracts are now', () => {
+    for (const [file, heading] of EVIDENCE_SECTIONS) {
+      const body = contractSection(fs.readFileSync(path.join(contractsDir, file), 'utf8'), heading);
+      assert.ok(text.includes(`## ${heading} (from ${file})\n\n${body}\n`), `${file} "${heading}"`);
+    }
+  });
+
+  test('has every verdict.md frontmatter key, section and rule the contract defines', () => {
+    // Read from the contract itself, so a contract change the file missed fails here.
+    const table = contractSection(evidence, 'verdict.md');
+    const keys = [...table.matchAll(/^\| `([a-z_]+)`(?:, `([a-z_]+)`)*/gm)].flatMap((m) => m[0].match(/`[a-z_]+`/g));
+    assert.ok(keys.length >= 15, `found ${keys.length} keys in the contract`);
+    for (const k of keys) assert.ok(text.includes(k), `verdict key ${k}`);
+    for (const s of ['## Header', '## Done when', '## Formal checks', '## Tampering check', '## Not verified', '## For the owner']) {
+      assert.ok(evidence.includes(s) && text.includes(s), s);
+    }
+    assert.ok(text.includes('<claude config dir>/stax/runs/<project>/'), 'run folder rule');
+    assert.ok(runFolder.includes('<claude config dir>/stax/runs/<project>/'));
+    assert.match(text, /full 40-character/);
+    assert.match(text, /Never secrets or personal data/);
+  });
+
+  test('has no relative links that would break in the project', () => {
+    assert.deepEqual(relativeLinks(text.split('\n')), []);
+  });
+
+  test('follows a contract change, and the re-run diff shows it', () => {
+    const c = contractsCopy();
+    const file = path.join(c.contractsDir, 'evidence.md');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('| `round` |', '| `reviewer_note` | free text |\n| `round` |'));
+    const changed = renderSkill(loadSpecFor('cli-tool'), '.claude/skills/verify', c);
+    assert.match(changed['evidence-format.md'], /`reviewer_note`/);
+    assert.match(changed['evidence-format.md'], /<!-- stax-version: 9\.9\.9-test -->/);
+
+    const before = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'stax-mv-a-')), 'verify');
+    const after = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'stax-mv-b-')), 'verify');
+    for (const [dir, files] of [[before, renderSkill(loadSpecFor('cli-tool'))], [after, changed]]) {
+      fs.mkdirSync(dir);
+      for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), t);
+    }
+    const { report } = diffDirs(after, before);
+    assert.ok(report.includes('changed   evidence-format.md'), report.join('\n'));
+    assert.ok(report.some((l) => /\+ .*reviewer_note/.test(l)));
+    assert.ok(report.includes('unchanged SKILL.md'));
+  });
+
+  test('a contract section that moved fails the render loudly', () => {
+    const c = contractsCopy();
+    const file = path.join(c.contractsDir, 'evidence.md');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('## verdict.md', '## The verdict file'));
+    assert.throws(() => renderEvidenceFormat(c), /evidence\.md has no "## verdict\.md" section/);
+  });
+
+  test('headings inside code fences are not sections', () => {
+    assert.equal(contractSection('## A\none\n```\n## B\n```\ntwo\n## C\nthree', 'A'), 'one\n```\n## B\n```\ntwo');
+  });
+});
+
+function loadSpecFor(name) {
+  return JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests/make-verifier/fixtures', name, 'spec.json'), 'utf8'));
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures');
@@ -40,7 +129,8 @@ function variant(type) {
       ports: { base: 45000, per_slot: 1 },
       launch: { command: 'node api.mjs', ready_url: 'http://127.0.0.1:{port}/health', timeout_s: 30 },
       env: { PORT: '{port}' },
-      credentials: [{ name: 'TEST_API_TOKEN', source: 'env' }],
+      credentials: [{ name: 'TEST_API_TOKEN', source: '.env.test' }],
+      files: ['.env.test'],
       drive: { tool: 'curl', entry: 'http://127.0.0.1:{port}/api', notes: [] },
     };
   }
@@ -71,11 +161,12 @@ describe('rendered verify skill', () => {
       }
       const { data } = parseFrontmatter(skill);
       assert.equal(data.name, 'verify');
-      assert.equal(data['disable-model-invocation'], true);
-      assert.match(data.description, /Use when/);
+      // Owner decision 2026-11-11: the generated verify skill is model-invocable.
+      assert.ok(!Object.hasOwn(data, 'disable-model-invocation'), 'the verify skill is model-invocable');
+      assert.match(data.description, /^Verifies a ticket or change in \S+ against its "done when" items/);
+      assert.match(data.description, /Use when verifying a ticket, branch or change in \S+ against its "done when" items\.$/);
       assert.ok(isDraft(skill), 'starts marked draft');
-      assert.match(skill, /run-folder\.md/);
-      assert.match(skill, /evidence\.md/);
+      assert.match(skill, /\[evidence-format\.md\]\(evidence-format\.md\)/, 'links the evidence format');
       assert.match(skill, /evidence\/<ticket>\/<full commit SHA>\//);
       assert.match(skill, /environment failure, a bug in this skill, not a\s+ticket failure/);
       assert.match(skill, /node \.claude\/skills\/verify\/helpers\.mjs cleanup/);
@@ -166,6 +257,33 @@ describe('answers are validated', () => {
     test(`rejects: ${label}`, () => assert.throws(() => validateSpec(change(loadSpec('web-app'))), re));
   }
 
+  // W5: never the project's default port or database.
+  const ownSlot = [
+    ['a ready URL on a fixed port', (s) => ({ ...s, launch: { ...s.launch, ready_url: 'http://127.0.0.1:3000/health' } }), /launch\.ready_url: must use \{port\}/],
+    ['an app that never gets the slot port', (s) => ({ ...s, env: { DB_NAME: '{db}' } }), /launch: the app must get this slot's port/],
+    ['driving a fixed port', (s) => ({ ...s, drive: { ...s.drive, entry: 'http://localhost:3000/' } }), /drive\.entry: must use \{port\}/],
+    ['a database command on the default database', (s) => ({ ...s, env: { PORT: '{port}' }, database: { ...s.database, drop: 'node db.mjs drop example_shop' } }), /database\.drop: must use \{db\}/],
+    ['an app that never gets the slot database', (s) => ({ ...s, env: { PORT: '{port}' } }), /env: the app must get this slot's database/],
+  ];
+  for (const [label, change, re] of ownSlot) {
+    test(`rejects ${label}`, () => assert.throws(() => validateSpec(change(loadSpec('web-app'))), re));
+  }
+
+  test('accepts the slot values passed through env or named in the command', () => {
+    const s = loadSpec('web-app');
+    assert.doesNotThrow(() => validateSpec({ ...s, env: { DB_NAME: '{db}' }, launch: { ...s.launch, command: 'PORT={port} node server.mjs' } }));
+    assert.doesNotThrow(() => validateSpec({ ...s, env: { APP_PORT: '{port}', DB_NAME: '{db}' }, launch: { ...s.launch, command: 'node server.mjs --port $APP_PORT' } }));
+    assert.doesNotThrow(() => validateSpec({ ...s, env: { PORT: '{port}' }, launch: { ...s.launch, command: 'node server.mjs --db {db}' }, database: { ...s.database, create: 'node db.mjs create {db}', migrate: 'node db.mjs migrate {db}' } }));
+  });
+
+  test('the rendered web skill names no fixed port anywhere', () => {
+    const files = renderSkill(loadSpec('web-app'));
+    for (const f of ['SKILL.md', 'verify.json']) {
+      assert.doesNotMatch(files[f], /(?:localhost|127\.0\.0\.1):\d/, `${f} has a fixed port`);
+      assert.match(files[f], /127\.0\.0\.1:\{port\}/);
+    }
+  });
+
   test('a CLI project needs a smoke command', () => {
     assert.throws(() => validateSpec({ ...loadSpec('cli-tool'), smoke: null }), /smoke: a cli project needs a smoke command/);
   });
@@ -233,9 +351,10 @@ describe('re-run: diff before writing (P6)', () => {
     assert.match(r.stdout, /new {7}SKILL\.md/);
     assert.match(r.stdout, /^ {4}\+ # Verify example-greet$/m, 'a new SKILL.md is shown in full');
     assert.match(r.stdout, /^ {4}\+ {3}"project": "example-greet",$/m, 'a new verify.json is shown in full');
+    assert.match(r.stdout, /new {7}evidence-format\.md\n {4}\+ # Evidence format/, 'a new evidence-format.md is shown in full');
     assert.doesNotMatch(r.stdout, /\+ #!\/usr\/bin\/env node/, 'the fixed helpers script is not dumped');
     assert.match(r.stdout, /installed SKILL\.md: none/);
-    assert.match(r.stdout, /diff: 3 file\(s\) would change/);
+    assert.match(r.stdout, /diff: 4 file\(s\) would change/);
   });
 
   test('the diff says whether the installed skill is still draft', () => {

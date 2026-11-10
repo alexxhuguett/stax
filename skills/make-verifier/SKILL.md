@@ -11,7 +11,10 @@ evidence from, and clean up this project, plus helpers that give each worktree i
 ports and test database. Every later verification depends on it.
 
 What it writes, into the folder named by `verify_skill` in the project settings (default
-`.claude/skills/verify/`): `SKILL.md`, `helpers.mjs` and `verify.json` (the answers).
+`.claude/skills/verify/`): `SKILL.md`, `helpers.mjs`, `verify.json` (the answers) and
+`evidence-format.md` (the evidence parts of the stax contracts, copied at render time and
+stamped with the stax version, refreshed on every re-run). The generated skill may be
+loaded by agents on their own, unlike this command, so that a verifier can use it directly.
 The templates are in [templates/](templates/SKILL.md.tmpl); the fields of `verify.json`
 are in [answers.md](answers.md).
 
@@ -98,8 +101,8 @@ settings  -> verify_skill .claude/skills/verify, installed false, warning: no pr
 detect    -> package.json scripts dev, test, e2e; env_files .env.test
 ask       -> "Which browser tool should verifiers use? Recommended: the project's own
               Playwright (npx playwright), since @playwright/test is installed."
-diff      -> new SKILL.md, new helpers.mjs, new verify.json; diff: 3 file(s) would change
-install   -> installed SKILL.md, helpers.mjs, verify.json (marked draft until its doctor passes)
+diff      -> new SKILL.md, evidence-format.md, helpers.mjs, verify.json; diff: 4 file(s) would change
+install   -> installed SKILL.md, evidence-format.md, helpers.mjs, verify.json (marked draft ...)
 doctor    -> ok prerequisite node ... ok app ready at http://localhost:4300/api/health
              doctor: pass; draft mark removed
 ```
