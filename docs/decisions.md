@@ -306,3 +306,30 @@ mistake into a rule; Ronacher's "delete what you don't use".
   only `/retro` reads transcripts, to look for patterns.
 **Why:** state in files, not chat (Anthropic, HumanLayer); a single writer avoids lost edits
 in synced notes; short entry points keep context small.
+
+## 2026-11-10: W11 human interface (settled; command names open)
+- **Three ways to see:** push notifications (the 5 W6 events), a status command on demand,
+  and the morning digest.
+- **Status with an optional scope:** no argument gives the one-screen overview; a ticket key
+  gives that ticket (state, worker, last milestones, evidence); `agents` gives every running
+  worker and verifier (what, how long, budget); a parent, wave or goal gives the roll-up of
+  its tickets (done, in flight, blocked, what's left, estimate). It reads tickets and the run
+  log, so it works from any chat or a UI. It also lists open Explore and Shape sessions and
+  Shape plans waiting for approval.
+- **Morning digest**, written at the end-of-day stop or end of run, ≤5 minutes to read, kept
+  in the docs location: needs me (blocked with their question, approvals) → taste to try
+  (what, how to launch, screenshots) → merged (one line each, evidence link) → proposed →
+  numbers (done, verifier failure rate, tokens and cost, slowest step).
+- **Redirecting, per mode:** in Build I only talk to the coordinator; changes land in the
+  tickets and workers pick them up at their next checkpoint (or get restarted). Explore and
+  Shape are conversations with me, so I steer them directly in that chat; their subagents
+  (rival prototypes, research) report back to that chat, never to me separately. Ship
+  reports CI and deploy progress step by step and stops at each approval point.
+- **Three stop levels:** `pause` (safe checkpoint, continue later); "stop <ticket>" (that
+  worker stops, work in progress to its branch, ticket back to ready or dropped); `stop`
+  (everything killed immediately, no merges, loop ends, run log records what was
+  mid-flight, branches kept, nothing deleted).
+- **Tone:** outcome first, then what it needs from me; failures and unverified parts said
+  plainly.
+**Why:** one place to steer keeps state in tickets, not chat; scoped status keeps reports
+short.

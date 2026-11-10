@@ -71,7 +71,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Where: in the project repo, in a separate vault, in the ticket system?
 - Who may edit shared notes (only the coordinator? me?).
 
-### W11. Human interface ⬜
+### W11. Human interface ✅
 - How I'm kept informed: short status reports, notifications, a morning summary.
 - How I interrupt, redirect or stop everything (escape hatch).
 
