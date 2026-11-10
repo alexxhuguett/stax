@@ -40,6 +40,9 @@ Notes:
 - `log milestone` also renews the lease of the ticket's holder. After each push of the
   ticket branch the worker calls `heartbeat` (W3 counts pushes as heartbeats).
 - `claim` re-run by the current holder renews the lease and succeeds.
+- `set state` back to `in progress` (from `paused`, `blocked`, or `verifying` for a fix
+  round) renews the lease in the same write, so `stale` never lists a ticket that has
+  just resumed (W3, `tickets.md`, Claiming).
 - `attach evidence` for plain files writes the summary under a `verdict` milestone line
   and points to the bundle in the run folder; the bundle and its screenshots are never
   committed. A tracker with attachments also gets the key screenshots (decision

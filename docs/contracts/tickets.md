@@ -150,6 +150,10 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
    A heartbeat by the current holder succeeds even after `lease_until` has passed, as long
    as nobody has taken the claim over; a heartbeat by anyone else fails, and that worker
    has lost the claim and stops.
+8. **Resuming renews the lease** (W3): every transition back to `in progress` (from
+   `paused`, from `blocked`, or from `verifying` for a fix round) sets `heartbeat_at` to
+   now and `lease_until` to now + 1 hour in the same write, so a resumed ticket is never
+   stale on arrival, however long it waited.
 
 ### Actors (W3, P5)
 `set state`, `log milestone`, `link PR` and `close` each take an **actor** input in the
@@ -175,7 +179,8 @@ parties:
   claim is stale and the coordinator restarts the ticket from its branch: it launches a
   worker, which calls `claim`. Only the coordinator starts that takeover; workers claim
   only the tickets the coordinator gave them.
-- Paused, verifying and blocked tickets are never stale, and the script never lists them.
+- Paused, verifying and blocked tickets are never stale, and the script never lists them. When
+  one goes back to `in progress`, its lease starts fresh (Claiming, item 8).
 
 ## Milestone log
 One line per milestone: `- <date or timestamp> <milestone>[: <detail>][ (by <actor>)]`.
