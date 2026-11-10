@@ -97,3 +97,13 @@ brief.
 - **To decide then:** what runs off-hours, the brief's contents and format, and how it
   reaches me.
 - Added 2026-11-10.
+
+## B9. Password manager per domain, set up in `/onboard`
+- Let `/onboard` (or a domain setup step) choose where secrets come from in each domain,
+  for example 1Password via its CLI for work, and something else or plain env files
+  elsewhere.
+- Agents then fetch only the secrets a ticket needs, at run time, without ever seeing the
+  vault or writing secrets to disk, logs or evidence.
+- **To decide then:** which managers to support first, how a worker gets a scoped secret,
+  and how this fits the never-read list in each domain config.
+- Added 2026-11-10.

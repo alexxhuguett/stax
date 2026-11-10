@@ -333,3 +333,29 @@ in synced notes; short entry points keep context small.
   plainly.
 **Why:** one place to steer keeps state in tickets, not chat; scoped status keeps reports
 short.
+
+## 2026-11-10: Command naming
+- The plugin is named **`ax`** in `plugin.json` (the repo keeps its name). Commands are
+  always typed with the prefix: `/ax:status`, `/ax:help`, `/ax:resume`, and so on.
+- Each command exists once, as a skill; a future UI sends the same commands to a Claude
+  session instead of defining its own.
+**Why:** Claude Code already has built-in `/help`, `/status` and `/resume`; a prefix avoids
+every present and future clash and groups the commands together.
+
+## 2026-11-10: W12 safety, permissions and cost (settled)
+- **Permissions:** unattended Build runs use auto mode plus a project allow-list. The W8
+  always-stop list (deploys, pushing to main, rewriting dev, deleting data, messages to
+  people) is enforced by hooks, not only instructions. In-conversation permission covers
+  that one action and is logged.
+- **Secrets and personal data:** agents never read env files, keys or recovery files (each
+  domain config lists them); workers get only the test credentials they need, copied into
+  their worktree; logs and evidence are scrubbed for tokens and personal data before they
+  are saved; real client data never becomes a fixture, test data is generated. Secrets
+  from a password manager per domain are backlog B9.
+- **Budgets:** a ticket over budget is blocked and its worker stops at a checkpoint; at the
+  daily budget no new work starts, running workers finish their current step, I get a push
+  and it goes into the digest. Limits are set per project in `/onboard`.
+- **Repo and account limits:** each domain config lists the GitHub orgs and repos agents
+  may touch; anything else is blocked by a hook.
+**Why:** rules that matter are enforced mechanically (Anthropic, poteto); separate configs
+per domain already keep identities and data apart.

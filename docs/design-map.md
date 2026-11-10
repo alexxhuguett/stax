@@ -75,7 +75,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - How I'm kept informed: short status reports, notifications, a morning summary.
 - How I interrupt, redirect or stop everything (escape hatch).
 
-### W12. Safety, permissions and cost ⬜
+### W12. Safety, permissions and cost ✅
 - Permission mode for unattended runs and what is allowed without asking.
 - Rules for secrets and personal data.
 - Token/cost budgets per run and per day; what happens when one is hit.
@@ -89,7 +89,7 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 ### P2. Skill inventory and conventions ⬜
 - Which skills exist (follows from Part 1). So far: `/help`, `/onboard`, `/triage`,
   `/explore`, `/shape`, `/build`, `/pause`, `/resume`, `/make-verifier`,
-  `/correct`, `/retro`.
+  `/correct`, `/retro`, `/status`, `/stop`, all typed with the `/ax:` prefix.
 - Conventions: naming, maximum length, descriptions that trigger reliably, scripts inside
   skills for anything deterministic.
 
