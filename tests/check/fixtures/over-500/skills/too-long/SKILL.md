@@ -1,6 +1,6 @@
 ---
 name: too-long
-description: Shows a SKILL.md over the 500-line limit. Use when the fixture needs a valid description, for example "lint the example skill".
+description: 'Shows a SKILL.md over the 500-line limit. Use when the fixture needs a valid description, for example "lint the example skill".'
 ---
 
 Line 1 of the body.

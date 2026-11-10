@@ -58,7 +58,7 @@ describe('accepted constructs', () => {
 
   test('block sequence of mappings', () => {
     assert.deepEqual(
-      y(['items:', '  - id: ACME-1', '    state: open', '  - id: ACME-2', '    tags: [x]']),
+      y(['items:', '  - id: ACME-1', '    state: open', '  - id: ACME-2', '    tags:', '      - x']),
       { items: [{ id: 'ACME-1', state: 'open' }, { id: 'ACME-2', tags: ['x'] }] },
     );
   });
@@ -88,10 +88,9 @@ describe('accepted constructs', () => {
   });
 
   test('plain strings may contain inner spaces, colons not followed by space, and hashes not preceded by space', () => {
-    assert.deepEqual(y(['a: one two  three', 'b: x:y', 'c: issue#4']), {
+    assert.deepEqual(y(['a: one two  three', 'b: x:y']), {
       a: 'one two  three',
       b: 'x:y',
-      c: 'issue#4',
     });
   });
 
@@ -127,20 +126,15 @@ describe('accepted constructs', () => {
     });
   });
 
-  test('flow sequence of scalars on one line', () => {
-    assert.deepEqual(y(['a: [x, 2, "c d", \'e, f\', true, null]']), {
-      a: ['x', 2, 'c d', 'e, f', true, null],
-    });
-  });
-
-  test('empty flow sequence and empty flow mapping', () => {
-    assert.deepEqual(y(['a: []', 'b: {}', 'c: [ ]', 'd: { }']), { a: [], b: {}, c: [], d: {} });
+  test('the exact token [] is an empty list', () => {
+    assert.deepEqual(y(['a: []', 'b: [] # none yet']), { a: [], b: [] });
+    assert.deepEqual(y(['- []', '- x']), [[], 'x']);
   });
 
   test('comments on their own line and after a value', () => {
     assert.deepEqual(
-      y(['# heading comment', 'a: 1 # trailing', '  # indented comment', 'b: "x # y" # real', 'c: [a, b] # list']),
-      { a: 1, b: 'x # y', c: ['a', 'b'] },
+      y(['# heading comment', 'a: 1 # trailing', '  # indented comment', 'b: "x # y" # real', 'c: [] # empty list']),
+      { a: 1, b: 'x # y', c: [] },
     );
   });
 
@@ -158,11 +152,11 @@ describe('accepted constructs', () => {
   });
 
   test('CRLF line endings and a byte order mark', () => {
-    assert.deepEqual(parseYaml('﻿a: 1\r\nb: [x]\r\n'), { a: 1, b: ['x'] });
+    assert.deepEqual(parseYaml('﻿a: 1\r\nb:\r\n  - x\r\n'), { a: 1, b: ['x'] });
   });
 
   test('UTF-8 text', () => {
-    assert.deepEqual(y(['a: café ≤ 1024', 'b: "ünïcode"']), { a: 'café ≤ 1024', b: 'ünïcode' });
+    assert.deepEqual(y(['a: café 1024 ünïcode', 'b: "≤ ünïcode"']), { a: 'café 1024 ünïcode', b: '≤ ünïcode' });
   });
 
   test('tabs inside a value are kept', () => {
@@ -188,11 +182,11 @@ describe('rejected constructs', () => {
   test('multiple documents', () => rejects(['a: 1', '---', 'b: 2'], 2, /multiple documents|document marker/i));
   test('document end marker', () => rejects(['a: 1', '...'], 2, /document marker/i));
   test('directives', () => rejects(['%YAML 1.2', 'a: 1'], 1, /directive/i));
-  test('flow mappings with content', () => rejects(['a: {b: 1}'], 1, /flow mapping/i));
-  test('multi-line flow sequences', () => rejects(['a: [x,', '  y]'], 1, /multi-line flow sequence/i));
-  test('nested flow collections', () => rejects(['a: [x, [y]]'], 1, /nested flow/i));
-  test('empty item in a flow sequence', () => rejects(['a: [x, , y]'], 1, /empty item/i));
-  test('text after a flow sequence', () => rejects(['a: [x] y'], 1, /after the flow sequence/i));
+  test('flow mappings with content', () => rejects(['a: {b: 1}'], 1, /flow collection/i));
+  test('multi-line flow sequences', () => rejects(['a: [x,', '  y]'], 1, /flow collection/i));
+  test('nested flow collections', () => rejects(['a: [x, [y]]'], 1, /flow collection/i));
+  test('empty item in a flow sequence', () => rejects(['a: [x, , y]'], 1, /flow collection/i));
+  test('text after a flow sequence', () => rejects(['a: [x] y'], 1, /flow collection/i));
   test('complex keys', () => rejects(['? a', ': b'], 1, /complex key/i));
   test('keys outside the allowed characters', () => rejects(['a.b: 1'], 1, /key/i));
   test('keys with spaces', () => rejects(['my key: 1'], 1, /key/i));
@@ -219,7 +213,7 @@ describe('rejected constructs', () => {
   test('integers with a leading zero', () => rejects(['a: 007'], 1, /leading zero/i));
   test('YAML 1.1 style booleans', () => rejects(['a: yes'], 1, /ambiguous/i));
   test('capitalised booleans and nulls', () => rejects(['a: True'], 1, /ambiguous/i));
-  test('flow sequence items are checked too', () => rejects(['a: [x, 1.5]'], 1, /number format/i));
+  test('flow sequence items are checked too', () => rejects(['a: [x, 1.5]'], 1, /flow collection/i));
 });
 
 // Typed plain scalars are plain integers, true, false and null
@@ -251,7 +245,6 @@ describe('plain values other YAML readers would type', () => {
     test(`rejects ${form}: ${values.join(' ')}`, () => {
       for (const v of values) {
         rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
-        rejects(['ok: 1', `v: [a, ${v}]`], 2, /quote/i); // in a flow sequence too
         rejects(['- ok', `- ${v}`], 2, /quote/i); // as a sequence item
       }
     });
@@ -272,7 +265,7 @@ describe('plain values other YAML readers would type', () => {
   test('still plain strings', () => {
     const strings = [
       '0.1.0-dev', '2026-11-10', '2026-11-10T10:00:00Z', 't/**', 'ACME-12', 'v1', 'v1.5', '1a', 'a1_000',
-      '0x', '0xZZ', '0b2', '0X1F', 'x:30', 'nulls', 'trueish', 'Yesterday', 'one,two', 'e3', 'inf', 'nan',
+      '0x', '0xZZ', '0b2', '0X1F', 'x:30', 'nulls', 'trueish', 'Yesterday', 'e3', 'inf', 'nan',
       'example-org', '1-2', '-x', '--', 'a-', '12px',
     ];
     for (const s of strings) {
@@ -295,6 +288,90 @@ describe('plain values that are lone indicators', () => {
       if (v !== '-') rejects(['- ok', `- ${v}`], 2, /quote/i);
     });
   }
+});
+
+// The block-only allow-list grammar (docs/conventions.md, "The stax YAML subset").
+describe('flow collections', () => {
+  test('only the exact token [] is accepted', () => {
+    assert.deepEqual(y(['a: []']), { a: [] });
+    assert.deepEqual(y(['- []']), [[]]);
+  });
+
+  for (const v of ['[ ]', '[a]', '[a, b]', '{}', '{ }', '{a: 1}', '[]x', '[] x', '[#y]', '[x,#y]', '[x, #y]', '[[]]', '[', '{']) {
+    test(`rejects "${v}" as a value and as a sequence item`, () => {
+      rejects(['ok: 1', `v: ${v}`], 2, /flow collection/i);
+      rejects(['- ok', `- ${v}`], 2, /flow collection/i);
+    });
+  }
+
+  test('brackets and braces inside a plain value are rejected', () => {
+    for (const v of ['a]', 'a}', 'x[1]', 'a{b}', 'a[]']) rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+  });
+
+  test('flow collections as keys are rejected', () => {
+    rejects(['ok: 1', '[a]: 1'], 2, /flow collection/i);
+    rejects(['ok: 1', '{a: 1}: 1'], 2, /flow collection/i);
+  });
+
+  test('brackets inside quotes are fine', () => {
+    assert.deepEqual(y(['a: "[x, y]"', "b: '{}'"]), { a: '[x, y]', b: '{}' });
+  });
+});
+
+describe('key grammar: [A-Za-z_][A-Za-z0-9_-]*, not a typed word', () => {
+  test('accepted keys', () => {
+    assert.deepEqual(Object.keys(y(['a: 1', 'Z: 1', '_x: 1', 'A-b_9: 1', 'a--: 1', 'yesno: 1', 'online: 1', 'null_value: 1'])), [
+      'a', 'Z', '_x', 'A-b_9', 'a--', 'yesno', 'online', 'null_value',
+    ]);
+  });
+
+  for (const k of ['1', '12', '0', '1a', '-a', '-', 'a.b', 'a/b', 'a:b', 'é', 'a$', '~']) {
+    test(`rejects key "${k}"`, () => rejects(['ok: 1', `${k}: 1`], 2, /key/i));
+  }
+
+  for (const k of ['on', 'On', 'ON', 'off', 'OFF', 'yes', 'Yes', 'no', 'NO', 'y', 'Y', 'n', 'N', 'true', 'True', 'false', 'FALSE', 'null', 'Null', 'nULL']) {
+    test(`rejects typed key "${k}"`, () => {
+      rejects(['ok: 1', `${k}: 1`], 2, /typed|not allowed/i);
+      rejects(['- ok', `- ${k}: 1`], 2, /typed|not allowed/i);
+      rejects(['top:', `  ${k}: 1`], 2, /typed|not allowed/i);
+    });
+  }
+});
+
+describe('plain-scalar grammar', () => {
+  test('accepted at the boundaries', () => {
+    const ok = [
+      'a', 'Z', '0a', '_a', '.env', '.claude-plugin/', '/usr/bin', '-x', '--', '-.x', 'é', 'ünï', '名前',
+      'a*b+c@d=e%f-g', 'a_b.c/d', 'a:b', 'a:b:c', 'https://example.org/a', 'one two', 'one  two',
+      't/**', 'ACME-12', 'v1', '2026-11-10', '2026-11-10T10:00:00Z', '0.1.0-dev', 'npm run migrate:prod',
+    ];
+    for (const v of ok) assert.deepEqual(y([`v: ${v}`]), { v }, `"${v}" should be a plain string`);
+  });
+
+  test('dates stay strings', () => {
+    assert.deepEqual(y(['a: 2026-11-10', 'b:', '  - 2026-01-01']), { a: '2026-11-10', b: ['2026-01-01'] });
+  });
+
+  test('rejected first characters', () => {
+    for (const v of ['+a', '=a', ':a', '(a)', '~a', '$a', '^a', '<a', '\\a', '-', ';a', '.a,b']) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote|sequence item/i);
+    }
+  });
+
+  test('rejected characters after the first', () => {
+    for (const v of ['a,b', 'a(b)', "a'b", 'a"b', 'a!b', 'a?b', 'a&b', 'a$b', 'a~b', 'a;b', 'a#b', 'a<b', 'a>b', 'a|b', 'a\\b', 'a^b', 'a≤b', 'a::b', 'a :b', 'one,two', 'it\'s']) {
+      rejects(['ok: 1', `v: ${v}`], 2, /quote/i);
+      rejects(['- ok', `- ${v}`], 2, /quote/i);
+    }
+  });
+
+  test('a tab inside a plain value is rejected', () => rejects(['ok: 1', 'v: a\tb'], 2, /quote/i));
+
+  test('the same values are fine when quoted', () => {
+    assert.deepEqual(y(['a: "a,b"', "b: 'it''s'", 'c: "a#b"', 'd: "(x)"', 'e: "~/x"', 'f: "Fix it: now"']), {
+      a: 'a,b', b: "it's", c: 'a#b', d: '(x)', e: '~/x', f: 'Fix it: now',
+    });
+  });
 });
 
 // Keys that name Object.prototype members must become ordinary own properties:
@@ -339,13 +416,13 @@ describe('keys named like Object.prototype members', () => {
 });
 
 test('a comment inside a one-line flow sequence gets an accurate error', () =>
-  rejects(['a: [x #y]'], 1, /comment inside a flow sequence/i));
+  rejects(['a: [x #y]'], 1, /flow collection/i));
 
 test('a comment after a quoted flow item gets an accurate error', () =>
-  rejects(['a: ["x" #y]'], 1, /comment inside a flow sequence/i));
+  rejects(['a: ["x" #y]'], 1, /flow collection/i));
 
 test('an unclosed flow sequence followed by a comment is still multi-line', () =>
-  rejects(['a: [x, y # more below'], 1, /multi-line flow sequence/i));
+  rejects(['a: [x, y # more below'], 1, /flow collection/i));
 
 test('errors are YamlError instances with a line property', () => {
   try {

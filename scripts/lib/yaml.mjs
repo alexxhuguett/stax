@@ -1,11 +1,11 @@
-// Parser for the stax YAML subset (see docs/conventions.md, "The stax YAML subset").
+// Parser for the stax YAML subset: a block-only grammar defined by allow-lists
+// (see docs/conventions.md, "The stax YAML subset"). If an input is not in the
+// grammar it is rejected with a YamlError naming the line; the parser never guesses.
 //
-// It accepts block mappings, block sequences, quoted and plain scalars, one-line
-// flow sequences of scalars, and empty [] / {}. The only typed plain scalars are
-// plain integers, true, false and null; any other plain value that a YAML 1.1 or
-// 1.2 reader would type as a number, boolean or null is an error asking for quotes.
-// Everything else is rejected with a YamlError naming the line and what is
-// unsupported. It never guesses.
+// Accepted: block mappings, block sequences, single- and double-quoted strings,
+// plain scalars matching PLAIN_RE, and the exact token [] for an empty list. The
+// only typed plain scalars are plain integers, true, false and null; any other plain
+// value that a YAML 1.1 or 1.2 reader would type is an error asking for quotes.
 
 export class YamlError extends Error {
   constructor(line, message) {
@@ -16,11 +16,26 @@ export class YamlError extends Error {
   }
 }
 
-const KEY_RE = /^[A-Za-z0-9_-]+$/;
-// The only plain scalars that get a type: plain decimal
-// integers with no sign other than "-" and no leading zero, and exact lowercase
-// true, false and null. Everything below that a YAML reader would type differently
-// is rejected and must be quoted.
+// ---- The grammar (the same patterns are written out in docs/conventions.md) ----
+
+// key   = [A-Za-z_] [A-Za-z0-9_-]*, and not a word YAML types (TYPED_WORD_RE).
+export const KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+// Words a YAML 1.1 or 1.2 reader types as a boolean or null, in any letter case.
+export const TYPED_WORD_RE = /^(?:y|n|yes|no|on|off|true|false|null)$/i;
+
+// char  = an ASCII letter or digit, one of _ . / * + @ = % -, or any Unicode
+//         letter, combining mark or number.
+// word  = char+ ( ":" char+ )*            (a colon only between two chars)
+// plain = start word ( " "+ word )*
+// start = the first char is [A-Za-z0-9_./] or a Unicode letter or number,
+//         or it is "-" followed by a char.
+const CHAR = String.raw`[A-Za-z0-9_./*+@=%\p{L}\p{M}\p{N}-]`;
+const WORD = String.raw`${CHAR}+(?::${CHAR}+)*`;
+export const PLAIN_RE = new RegExp(String.raw`^(?=[A-Za-z0-9_./\p{L}\p{N}]|-${CHAR})${WORD}(?: +${WORD})*$`, 'u');
+
+// The typed plain scalars: plain integers (0, or an optional "-" and digits with no
+// leading zero), and exact lowercase true, false and null.
 const PLAIN_INT_RE = /^(?:0|-?[1-9][0-9]*)$/;
 
 // Resolution patterns of the YAML 1.2 core schema (spec 1.2.2, section 10.3.2).
@@ -40,21 +55,21 @@ const YAML11 = {
   float: /^(?:[-+]?(?:[0-9][0-9_]*)?\.[0-9.]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
 };
 
-// Stricter than both schemas: the boolean and null words in
-// any letter case, and comma-grouped numbers (accepted by some older readers).
-const ANY_CASE_WORD_RE = /^(?:y|n|yes|no|on|off|true|false|null)$/i;
+// Comma-grouped numbers, typed by some older readers.
 const COMMA_NUMBER_RE = /^[-+]?[0-9][0-9_]*(?:,[0-9_]+)+(?:\.[0-9_]*)?$/;
 
 // What a YAML 1.1 or 1.2 reader would type this plain value as, or null.
 export function otherReaderType(s) {
   if (YAML12.null.test(s) || YAML11.null.test(s)) return 'null';
-  if (YAML12.bool.test(s) || YAML11.bool.test(s) || ANY_CASE_WORD_RE.test(s)) {
+  if (YAML12.bool.test(s) || YAML11.bool.test(s) || TYPED_WORD_RE.test(s)) {
     return /^null$/i.test(s) ? 'null' : 'boolean';
   }
   if (YAML12.int.test(s) || YAML11.int.test(s) || YAML12.float.test(s) || YAML11.float.test(s)) return 'number';
   if (COMMA_NUMBER_RE.test(s)) return 'number';
   return null;
 }
+
+// ---- Parser ----
 
 /**
  * Parse text in the stax YAML subset.
@@ -68,11 +83,9 @@ export function parseYaml(text, options = {}) {
   const lines = tokenize(String(text), startLine);
   if (lines.length === 0) return null;
   const state = { lines, i: 0 };
-  const root = lines[0];
-  const value = parseBlock(state, root.indent);
+  const value = parseBlock(state, lines[0].indent);
   if (state.i < lines.length) {
-    const extra = lines[state.i];
-    throw new YamlError(extra.line, 'unexpected indentation (each level must line up with its siblings)');
+    throw new YamlError(lines[state.i].line, 'unexpected indentation (each level must line up with its siblings)');
   }
   return value;
 }
@@ -112,8 +125,7 @@ function tokenize(text, startLine) {
 const isSeqItem = (content) => content === '-' || content.startsWith('- ');
 
 function parseBlock(state, indent) {
-  const first = state.lines[state.i];
-  return isSeqItem(first.content)
+  return isSeqItem(state.lines[state.i].content)
     ? parseSequence(state, indent, false)
     : parseMapping(state, indent);
 }
@@ -194,7 +206,7 @@ function parseSequence(state, indent, underKey) {
 
 // True when a sequence item's text is "key: ..." rather than a scalar.
 function startsMappingEntry(text) {
-  if (/^["'[{&*!|>@`%?]/.test(text)) return false;
+  if (/^["'[\]{}&*!|>@`%?,]/.test(text)) return false;
   return /^[^\s].*?:(?:\s|$)/.test(cutComment(text));
 }
 
@@ -205,15 +217,18 @@ function splitKey(cur) {
   if (c === '&') throw new YamlError(line, 'anchors ("&name") are not supported');
   if (c === '*') throw new YamlError(line, 'aliases ("*name") are not supported');
   if (c === '!') throw new YamlError(line, 'tags ("!tag") are not supported');
-  if (c === '"' || c === "'") throw new YamlError(line, 'quoted keys are not supported; keys must match [A-Za-z0-9_-]+');
-  if (c === '[' || c === '{') throw new YamlError(line, 'flow collections as keys are not supported');
+  if (c === '"' || c === "'") throw new YamlError(line, 'quoted keys are not supported; keys must match [A-Za-z_][A-Za-z0-9_-]*');
+  if ('[]{}'.includes(c)) throw new YamlError(line, 'flow collections ("[...]", "{...}") are not supported');
   const m = /^(.*?):(?:\s+|$)(.*)$/.exec(content);
   if (!m) {
     throw new YamlError(line, 'expected "key: value" (a key, a colon and a space)');
   }
   const key = m[1];
   if (!KEY_RE.test(key)) {
-    throw new YamlError(line, `key "${key}" has unsupported characters; keys must match [A-Za-z0-9_-]+`);
+    throw new YamlError(line, `key "${key}" is not allowed; keys must match [A-Za-z_][A-Za-z0-9_-]*`);
+  }
+  if (TYPED_WORD_RE.test(key)) {
+    throw new YamlError(line, `key "${key}" is not allowed: YAML readers type it as a boolean or null; rename it`);
   }
   return { key, rest: m[2] };
 }
@@ -230,31 +245,20 @@ function parseInline(text, line) {
   if (text === '' || text.startsWith('#')) return { empty: true };
   const c = text[0];
   if (c === '"' || c === "'") {
-    const { value, end } = readQuoted(text, 0, line);
-    ensureOnlyComment(text.slice(end), line, 'after the quoted string');
+    const { value, end } = readQuoted(text, line);
+    const after = text.slice(end);
+    if (!(after === '' || /^\s+#/.test(after) || /^\s*$/.test(after))) {
+      throw new YamlError(line, `unexpected text after the quoted string: "${after.trim()}"`);
+    }
     return { value };
-  }
-  if (c === '[') {
-    const { value, end } = readFlowSequence(text, line);
-    ensureOnlyComment(text.slice(end), line, 'after the flow sequence');
-    return { value };
-  }
-  if (c === '{') {
-    const plain = cutComment(text);
-    if (/^\{\s*\}$/.test(plain)) return { value: {} };
-    throw new YamlError(line, 'flow mappings ("{ key: value }") are not supported; use a block mapping');
   }
   const plain = cutComment(text);
   if (plain === '') return { empty: true };
-  return { value: plainScalar(plain, line, false) };
+  if (plain === '[]') return { value: [] };
+  return { value: plainScalar(plain, line) };
 }
 
-function ensureOnlyComment(rest, line, where) {
-  if (rest === '' || /^\s+#/.test(rest) || /^\s*$/.test(rest)) return;
-  throw new YamlError(line, `unexpected text ${where}: "${rest.trim()}"`);
-}
-
-function plainScalar(s, line, inFlow) {
+function plainScalar(s, line) {
   const c = s[0];
   if (c === '&') throw new YamlError(line, 'anchors ("&name") are not supported');
   if (c === '*') throw new YamlError(line, 'aliases ("*name") are not supported');
@@ -269,20 +273,17 @@ function plainScalar(s, line, inFlow) {
   if (c === '?' && (s.length === 1 || s[1] === ' ')) {
     throw new YamlError(line, 'complex keys ("? key") are not supported');
   }
-  if (c === '-' && (s.length === 1 || s[1] === ' ') && inFlow) {
-    throw new YamlError(line, 'sequence items are not allowed inside a flow sequence');
-  }
   if (c === '-' && s[1] === ' ') {
     throw new YamlError(line, 'a sequence item cannot follow "key:" on the same line; put it on the next line');
+  }
+  if (c === '[' || c === '{') {
+    throw new YamlError(line, 'flow collections ("[...]", "{...}") are not supported; use a block sequence or mapping ("[]" alone is an empty list)');
   }
   if (/:(?:\s|$)/.test(s)) {
     throw new YamlError(line, 'a plain value cannot contain ": " (or end with ":"); quote the value');
   }
-  if (inFlow && /[[\]{},]/.test(s)) {
-    throw new YamlError(line, 'nested flow collections are not supported');
-  }
-  if (s === '-' || /^[\]},]/.test(s)) {
-    throw new YamlError(line, `plain value "${s}" starts with a YAML indicator and is not supported; quote it`);
+  if (!PLAIN_RE.test(s)) {
+    throw new YamlError(line, `plain value "${s}" is outside the plain-scalar grammar (see docs/conventions.md); quote it`);
   }
   if (s === 'true') return true;
   if (s === 'false') return false;
@@ -307,10 +308,10 @@ function plainScalar(s, line, inFlow) {
 
 const ESCAPES = { '"': '"', '\\': '\\', n: '\n', t: '\t' };
 
-function readQuoted(text, start, line) {
-  const q = text[start];
+function readQuoted(text, line) {
+  const q = text[0];
   let out = '';
-  let i = start + 1;
+  let i = 1;
   while (i < text.length) {
     const ch = text[i];
     if (q === "'") {
@@ -338,55 +339,4 @@ function readQuoted(text, start, line) {
     i++;
   }
   throw new YamlError(line, 'unterminated quoted string (multi-line strings are not supported)');
-}
-
-function readFlowSequence(text, line) {
-  const items = [];
-  let i = 1;
-  const skipSpace = () => {
-    while (text[i] === ' ' || text[i] === '\t') i++;
-  };
-  skipSpace();
-  if (text[i] === ']') return { value: items, end: i + 1 };
-  for (;;) {
-    skipSpace();
-    if (i >= text.length) break;
-    const c = text[i];
-    if (c === ',' || c === ']') throw new YamlError(line, 'empty item in a flow sequence');
-    if (c === '[' || c === '{') throw new YamlError(line, 'nested flow collections are not supported');
-    if (c === '"' || c === "'") {
-      const { value, end } = readQuoted(text, i, line);
-      items.push(value);
-      i = end;
-      skipSpace();
-    } else {
-      let j = i;
-      while (j < text.length && text[j] !== ',' && text[j] !== ']') {
-        if (text[j] === '#' && /\s/.test(text[j - 1])) break;
-        j++;
-      }
-      if (text[j] === '#') flowComment(text, j, line);
-      if (j >= text.length) break;
-      items.push(plainScalar(text.slice(i, j).trimEnd(), line, true));
-      i = j;
-    }
-    if (text[i] === ',') {
-      i++;
-      continue;
-    }
-    if (text[i] === ']') return { value: items, end: i + 1 };
-    if (text[i] === '#') flowComment(text, i, line);
-    if (i >= text.length) break;
-    throw new YamlError(line, `unexpected "${text[i]}" in a flow sequence; expected "," or "]"`);
-  }
-  throw new YamlError(line, 'multi-line flow sequences are not supported; close "[...]" on the same line');
-}
-
-// A "#" after whitespace inside an open flow sequence starts a comment. If the
-// sequence closes later on the line, the comment would swallow the "]".
-function flowComment(text, at, line) {
-  if (text.indexOf(']', at) !== -1) {
-    throw new YamlError(line, 'comment inside a flow sequence is not supported; put the comment after "]" or quote the "#"');
-  }
-  throw new YamlError(line, 'multi-line flow sequences are not supported; close "[...]" on the same line');
 }

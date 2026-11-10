@@ -4,11 +4,11 @@ import { parseFrontmatter, FrontmatterError } from '../../scripts/lib/frontmatte
 import { YamlError } from '../../scripts/lib/yaml.mjs';
 
 test('splits frontmatter and body', () => {
-  const md = ['---', 'name: example', 'tags: [a, b]', '---', '# Title', '', 'Body.'].join('\n');
+  const md = ['---', 'name: example', 'tags:', '  - a', '  - b', '---', '# Title', '', 'Body.'].join('\n');
   const { data, body, bodyLine } = parseFrontmatter(md);
   assert.deepEqual(data, { name: 'example', tags: ['a', 'b'] });
   assert.equal(body, '# Title\n\nBody.');
-  assert.equal(bodyLine, 5);
+  assert.equal(bodyLine, 7);
 });
 
 test('empty frontmatter gives an empty object', () => {

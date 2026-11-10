@@ -1,6 +1,6 @@
 ---
 name: long-body
-description: Shows a SKILL.md over the 150-line target. Use when the fixture needs a valid description, for example "lint the example skill".
+description: 'Shows a SKILL.md over the 150-line target. Use when the fixture needs a valid description, for example "lint the example skill".'
 ---
 
 Line 1 of the body.

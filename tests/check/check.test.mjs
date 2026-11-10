@@ -75,7 +75,7 @@ describe('frontmatter keys named like Object.prototype members', () => {
   const desc = 'description: Shows odd keys. Use when testing the lint.';
   test('a valid skill with __proto__, constructor and prototype keys passes', () => {
     const root = tempRoot({
-      'skills/odd-keys/SKILL.md': `---\nname: odd-keys\n${desc}\n__proto__:\n  name: other\nconstructor: x\nprototype: [a]\n---\n# Odd\n`,
+      'skills/odd-keys/SKILL.md': `---\nname: odd-keys\n${desc}\n__proto__:\n  name: other\nconstructor: x\nprototype:\n  - a\n---\n# Odd\n`,
     });
     const r = check(root, '--lint-only');
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -98,6 +98,18 @@ describe('frontmatter keys named like Object.prototype members', () => {
     const r = check(root, '--lint-only');
     assert.equal(r.status, 1);
     assert.deepEqual(r.problems, ['skills/odd-keys/SKILL.md:5: error: duplicate key "__proto__"']);
+  });
+});
+
+describe('descriptions outside the plain-scalar grammar', () => {
+  test('an unquoted description with a comma is an error asking for quotes', () => {
+    const root = tempRoot({
+      'skills/commas/SKILL.md': '---\nname: commas\ndescription: Reads files, then reports. Use when asked.\n---\n# Commas\n',
+    });
+    const r = check(root, '--lint-only');
+    assert.equal(r.status, 1);
+    assert.equal(r.problems.length, 1);
+    assert.match(r.problems[0], /^skills\/commas\/SKILL\.md:3: error: .*quote it$/);
   });
 });
 
