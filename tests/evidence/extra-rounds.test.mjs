@@ -721,3 +721,147 @@ test('fix 4: a dot entry that is a symbolic link or a folder is still refused', 
     assert.match(r.stderr, /refused: .*(symbolic link|not a bundle folder|not a ticket folder)/, where);
   }
 });
+
+// ---- T56: every verification record counts as one round, numbered or not ----
+// One test per probe of the T52 round-3 verdict (A to A5), plus the pairing and range rules.
+
+const V1 = '2026-11-11T10:10Z verified T1 FAIL round 1 on 1111111';
+const V2 = '2026-11-11T10:20Z verified T1 FAIL round 2 on 2222222';
+const G1 = '2026-11-11T10:30Z decision T1 decided-for-you: extra-round; -; follow-up -; done-when 1 narrow';
+const DFY1 = '"decided-for-you T1-dfy"';
+/** A run folder whose run log is exactly `lines` (no records added) and T1 verdicts of the given rounds. */
+const t1Run = (lines, vs) => runFolder(`${lines.join('\n')}\n`, vs.map((v) => (typeof v === 'number' ? { ticket: 'T1', round: v, granted_by: v === 3 ? DFY1 : undefined } : { ticket: 'T1', ...v })), { record: false });
+const UNNUMBERED = /refused: the run log records a verification of T1 with no round number \(line (\d+)\); it is round (\d+) or later, but no verdict of T1 of round \2 or later is left for it; the evidence and the run log disagree/;
+const unnumbered = (stderr) => UNNUMBERED.exec(stderr)?.slice(1, 3);
+
+test('T56 probe A: an unnumbered round-3 record ("built T1 round 3 ...; verifying T1") with its bundle lost is refused', () => {
+  const run = t1Run([V1, V2, G1, '2026-11-11T10:40Z built T1 round 3 commit 3333333; verifying T1', '2026-11-11T10:50Z merged T1 abc on dev'], [1, 2]);
+  const r = gate(run, 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout, '');
+  assert.deepEqual(unnumbered(r.stderr), ['4', '3'], r.stderr);
+  // With the round-3 bundle in place the same log moves on: round 4 needs an owner grant.
+  const w = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z built T1 round 3 commit 3333333; verifying T1'], [1, 2, 3]), 'T1');
+  assert.equal(w.status, 1, w.stdout);
+  assert.match(w.stderr, /refused: T1 round 4 has no accepted grant/);
+});
+
+test('T56 probe A2: the build skill\'s "verifying T1 verifier launched on <sha>" with no round, bundle lost, is refused', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z verifying T1 verifier launched on 3333333'], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['4', '3'], r.stderr);
+});
+
+test('T56 probe A3: an owner range is consumed one round per record, numbered or not', () => {
+  const OG = '2026-11-11T10:45Z decision T1 owner-grant: g1; rounds 4-5; owner said yes';
+  const V3 = '2026-11-11T10:40Z verified T1 FAIL round 3 on 3333333';
+  const R4 = '2026-11-11T10:50Z verifying T1';
+  const R5 = '2026-11-11T11:10Z verifying T1';
+  const g1 = '"owner T1-g1"';
+  // Round-4 record unnumbered, its bundle lost: round 4 is not offered again.
+  let r = gate(t1Run([V1, V2, G1, V3, OG, R4], [1, 2, 3]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['6', '4'], r.stderr);
+  // With its round-4 verdict: round 5 on g1.
+  r = gate(t1Run([V1, V2, G1, V3, OG, R4], [1, 2, 3, { round: 4, granted_by: g1 }]), 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 5\ngranted_by: "owner T1-g1"\n');
+  // A second unnumbered record is round 5 or later: with no verdict for it, refused.
+  r = gate(t1Run([V1, V2, G1, V3, OG, R4, R5], [1, 2, 3, { round: 4, granted_by: g1 }]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['7', '5'], r.stderr);
+  // With both verdicts the range is used up: round 6 has no grant.
+  r = gate(t1Run([V1, V2, G1, V3, OG, R4, R5], [1, 2, 3, { round: 4, granted_by: g1 }, { round: 5, granted_by: g1 }]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T1 round 6 has no accepted grant/);
+});
+
+test('T56 probe A4 (control): a numbered round-3 record with its bundle lost is still refused', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z verifying T1 round 3 on 3333333'], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: the run log records round 3 of T1 \(line 4\), but the evidence has no verdict for that round/);
+});
+
+test('T56 probe A5: the third verification\'s verdict says round: 2 (the T06/T07/T09 pattern) and is refused', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z built T1 round 3 commit 3333333; verifying T1'], [1, 2, { round: 2, sha: sha('3') }]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['4', '3'], r.stderr);
+});
+
+test('T56: a verdict round lower than the count of earlier records is refused', () => {
+  // Three verifications, none numbered: rounds 1, 2 and 3 or later.
+  const lines = ['2026-11-11T10:00Z verifying T1', '2026-11-11T10:10Z verifying T1', '2026-11-11T10:20Z verifying T1'];
+  let r = gate(t1Run(lines, [1, 2, { round: 2, sha: sha('9') }]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['3', '3'], r.stderr);
+  r = gate(t1Run(lines, [1, 1, 1].map((round, i) => ({ round, sha: sha(String(i + 1)) }))), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['2', '2'], r.stderr);
+  // Each record matched by a verdict of at least its round: round 4 is next (no grant here).
+  r = gate(t1Run([...lines, G1], [1, 2, 3]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T1 round 4 has no accepted grant/);
+});
+
+test('T56: an unnumbered record after the ticket\'s grant line is at least the grant\'s first round', () => {
+  // The round-2 record is missing; the record after the dfy line is round 3 or later.
+  const r = gate(t1Run([V1, G1, '2026-11-11T10:40Z verifying T1'], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['3', '3'], r.stderr);
+});
+
+test('T56: a verifying line and the verified or failed line that closes it are one verification', () => {
+  // The real T53/T55 form: "built T53 commit <sha>; verifying T53", then "verified T53 FAIL round 1".
+  let r = gate(t1Run(['2026-11-11T22:22Z built T1 commit 30431e5; verifying T1', '2026-11-11T22:33Z verified T1 FAIL round 1 on 30431e5 (fails open)'], [1]), 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 2\n');
+  // Numbered verifying, unnumbered verified (T01's "verified T01 PASS on <sha>").
+  r = gate(t1Run(['2026-11-11T10:00Z verifying T1 round 1 on 1111111', '2026-11-11T10:20Z verified T1 PASS on 1111111'], [1]), 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 2\n');
+  // Neither numbered, closed by "failed T1 round 1" and by "verified T1 FAIL on <sha>".
+  r = gate(t1Run(['2026-11-11T10:00Z verifying T1', '2026-11-11T10:20Z failed T1 round 1 on 1111111: done-when 2', '2026-11-11T10:30Z verifying T1', '2026-11-11T10:50Z verified T1 FAIL on 2222222'], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T1 round 3 has no accepted grant/);
+});
+
+test('T56 (fails safe): an unnumbered restart counts as another verification', () => {
+  // Two "verifying T1" lines with no verified line between them: two rounds, never one.
+  const r = gate(t1Run(['2026-11-11T10:00Z verifying T1', '2026-11-11T10:05Z verifying T1'], [1]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['2', '2'], r.stderr);
+  // A numbered restart keeps its round.
+  const n = gate(t1Run(['2026-11-11T10:00Z verifying T1 round 1', '2026-11-11T10:05Z verifying T1 round 1', V1], [1]), 'T1');
+  assert.equal(n.status, 0, n.stderr);
+  assert.equal(n.stdout, 'round: 2\n');
+});
+
+test('T56: runLogRounds lists each verification once, with the round it is at least', () => {
+  const ev = (t, text = VERIFY_LOG) => runLogRounds(text, t).verifications.map((v) => [v.line, v.round, v.atLeast]);
+  // T36: line 13 is closed by line 15 (round 1); numbered rounds after it.
+  assert.deepEqual(ev('T36'), [[13, 1, 1], [17, 2, 2], [19, 3, 3], [22, 4, 4]]);
+  assert.deepEqual(ev('T01'), [[2, null, 1]]);
+  assert.deepEqual(ev('T26'), [[14, null, 1]]);
+  assert.deepEqual(ev('T39'), []);
+  const log = [V1, V2, G1, '2026-11-11T10:40Z built T1 round 3 commit 3333333; verifying T1', '2026-11-11T10:45Z decision T1 owner-grant: g1; rounds 5-6; owner', '2026-11-11T10:50Z verifying T1'].join('\n');
+  assert.deepEqual(ev('T1', log), [[1, 1, 1], [2, 2, 2], [4, null, 3], [6, null, 5]]);
+});
+
+test('T56: the real T53 records give the next round, or refuse while round 3 is in flight', () => {
+  const T53 = [
+    '2026-11-11T22:22Z built T53 commit 30431e5; verifying T53',
+    '2026-11-11T22:33Z verified T53 FAIL round 1 on 30431e5 (argument interpolation runs commands; heading look-alikes; fails open)',
+    '2026-11-11T22:40Z built T53 fix round 1 commit 853d8f0; verifying T53 round 2',
+    '2026-11-11T22:52Z verified T53 FAIL round 2 on 853d8f0 (lone CR, blockquote setext, title heading mid-body; fails open)',
+    '2026-11-11T22:52Z decision T53 decided-for-you: extra-round; -; follow-up -; done-when 1 heading detection misses lone CR, blockquote setext and a repeated title heading',
+    '2026-11-11T22:52Z started T53 fix round 2, extra grammar round',
+  ];
+  const two = [1, 2].map((round) => ({ ticket: 'T53', round }));
+  let r = gate(runFolder(`${T53.join('\n')}\n`, two, { record: false }), 'T53');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 3\ngranted_by: "decided-for-you T53-dfy"\n');
+  const launched = [...T53, '2026-11-11T22:58Z built T53 round 3 commit 449b9be; verifying T53 round 3 (last)'];
+  r = gate(runFolder(`${launched.join('\n')}\n`, two, { record: false }), 'T53');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /records round 3 of T53 \(line 7\)/);
+});

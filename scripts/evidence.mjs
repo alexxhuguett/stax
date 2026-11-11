@@ -309,13 +309,25 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * verifying <T> round 2`), `verified <T> <pass|fail> [...] round <n>`, `verified <T> PASS
  * on <sha>` and `failed <T> round <n> ...`. A record with no round number still says at
  * least one verification happened.
- * @returns {{ rounds: Map<number, number>, unknown: number[] }} round -> first line; lines with no round
+ *
+ * `verifications` lists each verification once, in run-log order (T56): a `verifying` record
+ * opens one; the next `verified`/`failed` record of the ticket closes it and is the same
+ * verification (it gives the round when the opening line had none). A numbered record of a
+ * round already listed is that verification again (a restart keeps its round). Every other
+ * record, numbered or not, is one more verification, so an unnumbered restart counts twice
+ * (fails safe). An unnumbered verification is at least one round above every verification
+ * before it, and at least the first round of every accepted grant of the ticket written
+ * before it (`atLeast`), so the count can never be lower than the verifications that happened.
+ * @returns {{ rounds: Map<number, number>, unknown: number[], verifications: Array<{ line, round: number|null, atLeast: number }> }}
+ *   round -> first line; lines with no round; each verification
  */
 export function runLogRounds(runLogText, ticket) {
   const rounds = new Map();
   const unknown = [];
+  const records = [];
   const word = new RegExp(`(?:^|[\\s,])${escapeRe(ticket)}(?=$|[\\s,;(])`, 'g');
-  const add = (n, no) => {
+  const add = (n, no, opens = false) => {
+    records.push({ line: no, round: n, opens });
     if (n === null) unknown.push(no);
     else if (!rounds.has(n)) rounds.set(n, no);
   };
@@ -324,7 +336,7 @@ export function runLogRounds(runLogText, ticket) {
       const after = text.slice(m.index + m[0].length);
       // "<T> round <n>", or the build skill's "<T> verifier launched, round <n> on <sha>".
       const r = /^(?:\s+(?:fresh\s+)?verifier launched,?)?\s+round ([1-9][0-9]*)\b/.exec(after);
-      add(r ? Number(r[1]) : null, no);
+      add(r ? Number(r[1]) : null, no, true);
     }
   };
   String(runLogText).split(/\r?\n/).forEach((raw, i) => {
@@ -348,7 +360,40 @@ export function runLogRounds(runLogText, ticket) {
       if (v) verifyingText(v[1], no);
     }
   });
-  return { rounds, unknown };
+  return { rounds, unknown, verifications: verificationsOf(records, readGrants(runLogText).byTicket.get(ticket) ?? []) };
+}
+
+/** Groups a ticket's records into verifications and gives each the round it is at least. */
+function verificationsOf(records, grants) {
+  const list = [];
+  const numbered = (n) => list.find((v) => v.round === n);
+  let open = null;
+  for (const rec of records) {
+    if (rec.opens) {
+      open = (rec.round !== null && numbered(rec.round)) || { line: rec.line, round: rec.round };
+      if (!list.includes(open)) list.push(open);
+      continue;
+    }
+    const closing = open;
+    open = null;
+    if (closing && (closing.round === null || rec.round === null || closing.round === rec.round)) {
+      if (closing.round === null && rec.round !== null) {
+        // The verifying line had no round; its verified/failed line gives it. A round already
+        // listed means the same round verified again (a restart), not one more round.
+        if (numbered(rec.round)) list.splice(list.indexOf(closing), 1);
+        else closing.round = rec.round;
+      }
+      continue;
+    }
+    if (rec.round === null || !numbered(rec.round)) list.push({ line: rec.line, round: rec.round });
+  }
+  let prev = 0;
+  return list.map((v) => {
+    const floor = Math.max(0, ...grants.filter((g) => g.line < v.line).map((g) => g.a));
+    const atLeast = v.round ?? Math.max(prev + 1, floor);
+    prev = Math.max(prev, atLeast);
+    return { line: v.line, round: v.round, atLeast };
+  });
 }
 
 /**
@@ -409,11 +454,19 @@ function crossCheck(ticket, verdicts, log, all) {
   for (const [r, no] of log.rounds) {
     if (!have.has(r)) throw new Error(`the run log records round ${r} of ${ticket} (line ${no}), but the evidence has no verdict for that round; the evidence and the run log disagree`);
   }
-  const unrecorded = verdicts.filter((v) => !log.rounds.has(v.round));
-  if (unrecorded.length > log.unknown.length) {
-    const v = unrecorded[log.unknown.length];
-    throw new Error(`${v.file} (round ${v.round}) has no record in the run log; the evidence and the run log disagree`);
+  // Each numbered round takes one verdict of that round; each verification with no round
+  // number takes a distinct remaining verdict of at least the round it must be (T56), the
+  // lowest first, so a lost bundle or a verdict with too low a round is never read as fine.
+  const pool = [...verdicts];
+  for (const r of log.rounds.keys()) pool.splice(pool.findIndex((v) => v.round === r), 1);
+  const open = log.verifications.filter((v) => v.round === null).sort((a, b) => a.atLeast - b.atLeast || a.line - b.line);
+  for (const u of open) {
+    const fits = pool.filter((v) => v.round >= u.atLeast).sort((a, b) => a.round - b.round)[0];
+    if (!fits) throw new Error(`the run log records a verification of ${ticket} with no round number (line ${u.line}); it is round ${u.atLeast} or later, but no verdict of ${ticket} of round ${u.atLeast} or later is left for it; the evidence and the run log disagree (is a bundle lost, or does a verdict carry too low a round?)`);
+    pool.splice(pool.indexOf(fits), 1);
   }
+  const unrecorded = pool.find((v) => !log.rounds.has(v.round));
+  if (unrecorded) throw new Error(`${unrecorded.file} (round ${unrecorded.round}) has no record in the run log; the evidence and the run log disagree`);
 }
 
 /**
@@ -497,7 +550,7 @@ export function nextRound(ticket, runLogText, evidenceDir, runLogPath) {
     throw new Error(`${where}, but the run log has a verification of it (line ${firstRecord}); is --evidence the run folder's evidence/ folder, or are bundles missing?`);
   }
   crossCheck(ticket, verdicts, log, allVerdicts(evidenceDir));
-  const top = Math.max(0, ...verdicts.map((v) => v.round), ...log.rounds.keys(), log.unknown.length ? 1 : 0);
+  const top = Math.max(0, ...verdicts.map((v) => v.round), ...log.rounds.keys(), ...log.verifications.map((v) => v.atLeast));
   const round = top + 1;
   const out = { round, ...grantProblems(grants, ticket) };
   if (round <= 2) return { ok: true, ...out };
