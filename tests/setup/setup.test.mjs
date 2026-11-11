@@ -115,6 +115,58 @@ test('a stale or missing installed copy is reported by --check and updated by se
   assert.match(r.stdout, /copied pre-push to/);
   assert.match(r.stdout, /copied pre-push\.mjs to/);
   assert.equal(w.setup(['--check']).status, 0);
+  w.setCheck(w.repo, FAIL_TESTS);
+  assert.notEqual(w.push(w.repo, 'HEAD:refs/heads/dev').status, 0);
+  assert.equal(w.remoteHas('dev'), false);
+}));
+
+test('round 3: a moved clone is reported as drift, setup repairs it, and pushes are checked again', withWorld((w) => {
+  assert.equal(w.setup().status, 0);
+  const oldDir = w.installDir;
+  const moved = path.join(w.base, 'clone-moved');
+  fs.renameSync(w.repo, moved);
+  const newDir = path.join(fs.realpathSync(path.join(moved, '.git')), 'stax-hooks');
+  assert.equal(hooksPath(moved), oldDir, 'git keeps the old absolute path after a move');
+
+  const c = w.setup(['--check'], moved);
+  assert.equal(c.status, 1);
+  assert.ok(c.stdout.includes(`core.hooksPath is "${oldDir}", expected "${newDir}"`), c.stdout);
+
+  const r = w.setup([], moved);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes(`(was "${oldDir}", a stale install)`), r.stdout);
+  assert.equal(hooksPath(moved), newDir);
+  assert.equal(w.setup(['--check'], moved).status, 0);
+
+  w.setCheck(moved, FAIL_TESTS);
+  const push = gitRun(moved, 'push', 'origin', 'HEAD:refs/heads/mv1');
+  assert.notEqual(push.status, 0);
+  assert.match(push.stderr, /at step tests\./);
+  assert.equal(w.remoteHas('mv1'), false);
+}));
+
+test('round 3: a stax-hooks path into another clone is repaired, not refused', withWorld((w) => {
+  git(w.repo, 'config', '--local', 'core.hooksPath', path.join(w.base, 'elsewhere', '.git', 'stax-hooks') + '/');
+  assert.equal(w.setup(['--check']).status, 1);
+  const r = w.setup();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /a stale install\)/);
+  assert.equal(hooksPath(w.repo), w.installDir);
+}));
+
+test('round 3: a deleted install folder is reported and restored', withWorld((w) => {
+  assert.equal(w.setup().status, 0);
+  fs.rmSync(w.installDir, { recursive: true, force: true });
+  const c = w.setup(['--check']);
+  assert.equal(c.status, 1);
+  assert.match(c.stdout, /pre-push is missing; .*pre-push\.mjs is missing/);
+  const r = w.setup();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /copied pre-push to/);
+  assert.equal(w.setup(['--check']).status, 0);
+  w.setCheck(w.repo, FAIL_TESTS);
+  assert.notEqual(w.push(w.repo, 'HEAD:refs/heads/dev').status, 0);
+  assert.equal(w.remoteHas('dev'), false);
 }));
 
 test('setup run from a linked worktree installs it for the whole clone', withWorld((w) => {
