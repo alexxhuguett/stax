@@ -358,7 +358,8 @@ describe('set-state, close, release', () => {
       assertFreshLease(d, before);
       assert.ok(!Object.hasOwn(d, 'blocked_reason'));
       assert.match(read(dir, id), new RegExp(` ${milestone} \\(by coordinator\\)\\n$`));
-      assert.ok(!runJson(dir, 'stale').stale.some((s) => s.id === id), 'not stale on arrival');
+      // Evaluated at the arrival time itself, not at "now", so a stall cannot age it.
+      assert.ok(!runJson(dir, 'stale', '--at', d.heartbeat_at).stale.some((s) => s.id === id), 'not stale on arrival');
     });
   }
 

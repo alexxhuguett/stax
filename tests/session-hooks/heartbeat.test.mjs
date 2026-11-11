@@ -26,6 +26,12 @@ function counting(w, extra = {}) {
 }
 const heartbeats = (calls) => calls.filter((c) => c[0] === 'tickets-plain.mjs' && c[1] === 'heartbeat');
 const leaseOf = (text) => /^lease_until: "([^"]+)"$/m.exec(text)[1];
+// The lease runs a full hour from the renewal, which happened after `before`: compared
+// with the time before the call, not after it, so a slow machine cannot fail it.
+function assertHourLease(w, before) {
+  const lease = Date.parse(leaseOf(w.readTicket()));
+  assert.ok(lease >= Math.floor(before / 1000) * 1000 + 60 * 60 * 1000, `lease ${leaseOf(w.readTicket())} is not an hour after ${new Date(before).toISOString()}`);
+}
 
 function readyWorld(t, config = 'version: 1\n') {
   const w = makeWorld();
@@ -39,13 +45,14 @@ function readyWorld(t, config = 'version: 1\n') {
 test('a worker holding a claim: lease renewed through tickets-plain heartbeat with its own holder', async (t) => {
   const w = readyWorld(t);
   const { deps, calls } = counting(w);
+  const before = Date.now();
   const out = await handle(w.workerPayload(), deps);
   assert.equal(out.stdout, '');
   const hb = heartbeats(calls);
   assert.equal(hb.length, 1);
   assert.deepEqual(hb[0].slice(2), ['ACME-12', '--holder', BRANCH, '--dir', w.tickets, '--json']);
   assert.notEqual(leaseOf(w.readTicket()), '2026-11-10T10:05Z');
-  assert.ok(Date.parse(leaseOf(w.readTicket())) > Date.now() + 50 * 60 * 1000);
+  assertHourLease(w, before);
 });
 
 test('rate limit: at most one heartbeat inside the window, another after it', async (t) => {
@@ -140,6 +147,7 @@ test('budget: one record per heartbeat in the run folder, no message under the c
 test('over budget: tells the worker to stop at a checkpoint', async (t) => {
   const w = readyWorld(t, 'version: 1\nbudgets:\n  per_ticket_tokens: 1000\n');
   const { deps } = counting(w);
+  const before = Date.now();
   const out = await handle(w.workerPayload(), deps);
   const json = JSON.parse(out.stdout);
   assert.equal(json.hookSpecificOutput.hookEventName, 'PostToolUse');
@@ -147,7 +155,7 @@ test('over budget: tells the worker to stop at a checkpoint', async (t) => {
   assert.match(msg, /Budget reached for ACME-12: per_ticket_tokens \(cap 1000 tokens, spent 6230 tokens\)/);
   assert.match(msg, /Stop at a checkpoint now/);
   assert.match(msg, /commit your work in progress on your branch, push it/);
-  assert.ok(Date.parse(leaseOf(w.readTicket())) > Date.now(), 'the lease is still renewed');
+  assertHourLease(w, before);
 });
 
 test('over the daily budget: the same stop message', async (t) => {
@@ -236,10 +244,11 @@ test('malformed worker payloads fail open', async (t) => {
 test('spawned like Claude Code: renews the lease, then a second call is rate-limited; well under a second', (t) => {
   const w = readyWorld(t, 'version: 1\nbudgets:\n  per_ticket_tokens: 1000\n');
   const env = { CLAUDE_CONFIG_DIR: w.configDir, TMPDIR: w.base };
+  const start = Date.now();
   const first = spawnHook('heartbeat', w.workerPayload(), env);
   assert.equal(first.code, 0, first.stderr);
   assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /Budget reached for ACME-12/);
-  assert.ok(Date.parse(leaseOf(w.readTicket())) > Date.now());
+  assertHourLease(w, start);
   assertRuntime(first, 1000, { what: 'the first call' });
   const before = w.readTicket();
   const second = spawnHook('heartbeat', w.workerPayload(), env);

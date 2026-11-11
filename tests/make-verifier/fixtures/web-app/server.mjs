@@ -1,25 +1,26 @@
 // A tiny web app for the make-verifier tests: an orders page and a health check.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
 // Test harness only (see tests/make-verifier/helpers.mjs): record this pid so a test can
-// always stop the app, and exit once the test process that started it is gone.
+// always stop the app, and exit as soon as any process of the test run that started it
+// (the test process or any ancestor of it, listed in FIXTURE_WATCH_PIDS) is gone.
 const pidDir = process.env.FIXTURE_PID_DIR;
 const pidFile = pidDir ? path.join(pidDir, String(process.pid)) : null;
 if (pidFile) fs.writeFileSync(pidFile, '');
-const watched = Number(process.env.FIXTURE_WATCH_PID);
 process.on('exit', () => { if (pidFile) fs.rmSync(pidFile, { force: true }); });
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));
-if (watched > 1) {
+const watched = String(process.env.FIXTURE_WATCH_PIDS ?? '').split(',').map(Number).filter((p) => p > 1);
+if (watched.length > 0) {
   setInterval(() => {
-    try {
-      process.kill(watched, 0);
-    } catch (err) {
-      if (err.code === 'ESRCH') process.exit(0);
-    }
-  }, 250).unref();
+    const r = spawnSync('ps', ['-o', 'pid=,stat=', '-p', watched.join(',')], { encoding: 'utf8' });
+    if (r.error || r.stdout === undefined) return; // cannot tell: keep running
+    const live = new Set(r.stdout.trim().split('\n').map((l) => l.trim().split(/\s+/)).filter(([, st]) => st && !st.startsWith('Z')).map(([p]) => Number(p)));
+    if (watched.some((p) => !live.has(p))) process.exit(0);
+  }, 500).unref();
 }
 
 const port = Number(process.env.PORT);

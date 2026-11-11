@@ -1,13 +1,18 @@
 // Shared setup for the make-verifier end-to-end tests: throwaway fixture projects, the
 // render and helper commands, and the guarantee that no app a test starts outlives it.
 //
-// Leak-proofing, in three layers:
+// Leak-proofing, in four layers:
 // 1. stopAllApps() (run by the test file after each test, and on exit) kills every app
 //    a project started, whether or not the test got to its own cleanup.
 // 2. The fixture app records its pid in the project's FIXTURE_PID_DIR, so layer 1 finds
 //    it even when the generated helpers lost track of it.
-// 3. The fixture app watches FIXTURE_WATCH_PID (the test process) and exits by itself
-//    once that process is gone, so even a killed test run (SIGKILL) leaves no listener.
+// 3. The fixture app watches FIXTURE_WATCH_PIDS: the test process and every ancestor of
+//    it (the `node --test` runner, scripts/check.mjs, the shell that started it, ...). It
+//    exits by itself as soon as any of them is gone, so killing any process of the run,
+//    the top one alone or the whole group, leaves no listener.
+// 4. The test process watches the same ancestors: when one is gone it stops its apps
+//    and exits, so a hung test does not keep the test process (and through it the
+//    runner) alive after its run was killed.
 // Ports are picked free per run, never a fixed base, so parallel runs cannot collide.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -69,6 +74,31 @@ async function freePortBase(count = 4) {
 }
 export const PORT_BASE = await freePortBase();
 
+// This process and its ancestors, up to but not including pid 1.
+function ancestry(pid) {
+  const out = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).stdout ?? '';
+  const parent = new Map(out.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number)));
+  const chain = [];
+  for (let p = pid; p > 1 && !chain.includes(p); p = parent.get(p) ?? 0) chain.push(p);
+  return chain;
+}
+/** The processes whose end ends this run: this one and its ancestors. */
+export const RUN_PIDS = ancestry(process.pid);
+
+// Every 500 ms: if any ancestor is gone (or a zombie), stop our apps and exit.
+const ancestors = RUN_PIDS.slice(1);
+if (ancestors.length > 0) {
+  setInterval(() => {
+    const r = spawnSync('ps', ['-o', 'pid=,stat=', '-p', ancestors.join(',')], { encoding: 'utf8' });
+    if (r.error || r.stdout === undefined) return; // cannot tell: keep running
+    const live = new Set(r.stdout.trim().split('\n').map((l) => l.trim().split(/\s+/)).filter(([, st]) => st && !st.startsWith('Z')).map(([p]) => Number(p)));
+    if (ancestors.some((p) => !live.has(p))) {
+      stopAllApps();
+      process.exit(1);
+    }
+  }, 500).unref();
+}
+
 export function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -119,7 +149,7 @@ export function project(fixture, { withEnvFile = true } = {}) {
     FIXTURE_DB_DIR: tmp('db'),
     TMPDIR: tmp('tmp'),
     FIXTURE_PID_DIR: tmp('pids'),
-    FIXTURE_WATCH_PID: String(process.pid),
+    FIXTURE_WATCH_PIDS: RUN_PIDS.join(','),
   };
   const spec = JSON.parse(fs.readFileSync(path.join(fixtures, fixture, 'spec.json'), 'utf8'));
   if (spec.ports) spec.ports.base = PORT_BASE;

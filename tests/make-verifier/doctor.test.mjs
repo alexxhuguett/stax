@@ -312,6 +312,14 @@ describe('no app outlives the test that started it', () => {
       await new Promise((r) => setTimeout(r, 100));
     }
   }
+  const killIfCommand = (pid, needle) => {
+    const cmd = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '';
+    if (cmd.includes(needle)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+  };
   const gone = async ({ port, pids }) => pids.every((pid) => !pidAlive(pid)) && (await portFree(port));
 
   test('a test that fails while its app runs leaves no process and no listener', async () => {
@@ -322,6 +330,31 @@ describe('no app outlives the test that started it', () => {
     const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
     assert.ok(seen.pids.length >= 1, 'the app was running');
     assert.ok(await waitFor(() => gone(seen), 60_000), `app ${seen.pids} still running or port ${seen.port} still taken`);
+  });
+
+  test('killing only the top process of a run while a test hangs leaves no runner, test process or app', async () => {
+    const out = path.join(tmp('probe'), 'out.json');
+    // The top process starts the runner the way scripts/check.mjs does.
+    const top = `require('node:child_process').spawnSync(process.execPath, ['--test', ${JSON.stringify(probe)}], { stdio: 'inherit' })`;
+    const child = spawn(process.execPath, ['-e', top], { env: probeEnv('hang', out), detached: true, stdio: 'ignore' });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    let seen = null;
+    try {
+      assert.ok(await waitFor(() => fs.existsSync(out), 5 * 60_000), 'the probe never launched its app');
+      seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+      assert.ok(pidAlive(seen.runner) && pidAlive(seen.test) && !(await portFree(seen.port)), 'runner, test and app are up before the kill');
+      process.kill(child.pid, 'SIGKILL'); // the top process only: its children are orphaned
+      await exited;
+      const allGone = async () => !pidAlive(seen.runner) && !pidAlive(seen.test) && (await gone(seen));
+      assert.ok(await waitFor(allGone, 60_000), `left behind: runner ${seen.runner} ${pidAlive(seen.runner)}, test ${seen.test} ${pidAlive(seen.test)}, app ${seen.pids}`);
+    } finally {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+      // Whatever survived a failure: only processes that are still ours (pids get reused).
+      if (seen) for (const pid of [seen.runner, seen.test]) killIfCommand(pid, 'leak-probe');
+      if (seen) for (const pid of seen.pids) killIfCommand(pid, 'server.mjs');
+    }
   });
 
   test('a test run killed outright (SIGKILL) still leaves no process and no listener', async () => {

@@ -11,7 +11,8 @@
 //   hook's own git or node children are included).
 //
 // Wall time is still checked in two ways:
-// - always: under HANG_GUARD_MS, so a hang or a long sleep is still a failure;
+// - always: under WALL_CEILING_MS per call, so a call that waits idle (a lock, the
+//   network, a sleep) for seconds fails even though it uses no CPU;
 // - with STAX_PERF=1: under the same budget as the CPU time, the strict original check,
 //   for an idle machine (an opt-in performance run).
 import assert from 'node:assert/strict';
@@ -19,8 +20,16 @@ import { spawnSync } from 'node:child_process';
 
 export const PERF = process.env.STAX_PERF === '1';
 
-/** Wall-time ceiling for one measured block when STAX_PERF is not set. */
+/** Wall-time limit for a spawned process or a real-time wait: only stops a hang. */
 export const HANG_GUARD_MS = 60_000;
+
+/**
+ * Always-run wall-time ceiling per call. Measured worst case of these tests under 20 busy
+ * loops on 10 cores (load average up to 90, 2026-11-11): 744 ms (the heartbeat's first
+ * call, which spawns git and node). 2500 ms keeps a 3x margin over that, and stays under
+ * 3 s, so a call that waits idle for 3 s or more always fails.
+ */
+export const WALL_CEILING_MS = 2500;
 
 const ms = (start) => Number(process.hrtime.bigint() - start) / 1e6;
 
@@ -69,7 +78,7 @@ export function measure(fn) {
 
 /**
  * Asserts a runtime budget of budgetMs per call on a measurement of `calls` calls:
- * CPU time always; wall time strictly with STAX_PERF=1, else only the hang guard.
+ * CPU time always; wall time under budgetMs with STAX_PERF=1, else under WALL_CEILING_MS.
  */
 export function assertRuntime(m, budgetMs, { calls = 1, what = 'a call' } = {}) {
   const cpu = m.cpuMs / calls;
@@ -78,6 +87,7 @@ export function assertRuntime(m, budgetMs, { calls = 1, what = 'a call' } = {}) 
   if (PERF) {
     assert.ok(wall < budgetMs, `${what}: ${wall.toFixed(1)} ms of wall time, budget ${budgetMs} ms (STAX_PERF=1)`);
   } else {
-    assert.ok(m.wallMs < HANG_GUARD_MS, `${what}: ${m.wallMs.toFixed(0)} ms of wall time in all, hang guard ${HANG_GUARD_MS} ms`);
+    const ceiling = Math.max(budgetMs, WALL_CEILING_MS);
+    assert.ok(wall < ceiling, `${what}: ${wall.toFixed(1)} ms of wall time, ceiling ${ceiling} ms (an idle wait?)`);
   }
 }
