@@ -98,7 +98,8 @@ parent's roll-up: a Shape run has one parent per goal.
 The script applies these; they are here so you can explain a line if asked.
 [views.md](views.md) shows every view on example data.
 
-- **Running:** `in progress`, claimed, heartbeat in the last 10 minutes.
+- **Running:** `in progress`, claimed, heartbeat in the last 10 minutes; never from any
+  other source. Any claimed ticket counts, parent field or not.
 - **Claimed, not running:** `in progress`, claimed, and no heartbeat for over 10
   minutes, a heartbeat missing or unreadable, or a heartbeat more than 2 minutes in the
   future (clock skew up to 2 minutes is allowed; beyond it, it is not a real heartbeat).
@@ -108,12 +109,15 @@ The script applies these; they are here so you can explain a line if asked.
   descendant at any depth, reached through `## Children` (any ticket that has one) or
   `parent`, each once, so a cycle ends the walk and is reported. Flagged under Needs you,
   never dropped: a folder entry that is not exactly `<id>.md`; a file that does not
-  parse; a listed child with no readable ticket (counted as "unreadable", never done); a
-  `parent` naming no ticket; a child whose `parent` names another ticket; a heading that
-  starts with "children" but is not exactly `## Children` (its ids are still looked up),
-  a second one or one out of place; a `## Children` line outside the grammar (ids and
-  same-prefix, same-width en-dash ranges of at most 15 digits and 500 ids); a parent with
-  no children; a cycle. The overview shows all of them.
+  parse, or has a line ending other than LF or CRLF; a listed child with no readable
+  ticket (counted as "unreadable", never done); a `parent` naming no ticket; a child whose
+  `parent` names another ticket; any heading-like line that is not exactly a heading of
+  the ticket contract, or sits in a blockquote, list or footnote (ids under one that reads
+  as "Children" are still looked up), a repeated heading, a `## Children` out of place; a
+  `## Children` line outside the grammar (ids and same-prefix, same-width en-dash ranges
+  of at most 15 digits and 500 ids); a parent with no children; a cycle. The overview
+  shows all of them. The rules live in one shared module that `/ax:ship`'s gate also
+  uses, so a ticket that blocks Ship is never shown as fine here.
 - **In progress with no claim:** set by hand outside the tickets script; nobody holds it.
   Flagged under Needs you.
 - **Verifying:** the verifier's launch time is the last `verifying` run-log line for that

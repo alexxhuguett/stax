@@ -34,11 +34,17 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
-import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
+import {
+  ID_RE, WAVE_LINE_RE, LIST_LINE_RE, TreeInputError, shown, naturalCompare, expandRange, childIds, parseBody, otherEol,
+  readTicketsFolder, walkTree, descendantsOf,
+} from '../../../scripts/lib/tree.mjs';
+
+// The ticket tree (the "## Children" grammar, heading allow-list, ranges, whole-tree walk and
+// line endings) is scripts/lib/tree.mjs, the same module /ax:ship's gate uses.
+export { ID_RE, WAVE_LINE_RE, LIST_LINE_RE, shown, expandRange, childIds };
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-export const ID_RE = /^[A-Za-z0-9_-]+$/; // tickets.md and run-log.md
 // An id this command passes to an adapter starts with a letter or digit, so it can never be
 // read as an option ("--json"); the same rule verify-ticket uses.
 export const ARG_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -84,12 +90,6 @@ export function parseScope(arg) {
   return null;
 }
 
-/** A rejected value as a message shows it: printable ASCII only, at most 60 characters. */
-export function shown(v) {
-  const safe = [...String(v)].map((c) => (/^[\x20-\x7e]$/.test(c) ? c : `\\u{${c.codePointAt(0).toString(16)}}`)).join('');
-  return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
-}
-
 // ---------------------------------------------------------------------------
 // Time
 
@@ -132,10 +132,6 @@ export function clock(ms, now) {
   const iso = new Date(ms).toISOString();
   const same = iso.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
   return same ? `${iso.slice(11, 16)}Z` : `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
-}
-
-function naturalCompare(a, b) {
-  return String(a).localeCompare(String(b), 'en', { numeric: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -457,127 +453,26 @@ export function normalizeTicket(json) {
 }
 
 // ---------------------------------------------------------------------------
-// The ticket tree. These rules and messages mirror /ax:ship's gate (T36,
-// skills/ship/scripts/ship.mjs), so that status and ship never disagree:
-//   1. Tree. Edges run from a ticket to each id in its "## Children" (any ticket that has
-//      the section, parent or not) and from a `parent` to the ticket that names it, at any
-//      depth. Descendants are walked once each, so a cycle ends the walk and is reported.
-//   2. Folder (plain files). Every entry in the tickets folder is read. Any entry that is not
-//      a regular file named exactly `<id>.md` (lower-case ".md") is named: other
-//      extensions, `C2.MD`, lock files, folders, links. A file that does not parse or has an
-//      invalid id, state or parent is named too.
-//   3. Headings. Exactly one "## Children" per ticket that has one, after "## Goal" and
-//      before "## Done when" and "## Milestone log". Any other heading whose text starts
-//      with "children" (any level, any case, any suffix) is reported.
-//   4. Unknown is never read as done: a child with no readable ticket, a `parent` naming no
-//      readable ticket, a root with no "## Children" or with no children, a cycle, and any
-//      "## Children" line outside the grammar below are all reported.
-//
-// "## Children" accepted grammar (its lines run to the next "## " heading). Every line
-// is blank or one of:
-//   wave-line = wave ( " " wave )*          wave  = "Wave " N ": " list "."
-//                                            (the last wave's "." may be left out)
-//   list-line = list [ "." ]                list  = entry ( ", " entry )*
-//   entry     = ID | ID "<en dash>" ID     (a range, en dash U+2013, no spaces)
-//   ID        = [A-Za-z0-9_-]+ (the ticket id pattern of tickets.md); N = 0 | [1-9][0-9]*
-// A range's two ends are the same prefix plus the same number of digits (1 to 15, so
-// every number is exact), start <= end, at most 500 ids (`T10–T25`, `C08–C10`). Any other
-// range is reported (`C1–C010`, `C12–C10`). Anything else (an em dash, "C10 to C12",
-// prose, bullets, trailing spaces) is reported.
-
-const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
-const CHILDREN_LIKE_RE = /^#{1,6}[ \t]*children/i;
-const TICKET_FILE_RE = /^([A-Za-z0-9_-]+)\.md$/;
-const MAX_DIGITS = 15;
-const MAX_RANGE = 500;
-const ENTRY = '[A-Za-z0-9_-]+(?:–[A-Za-z0-9_-]+)?';
-const LIST = `${ENTRY}(?:, ${ENTRY})*`;
-const WAVE = `Wave (?:0|[1-9][0-9]*): ${LIST}`;
-export const WAVE_LINE_RE = new RegExp(`^${WAVE}(?:\\. ${WAVE})*\\.?$`);
-export const LIST_LINE_RE = new RegExp(`^${LIST}\\.?$`);
-const RANGE_END_RE = /^(.*?)([0-9]+)$/;
-
-/** Expands one range "A–B" into its ids, or returns { reason }. Never loops past 500 ids. */
-export function expandRange(from, to) {
-  const text = `"${shown(`${from}–${to}`)}"`;
-  const x = RANGE_END_RE.exec(from);
-  const y = RANGE_END_RE.exec(to);
-  if (!x || !y) return { reason: `${text} is not a range: both ends must end in digits` };
-  if (x[1] !== y[1]) return { reason: `${text} is not a range: the ends have different prefixes` };
-  if (x[2].length !== y[2].length) return { reason: `${text} is not a range: the ends have different digit widths` };
-  if (x[2].length > MAX_DIGITS) return { reason: `${text} is not a range: more than ${MAX_DIGITS} digits` };
-  const a = Number(x[2]);
-  const b = Number(y[2]);
-  if (a > b) return { reason: `${text} is not a range: it runs backwards` };
-  if (b - a + 1 > MAX_RANGE) return { reason: `${text} lists more than ${MAX_RANGE} ids` };
-  const ids = [];
-  for (let i = 0; i <= b - a; i++) ids.push(`${x[1]}${String(a + i).padStart(x[2].length, '0')}`);
-  return { ids };
-}
-
-/** The ids a "## Children" section lists; each line outside the grammar is an error naming its line. */
-export function childIds(text, firstLine = 1) {
-  const ids = [];
-  const errors = [];
-  text.split('\n').forEach((raw, i) => {
-    const line = raw.replace(/\r$/, '');
-    if (line === '') return;
-    const at = `line ${firstLine + i}`;
-    if (!WAVE_LINE_RE.test(line) && !LIST_LINE_RE.test(line)) {
-      errors.push(`${at}: "${shown(line)}" is outside the accepted grammar (Wave N: id, id–id.)`);
-      return;
-    }
-    const entries = line.replace(/(^|\. )Wave (?:0|[1-9][0-9]*): /g, (m, sep) => (sep ? ', ' : '')).replace(/\.$/, '').split(', ');
-    for (const e of entries) {
-      const [from, to] = e.split('–');
-      if (to === undefined) ids.push(from);
-      else {
-        const r = expandRange(from, to);
-        if (r.reason) errors.push(`${at}: ${r.reason}`);
-        else ids.push(...r.ids);
-      }
-    }
-  });
-  return { ids: [...new Set(ids)], errors };
-}
+// The ticket tree. The rules and messages are scripts/lib/tree.mjs, shared with /ax:ship's
+// gate (its header has the "## Children" grammar, the heading allow-list, the range rules,
+// the whole-tree walk and the line-ending rule), so that status and ship never disagree.
+// Status reports every problem under Needs you instead of blocking, and also looks up the
+// ids under a Children-like heading other than the one exact section, so a child named only
+// there is shown.
 
 /**
  * A ticket body's "## Children": { has, ids, errors } where errors are the heading problems
- * then the grammar errors, each worded as /ax:ship words them after the ticket id.
+ * then the grammar errors, each worded as /ax:ship words them after the ticket id. Ids under
+ * other Children-like headings are included (each such heading is already an error).
  * `bodyLine` is the file line of the body's first line (1 when only the body is known).
  */
-export function parseChildren(body, bodyLine = 1) {
-  const lines = body.split(/\r?\n/);
-  const first = (re) => lines.findIndex((l) => re.test(l));
-  const errors = [];
-  const exact = [];
-  lines.forEach((l, i) => {
-    if (!CHILDREN_LIKE_RE.test(l)) return;
-    if (l === '## Children') exact.push(i);
-    else errors.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children"`);
-  });
-  if (exact.length > 1) errors.push(`has ${exact.length} "## Children" headings (lines ${exact.map((i) => bodyLine + i).join(', ')}); a ticket has at most one`);
-  // The ids under every other children-like heading (a second one, "## children",
-  // "## Children (more)") are still looked up, so a child named only there is never hidden.
-  const extra = [];
-  lines.forEach((l, i) => {
-    if (!CHILDREN_LIKE_RE.test(l) || i === exact[0]) return;
-    const end = lines.findIndex((x, j) => j > i && /^#{1,6}[ \t]/.test(x));
-    const r = childIds(lines.slice(i + 1, end === -1 ? lines.length : end).join('\n'), bodyLine + i + 1);
-    extra.push(...r.ids);
-    errors.push(...r.errors.map((e) => `## Children, ${e}`));
-  });
-  if (!exact.length) return { has: false, ids: [...new Set(extra)], errors };
-  const at = exact[0];
-  const goal = first(/^## Goal\s*$/);
-  const doneWhen = first(/^## Done when\s*$/);
-  const log = first(/^## Milestone log\s*$/);
-  if ((goal !== -1 && at < goal) || (doneWhen !== -1 && at > doneWhen) || (log !== -1 && at > log)) {
-    errors.push(`line ${bodyLine + at}: "## Children" is out of place (it goes after "## Goal" and before "## Done when" and "## Milestone log")`);
-  }
-  const end = lines.findIndex((l, i) => i > at && /^## /.test(l));
-  const r = childIds(lines.slice(at + 1, end === -1 ? lines.length : end).join('\n'), bodyLine + at + 1);
-  return { has: true, ids: [...new Set([...r.ids, ...extra])], errors: [...errors, ...r.errors.map((e) => `## Children, ${e}`)] };
+export function parseChildren(body, bodyLine = 1, id = null) {
+  const p = parseBody(body, bodyLine, id);
+  return {
+    has: p.childrenText !== null,
+    ids: [...new Set([...p.ids, ...p.extraIds])],
+    errors: [...p.headingProblems, ...[...p.errors, ...p.extraErrors].map((e) => `## Children, ${e}`)],
+  };
 }
 
 /** Milestone lines of a ticket body, as tickets-plain.mjs `get` returns them. */
@@ -601,80 +496,25 @@ function milestonesOf(body) {
   return out;
 }
 
-/** Why a ticket's frontmatter can't be used, or null (the same checks as /ax:ship). */
-function ticketProblem(t) {
-  if (typeof t.id !== 'string' || !ID_RE.test(t.id)) return '"id" is not a ticket id';
-  if (!STATES.includes(t.state)) return `"state" is not one of ${STATES.join(', ')}`;
-  if (Object.hasOwn(t, 'parent') && t.parent !== null && (typeof t.parent !== 'string' || !ID_RE.test(t.parent))) return '"parent" is not a ticket id';
-  return null;
-}
-
 /**
- * Reads every entry of a plain-files tickets folder, read-only. Returns { tickets: Map,
- * unreadable: [{ where, reason }] }; an entry that is not a regular file named exactly
- * `<id>.md`, or a file that does not parse or has an invalid id, state or parent, is unreadable.
+ * Reads every entry of a plain-files tickets folder, read-only, with the shared reader.
+ * Returns { tickets: Map, unreadable: [{ where, reason }], blockers: [text] }.
  */
 export function readFolder(dir) {
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Fail(`status: tickets folder "${dir}" does not exist`);
+  let r;
+  try {
+    r = readTicketsFolder(dir);
+  } catch (e) {
+    if (e instanceof TreeInputError) throw new Fail(`status: ${e.message}`);
+    throw e;
+  }
   const tickets = new Map();
-  const unreadable = [];
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  for (const d of entries) {
-    const where = path.join(dir, d.name);
-    const m = TICKET_FILE_RE.exec(d.name);
-    if (!m) {
-      unreadable.push({ where, reason: /\.lock$/.test(d.name) ? 'a lock file: a ticket write is in progress or crashed; wait and run the gate again' : 'not a ticket file (exactly <id>.md, lower-case .md)' });
-      continue;
-    }
-    if (!d.isFile()) {
-      unreadable.push({ where, reason: 'not a regular file' });
-      continue;
-    }
-    let fm;
-    try {
-      fm = parseFrontmatter(fs.readFileSync(where, 'utf8'));
-    } catch (e) {
-      unreadable.push({ where, reason: e.message });
-      continue;
-    }
-    const why = ticketProblem(fm.data) ?? (fm.data.id !== m[1] ? `id "${shown(fm.data.id)}" does not match the file name` : null);
-    if (why) {
-      unreadable.push({ where, reason: why });
-      continue;
-    }
-    const t = normalizeTicket({ frontmatter: fm.data, body: fm.body, milestones: milestonesOf(fm.body) });
-    t.bodyLine = fm.bodyLine;
+  for (const f of r.files) {
+    const t = normalizeTicket({ frontmatter: f.data, body: f.body, milestones: milestonesOf(f.body) });
+    t.bodyLine = f.bodyLine;
     tickets.set(t.id, t);
   }
-  return { tickets, unreadable };
-}
-
-/** The first cycle in the edge map, as [a, b, ..., a], or null. Iterative, each node once. */
-function findCycle(edges) {
-  const color = new Map();
-  for (const start of [...edges.keys()].sort(naturalCompare)) {
-    if (color.has(start)) continue;
-    const stack = [[start, [...(edges.get(start) ?? [])].sort(naturalCompare), 0]];
-    const pathIds = [start];
-    color.set(start, 1);
-    while (stack.length) {
-      const top = stack[stack.length - 1];
-      if (top[2] >= top[1].length) {
-        color.set(top[0], 2);
-        stack.pop();
-        pathIds.pop();
-        continue;
-      }
-      const next = top[1][top[2]++];
-      const c = color.get(next);
-      if (c === 1) return [...pathIds.slice(pathIds.indexOf(next)), next];
-      if (c === 2) continue;
-      color.set(next, 1);
-      pathIds.push(next);
-      stack.push([next, [...(edges.get(next) ?? [])].sort(naturalCompare), 0]);
-    }
-  }
-  return null;
+  return { tickets, unreadable: r.unreadable, blockers: r.blockers };
 }
 
 /**
@@ -683,62 +523,31 @@ function findCycle(edges) {
  * { ids, text } with the ids each concerns ([] for an unreadable folder entry, which may
  * belong anywhere), worded as /ax:ship words them.
  */
-export function buildTree(tickets, unreadable = []) {
-  const problems = unreadable.map((u) => ({ ids: [], text: `unreadable ticket ${u.where}: ${u.reason}` }));
-  const edges = new Map();
-  const edge = (p, c) => {
-    if (!edges.has(p)) edges.set(p, new Set());
-    edges.get(p).add(c);
-  };
-  const listedBy = new Map(); // child id -> parents whose Children list it
-  for (const t of [...tickets.values()].sort((a, b) => naturalCompare(a.id, b.id))) {
-    const ch = t.children ?? parseChildren(t.body, t.bodyLine ?? 1);
-    t.children = ch;
-    for (const e of ch.errors) problems.push({ ids: [t.id], text: `${t.id} ${e}` });
-    for (const c of ch.ids) {
-      edge(t.id, c);
-      listedBy.set(c, [...(listedBy.get(c) ?? []), t.id]);
-    }
-    if (t.parent !== null) {
-      edge(t.parent, t.id);
-      if (!tickets.has(t.parent)) problems.push({ ids: [t.id], text: `${t.id} names parent "${t.parent}", which has no readable ticket` });
-    }
-  }
+export function buildTree(tickets, unreadable = [], blockers = []) {
+  const problems = [
+    ...blockers.map((text) => ({ ids: [], text })),
+    ...unreadable.map((u) => ({ ids: [], text: `unreadable ticket ${u.where}: ${u.reason}` })),
+  ];
+  const list = [...tickets.values()].sort((a, b) => naturalCompare(a.id, b.id));
+  for (const t of list) t.parsed = t.parsed ?? parseBody(t.body, t.bodyLine ?? 1, t.id);
+  const w = walkTree(list, { extra: true });
+  problems.push(...w.ticketProblems);
   const missing = [];
-  for (const [p, set] of [...edges].sort((a, b) => naturalCompare(a[0], b[0]))) {
+  for (const [p, set] of [...w.edges].sort((a, b) => naturalCompare(a[0], b[0]))) {
     for (const c of [...set].sort(naturalCompare)) {
       if (!tickets.has(c)) missing.push({ parent: p, id: c });
-      else if (tickets.get(c).parent !== null && tickets.get(c).parent !== p && (listedBy.get(c) ?? []).includes(p)) {
+      else if (tickets.get(c).parent !== null && tickets.get(c).parent !== p && (w.listedBy.get(c) ?? []).includes(p)) {
         problems.push({ ids: [p, c], text: `${label(tickets.get(c))}: named in ${p}'s Children, but its parent field is ${tickets.get(c).parent}.`, own: true });
       }
     }
   }
-  const descendantsOfAll = new Set();
-  for (const set of edges.values()) for (const c of set) descendantsOfAll.add(c);
-  for (const t of [...tickets.values()].filter((x) => x.parent === null && !descendantsOfAll.has(x.id)).sort((a, b) => naturalCompare(a.id, b.id))) {
-    if (!t.children.has) problems.push({ ids: [t.id], text: `${t.id} has no \`parent\` and no "## Children" section, and no ticket lists it, so it is neither a valid child nor a valid parent` });
-    else if (!edges.has(t.id) || edges.get(t.id).size === 0) problems.push({ ids: [t.id], text: `${t.id} has no children: a parent with nothing listed is never read as done` });
-  }
-  const cycle = findCycle(edges);
-  if (cycle) problems.push({ ids: cycle, text: `cycle in the ticket tree: ${cycle.join(' -> ')}` });
-  return { edges, missing, problems };
+  problems.push(...w.rootProblems);
+  if (w.cycle) problems.push({ ids: w.cycle, text: `cycle in the ticket tree: ${w.cycle.join(' -> ')}` });
+  return { edges: w.edges, missing, problems };
 }
 
 /** Every id below `id` at any depth, each once (a cycle ends the walk). */
-export function descendants(id, edges) {
-  const seen = new Set([id]);
-  const queue = [id];
-  const out = [];
-  while (queue.length) {
-    for (const c of edges.get(queue.shift()) ?? []) {
-      if (seen.has(c)) continue;
-      seen.add(c);
-      out.push(c);
-      queue.push(c);
-    }
-  }
-  return out;
-}
+export const descendants = descendantsOf;
 
 /** Needs-you lines for the tree problems and missing children that concern `ids` (all when null). */
 function treeLines(tree, ids = null, includeGlobal = true) {
@@ -802,11 +611,17 @@ export async function gather({ getCmd, findReadyCmd, logIds = [], extraIds = [],
       errors.push({ id, message: 'get did not print a ticket as JSON; add --json to its command' });
       return;
     }
+    // Line endings other than LF or CRLF: unreadable, as /ax:ship reads the same text.
+    const eol = otherEol(t.body);
+    if (eol) {
+      errors.push({ id, message: eol, eol: true });
+      return;
+    }
     tickets.set(id, t);
     if (t.parent) add(t.parent, false);
     t.blocked_by.forEach((b) => add(b, false));
-    t.children = parseChildren(t.body);
-    t.children.ids.forEach((c) => add(c, false));
+    t.parsed = parseBody(t.body, 1, t.id);
+    [...t.parsed.ids, ...t.parsed.extraIds].forEach((c) => add(c, false));
   }
   return { tickets, ready, notTickets, errors };
 }
@@ -832,9 +647,14 @@ async function findReady(cmd, run) {
 
 const isParent = (t) => t.parent === null;
 
-/** For an in-progress child: running, claimed but not running, or in progress with no claim. */
+/**
+ * For in-progress work: running, claimed but not running, or in progress with no claim.
+ * Running comes only from a heartbeat (decision 2026-11-11): at most 10 minutes old and at
+ * most FUTURE_SKEW_MS ahead. Any claimed ticket counts, with or without a parent field; only
+ * an unclaimed parent in progress (its children carry the work) is not work itself.
+ */
 export function liveness(t, now) {
-  if (t.state !== 'in progress' || isParent(t)) return null;
+  if (t.state !== 'in progress' || (isParent(t) && !t.claimed_by)) return null;
   if (!t.claimed_by) return { kind: 'no-claim' };
   const hb = parseTs(t.heartbeat_at);
   if (hb === null) return { kind: 'not-running', why: `no readable heartbeat (${t.heartbeat_at == null ? 'missing' : `"${shown(t.heartbeat_at)}"`})` };
@@ -898,14 +718,17 @@ function flightLine(t, events, now) {
   return `- ${label(t)}: ${t.state}.`;
 }
 
+/** The Needs-you line for in-progress work that is not running (no heartbeat, or no claim). */
+function livenessLines(t, now) {
+  const live = liveness(t, now);
+  if (live?.kind === 'not-running') return [`- ${label(t)}: claimed, not running. ${cap(live.why)} from ${t.claimed_by}; restart or release it.`];
+  if (live?.kind === 'no-claim') return [`- ${label(t)}: in progress with no claim, so nobody is on it; claim it for a worker or move it back.`];
+  return [];
+}
+
 /** Items that need the owner, over a set of tickets and the run log. */
 function needsYou(list, all, events, errors, now) {
-  const out = [];
-  for (const t of list) {
-    const live = liveness(t, now);
-    if (live?.kind === 'not-running') out.push(`- ${label(t)}: claimed, not running. ${cap(live.why)} from ${t.claimed_by}; restart or release it.`);
-    if (live?.kind === 'no-claim') out.push(`- ${label(t)}: in progress with no claim, so nobody is on it; claim it for a worker or move it back.`);
-  }
+  const out = list.flatMap((t) => livenessLines(t, now));
   for (const t of list.filter((x) => x.state === 'blocked')) out.push(`- ${label(t)}: blocked. ${sentence(t.blocked_reason ?? 'No reason given')}`);
   for (const t of list.filter((x) => x.state === 'proposed')) {
     const day = proposedSince(t);
@@ -1009,7 +832,7 @@ function subtreeCounts(id, ctx) {
  * shown under Needs you: every problem of a ticket in it, every missing child it lists, and
  * every unreadable folder entry. `missing` is how many listed children have no ticket.
  */
-function rollup(heading, list, ctx, scope = null, missing = 0) {
+function rollup(heading, list, ctx, scope = null, missing = 0, self = null) {
   const { tickets, ready, events, errors, now, tree } = ctx;
   list = [...list].sort(byOrder);
   const ids = scope ?? new Set(list.map((t) => t.id));
@@ -1018,10 +841,12 @@ function rollup(heading, list, ctx, scope = null, missing = 0) {
   c.unreadable = missing;
   c.total += missing;
   const out = [`${heading}: ${countLine(c)}.`];
-  const needs = [...needsYou(list, tickets, events, unreadable, now), ...treeLines(tree, ids)];
+  // The rolled-up ticket itself, when it is claimed work (a claimed parent): running only from its heartbeat.
+  const own = self && liveness(self, now) ? [self] : [];
+  const needs = [...own.flatMap((t) => livenessLines(t, now)), ...needsYou(list, tickets, events, unreadable, now), ...treeLines(tree, ids)];
   if (needs.length) section('Needs you', needs, out);
   else out.push('', 'Needs you: nothing.');
-  section('In flight', list.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state)).map((t) => flightLine(t, events, now)), out);
+  section('In flight', [...own, ...list.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state))].map((t) => flightLine(t, events, now)), out);
   section('Taste to try', list.filter((t) => t.state === 'taste pending').map((t) => `- ${label(t)}`), out);
   const left = list.filter((t) => ['approved', 'proposed'].includes(t.state));
   const readyHere = ready.filter((id) => left.some((t) => t.id === id)).map((id) => tickets.get(id));
@@ -1063,7 +888,7 @@ function viewOverview(ctx) {
   if (!parents.length && children.length) out.push(`${countLine(counts(children))}.`);
   const needs = [...needsYou(all, tickets, events, errors, now), ...treeLines(tree)];
   out.push('', needs.length ? 'Needs you' : 'Needs you: nothing.', ...needs);
-  section('In flight', children.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state)).sort(byOrder).map((t) => flightLine(t, events, now)), out);
+  section('In flight', all.filter((t) => (!isParent(t) || liveness(t, now)) && ['in progress', 'verifying', 'paused'].includes(t.state)).sort(byOrder).map((t) => flightLine(t, events, now)), out);
   section('Taste to try', children.filter((t) => t.state === 'taste pending').sort(byOrder).map((t) => `- ${label(t)}`), out);
   if (ready.length) {
     const first = ready.slice(0, 5).map((id) => tickets.get(id)).filter(Boolean).map((t) => `- ${label(t)}`);
@@ -1149,7 +974,7 @@ function fmtTokens(n) {
 function viewAgents(ctx) {
   const { tickets, events, now, budget, caps } = ctx;
   const children = [...tickets.values()].filter((t) => !isParent(t)).sort(byOrder);
-  const workers = children.filter((t) => t.state === 'in progress');
+  const workers = [...tickets.values()].filter((t) => liveness(t, now) !== null).sort(byOrder);
   const verifiers = children.filter((t) => t.state === 'verifying');
   const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind).length;
   const head = [`${k('running')} worker${k('running') === 1 ? '' : 's'} running`];
@@ -1251,13 +1076,13 @@ export async function show(arg, opts = {}) {
     // Plain files: every entry of the tickets folder is read, as /ax:ship reads it.
     const f = readFolder(opts.tickets);
     const ready = opts.findReady === undefined ? [] : await findReady(opts.findReady, opts.run ?? runShell);
-    tree = buildTree(f.tickets, f.unreadable);
+    tree = buildTree(f.tickets, f.unreadable, f.blockers);
     g = { tickets: f.tickets, ready, errors: [], notTickets: new Set(logIds.filter((id) => !f.tickets.has(id))), gathered: false };
   } else {
     const extraIds = scope.kind === 'id' ? [scope.id] : [];
     const got = await gather({ getCmd: opts.get, findReadyCmd: opts.findReady, logIds, extraIds, run: opts.run });
     // Structural reads (a parent, a Children id) that failed are named by the tree; others stay errors.
-    const bad = got.errors.filter((e) => !e.notFound).map((e) => ({ where: e.id, reason: `get failed: ${e.message}` }));
+    const bad = got.errors.filter((e) => !e.notFound).map((e) => ({ where: e.id, reason: e.eol ? e.message : `get failed: ${e.message}` }));
     tree = buildTree(got.tickets, bad);
     const named = new Set([...tree.missing.map((m) => m.id), ...bad.map((b) => b.where)]);
     g = { ...got, errors: got.errors.filter((e) => !named.has(e.id) && !(scope.kind === 'id' && e.id === scope.id)), gathered: true, failedScope: got.errors.find((e) => e.id === scope.id) };
@@ -1280,9 +1105,9 @@ export async function show(arg, opts = {}) {
   }
   // A parent, or any ticket with a "## Children" or children naming it: the roll-up of its
   // whole subtree, at any depth.
-  if (isParent(t) || (tree.edges.get(t.id)?.size ?? 0) > 0 || t.children?.has) {
+  if (isParent(t) || (tree.edges.get(t.id)?.size ?? 0) > 0 || (t.parsed?.childrenText ?? null) !== null) {
     const s = subtree(t.id, ctx);
-    return [...rollup(`${label(t)} (${t.state})`, s.list, ctx, s.scope, s.missing), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
+    return [...rollup(`${label(t)} (${t.state})`, s.list, ctx, s.scope, s.missing, t), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
   }
   return viewTicket(t, ctx).join('\n');
 }
