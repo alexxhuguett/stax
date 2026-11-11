@@ -1,42 +1,34 @@
 #!/usr/bin/env node
 // /ax:ship's deterministic parts: the accepted input grammar (W9), the Ship gates read
-// from the tickets and the run log (W8 taste pending; decision 2026-11-11 "Precedence":
-// follow-ups that block Ship), and the CHANGELOG entry for the version (P1).
+// from the tickets (W8), and the CHANGELOG entry for the version (P1).
 //
 // Command line:
 //   node ship.mjs args
 //       Reads the command's argument text on stdin. Exit 0 and "args: ok" when it is
 //       empty; otherwise one usage line on stderr and exit 2. Nothing else is read.
-//   node ship.mjs gates (--tickets <folder> | --from <file|->) [--run-log <file>]
-//                       [--since <timestamp>]
+//   node ship.mjs gates (--tickets <folder> | --from <file|->) [--since <timestamp>]
 //       Exit 0 "gates: clear", 1 "gates: blocked" (with one line per blocker), 2 bad
 //       usage or input. Also lists the tickets merged since <timestamp> (the last tag).
 //   node ship.mjs changelog --file <CHANGELOG.md> [--tags <file>]
 //       The newest released entry and its tag. Exit 0 "version: X tag: vX", 1 when there
-//       is no released entry or it is already tagged (the tag names one per line in
-//       <file>, as `git tag --list` prints them), 2 bad usage or input.
+//       is no released entry or it is already tagged (the tag names, one per line, in
+//       <file>), 2 bad usage or input.
 //
 // Accepted argument grammar (the whole text on stdin): empty. One trailing newline and
 // spaces around the text are ignored; anything else is an argument and is refused.
 //
-// Gates (all tickets the tracker holds, whatever their parent, so nothing in taste
-// review reaches production by being filed under another plan):
-//   1. taste pending: every ticket whose state is "taste pending" blocks. Only the owner
-//      moves it on (to "merged"), which is how a taste review is cleared.
-//   2. blocks Ship: a ticket is a Ship blocker when
-//      a. its body, before "## Milestone log", says "blocks Ship" (BLOCKS_SHIP_RE); or
-//      b. a line that says "blocks Ship" names it: a milestone line of any ticket, or an
-//         event line of the run log (`<ts> <event> <ticket> <detail>`, lines starting
-//         with "#" or two spaces skipped). Every "follow-up <ID>" in the line names a
-//         blocker (FOLLOW_UP_RE; "follow-up -" names none); a line with no follow-up id
-//         names its own ticket (the ticket file it is in, or the run-log ticket field).
-//         An id after "follow-up" must contain a digit, so prose such as "follow-up of
-//         T06" names no id and the line names its own ticket.
-//      A Ship blocker is cleared only by state "merged" (merged after verification); any
-//      other state, "dropped" included, blocks until the owner removes the mark. A
-//      named id with no ticket is an input error, never skipped.
-//   Over-matching (a line that only mentions "blocks Ship") can only add a blocker, so a
-//   mistake here fails safe.
+// Gates (W8; decision 2026-11-11 "Precedence": follow-ups that block Ship merge first).
+// No free text is matched: a follow-up is a child ticket like any other, so it blocks by
+// its state alone, whatever its wording.
+//   1. Ship takes no argument, so it covers every parent ticket (a ticket with no
+//      `parent`). A parent's children are the ids in its "## Children" section plus every
+//      ticket whose `parent` names it. Any child in a state other than "merged" or
+//      "dropped" blocks. A parent whose children are all merged or dropped is done.
+//   2. A child listed in "## Children" with no readable ticket blocks; so does any ticket
+//      file that does not parse or has an invalid id, state or parent, and any
+//      "## Children" range that can't be read. Unknown is never read as done.
+//   3. taste pending: every ticket in "taste pending" is reported on its own line and
+//      blocks until the owner clears it (moves it to "merged").
 //
 // Changelog: Keep a Changelog headings. A released entry is "## [X]" or "## X" (an
 // optional " - date" after it) where X matches SEMVER_RE; "## [Unreleased]" is skipped.
@@ -49,12 +41,9 @@ import { pathToFileURL } from 'node:url';
 import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
 
 export const USAGE = 'usage: /ax:ship (no arguments; it ships the integration branch to production, asking before every step)';
-export const BLOCKS_SHIP_RE = /\bblocks? ship\b/i;
-export const FOLLOW_UP_RE = /\bfollow-up ([A-Za-z_-]*[0-9][A-Za-z0-9_-]*)/gi;
 export const ID_RE = /^[A-Za-z0-9_-]+$/;
 export const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
 const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
-const RUN_LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
 const MILESTONE_RE = /^- (\S+) ([a-z][a-z ]*?)(?::|$| \(by )/;
 
 export class InputError extends Error {}
@@ -74,39 +63,58 @@ export function checkArgs(text) {
   return { reason: `it takes no arguments, got "${shown(t)}"` };
 }
 
-/** Splits a ticket body into the brief (before "## Milestone log") and milestone lines with line numbers. */
+/** Splits a ticket body into its "## Children" text (null when absent) and milestone lines with line numbers. */
 function splitBody(body, bodyLine) {
   const lines = body.split(/\r?\n/);
-  const at = lines.findIndex((l) => /^## Milestone log\s*$/.test(l));
-  const brief = (at === -1 ? lines : lines.slice(0, at)).join('\n');
-  const milestones = at === -1 ? [] : lines.slice(at + 1).map((text, i) => ({ text, line: bodyLine + at + 1 + i })).filter((m) => m.text.startsWith('- '));
-  return { brief, milestones };
+  const section = (name) => {
+    const at = lines.findIndex((l) => new RegExp(`^## ${name}\\s*$`).test(l));
+    if (at === -1) return null;
+    const end = lines.findIndex((l, i) => i > at && /^## /.test(l));
+    return { at, text: lines.slice(at + 1, end === -1 ? lines.length : end).join('\n') };
+  };
+  const ch = section('Children');
+  const ml = section('Milestone log');
+  const milestones = ml === null ? [] : ml.text.split('\n').map((text, i) => ({ text, line: bodyLine + ml.at + 1 + i })).filter((m) => m.text.startsWith('- '));
+  return { childrenText: ch === null ? null : ch.text, milestones };
 }
 
-function checkTicket(t, where) {
-  if (typeof t.id !== 'string' || !ID_RE.test(t.id)) throw new InputError(`${where}: "id" must be a string of letters, digits, "_" and "-"`);
-  if (!STATES.includes(t.state)) throw new InputError(`${where}: "state" must be one of ${STATES.join(', ')}`);
+/** Why a raw ticket can't be used, or null. */
+function problem(t) {
+  if (typeof t.id !== 'string' || !ID_RE.test(t.id)) return '"id" is not a ticket id';
+  if (!STATES.includes(t.state)) return `"state" is not one of ${STATES.join(', ')}`;
+  if (Object.hasOwn(t, 'parent') && t.parent !== null && (typeof t.parent !== 'string' || !ID_RE.test(t.parent))) return '"parent" is not a ticket id';
+  return null;
 }
 
-/** Reads a plain-files tickets folder: [{ id, state, brief, milestones, where }]. */
+function ticket(raw, body, bodyLine, where) {
+  return { id: raw.id, state: raw.state, parent: raw.parent ?? null, ...splitBody(body, bodyLine), where };
+}
+
+/**
+ * Reads a plain-files tickets folder. Returns { tickets, unreadable }: a file that does
+ * not parse, or whose id, state or parent is not valid, is unreadable (it blocks Ship).
+ */
 export function readFolder(dir) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new InputError(`tickets folder "${dir}" does not exist`);
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort().map((f) => {
+  const tickets = [];
+  const unreadable = [];
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
     const where = path.join(dir, f);
     let fm;
     try {
       fm = parseFrontmatter(fs.readFileSync(where, 'utf8'));
     } catch (e) {
-      throw new InputError(`${where}: ${e.message}`);
+      unreadable.push({ where, reason: e.message });
+      continue;
     }
-    const { data, body, bodyLine } = fm;
-    checkTicket(data, where);
-    if (data.id !== f.slice(0, -3)) throw new InputError(`${where}: id "${data.id}" does not match the file name`);
-    return { id: data.id, state: data.state, ...splitBody(body, bodyLine), where };
-  });
+    const why = problem(fm.data) ?? (fm.data.id !== f.slice(0, -3) ? `id "${fm.data.id}" does not match the file name` : null);
+    if (why) unreadable.push({ where, reason: why });
+    else tickets.push(ticket(fm.data, fm.body, fm.bodyLine, where));
+  }
+  return { tickets, unreadable };
 }
 
-/** Reads tickets as JSON from a tracker adapter: [{ id, state, body }], body = the ticket text after the frontmatter. */
+/** Reads tickets as JSON from a tracker adapter: [{ id, state, parent?, body }]. Same result as readFolder. */
 export function readJson(text, where) {
   let list;
   try {
@@ -115,19 +123,35 @@ export function readJson(text, where) {
     throw new InputError(`${where}: not valid JSON (${e.message})`);
   }
   if (!Array.isArray(list)) throw new InputError(`${where}: expected a JSON array of tickets`);
-  return list.map((raw, i) => {
+  const tickets = [];
+  const unreadable = [];
+  list.forEach((raw, i) => {
     const w = `${where}: item ${i}`;
-    if (raw === null || typeof raw !== 'object') throw new InputError(`${w}: expected an object`);
-    checkTicket(raw, w);
-    if (typeof raw.body !== 'string') throw new InputError(`${w}: "body" must be the ticket text`);
-    return { id: raw.id, state: raw.state, ...splitBody(raw.body, 1), where: `${where}: ${raw.id}` };
+    const why = raw === null || typeof raw !== 'object' ? 'not an object' : problem(raw) ?? (typeof raw.body !== 'string' ? '"body" is not the ticket text' : null);
+    if (why) unreadable.push({ where: w, reason: why });
+    else tickets.push(ticket(raw, raw.body, 1, `${where}: ${raw.id}`));
   });
+  return { tickets, unreadable };
 }
 
-/** Ids a "blocks Ship" line names: its follow-up ids, else its own ticket. */
-function namedIds(text, own) {
-  const ids = [...text.matchAll(FOLLOW_UP_RE)].map((m) => m[1]);
-  return ids.length ? ids : [own];
+/**
+ * The ids a "## Children" section lists. Returns { ids, errors }. "Wave <n>:" labels are
+ * dropped; "X10–X25" (en dash, same prefix) is a range; every other word with a digit is
+ * an id. A range it can't expand is an error, never skipped.
+ */
+export function childIds(text) {
+  const ids = [];
+  const errors = [];
+  let rest = text.replace(/\bwave +[0-9]+ *:/gi, ' ');
+  rest = rest.replace(/([A-Za-z0-9_-]*?)([0-9]+) *– *([A-Za-z0-9_-]*?)([0-9]+)(?![0-9])/g, (whole, p1, n1, p2, n2) => {
+    const a = Number(n1);
+    const b = Number(n2);
+    if (p1 !== p2 || a > b || b - a > 500) errors.push(`can't read the range "${shown(whole)}"`);
+    else for (let n = a; n <= b; n++) ids.push(`${p1}${String(n).padStart(n1.length === n2.length ? n1.length : 0, '0')}`);
+    return ' ';
+  });
+  for (const m of rest.matchAll(/[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g)) ids.push(m[0]);
+  return { ids: [...new Set(ids)], errors };
 }
 
 /** Timestamp or date to milliseconds (UTC), or null. Accepts an offset (git's %cI). */
@@ -140,43 +164,60 @@ export function toMs(s) {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** The gate report. runLog is the run log's text or null. sinceMs limits "shipping" (null = everything). */
-export function gates(tickets, { runLog = null, runLogWhere = 'run log', sinceMs = null } = {}) {
+const DONE = new Set(['merged', 'dropped']);
+
+function cmp(a, b) {
+  return a.localeCompare(b, 'en', { numeric: true });
+}
+
+/**
+ * The gate report for { tickets, unreadable }. sinceMs limits "shipping" (null = everything).
+ * Every parent counts (Ship takes no argument): its children are the ids in its
+ * "## Children" plus every ticket whose `parent` names it. A child in any state but
+ * merged or dropped blocks; so does a listed child with no readable ticket, and any
+ * unreadable ticket file. Taste pending is reported on its own line.
+ */
+export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
   const byId = new Map();
   for (const t of tickets) {
     if (byId.has(t.id)) throw new InputError(`ticket id "${t.id}" appears twice`);
     byId.set(t.id, t);
   }
-  const taste = tickets.filter((t) => t.state === 'taste pending').map((t) => t.id);
-  const sources = new Map(); // id -> first place that names it
-  const add = (id, from) => {
-    if (!sources.has(id)) sources.set(id, from);
+  const groups = new Map(); // parent id -> Set of child ids
+  const add = (p, c) => {
+    if (!groups.has(p)) groups.set(p, new Set());
+    groups.get(p).add(c);
   };
+  const problems = unreadable.map((u) => `unreadable ticket ${u.where}: ${u.reason}`);
   for (const t of tickets) {
-    if (BLOCKS_SHIP_RE.test(t.brief)) add(t.id, `${t.where} (its brief)`);
-    for (const m of t.milestones) {
-      if (BLOCKS_SHIP_RE.test(m.text)) for (const id of namedIds(m.text, t.id)) add(id, `${t.where}:${m.line}`);
+    if (t.parent !== null) {
+      add(t.parent, t.id);
+      continue;
     }
+    if (!groups.has(t.id)) groups.set(t.id, new Set());
+    if (t.childrenText === null) {
+      // A parent brief always has "## Children" (tickets.md); without it this may be a
+      // child that lost its `parent` key, so it is never read as a finished parent.
+      problems.push(`${t.id} has no \`parent\` and no "## Children" section, so it is neither a valid child nor a valid parent`);
+      continue;
+    }
+    const { ids, errors } = childIds(t.childrenText);
+    for (const e of errors) problems.push(`${t.id} ## Children: ${e}`);
+    for (const c of ids) add(t.id, c);
   }
-  if (runLog !== null) {
-    runLog.split(/\r?\n/).forEach((line, i) => {
-      if (line === '' || line.startsWith('#') || line.startsWith('  ')) return;
-      if (!BLOCKS_SHIP_RE.test(line)) return;
-      const m = RUN_LINE_RE.exec(line);
-      const own = m && ID_RE.test(m[3]) && m[3] !== '-' ? m[3] : null;
-      const ids = [...line.matchAll(FOLLOW_UP_RE)].map((x) => x[1]);
-      const named = ids.length ? ids : own ? [own] : [];
-      if (!named.length) throw new InputError(`${runLogWhere}:${i + 1}: says "blocks Ship" but names no ticket; fix the line or name the follow-up`);
-      for (const id of named) add(id, `${runLogWhere}:${i + 1}`);
-    });
+  const taste = tickets.filter((t) => t.state === 'taste pending').map((t) => t.id).sort(cmp);
+  const open = [];
+  const done = [];
+  for (const p of [...groups.keys()].sort(cmp)) {
+    const mine = [];
+    for (const c of [...groups.get(p)].sort(cmp)) {
+      const t = byId.get(c);
+      if (!t) mine.push(`${c} (listed in ${p}'s ## Children, no readable ticket)`);
+      else if (!DONE.has(t.state)) mine.push(`${c} (${t.state})`);
+    }
+    if (mine.length) open.push({ parent: p, children: mine });
+    else done.push(p);
   }
-  const blockers = [];
-  for (const [id, from] of sources) {
-    const t = byId.get(id);
-    if (!t) throw new InputError(`${from}: names "${id}" as blocking Ship, but there is no ticket "${id}"`);
-    blockers.push({ id, state: t.state, from, open: t.state !== 'merged' });
-  }
-  blockers.sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
   const shipping = [];
   for (const t of tickets) {
     const hit = t.milestones.find((m) => {
@@ -190,16 +231,17 @@ export function gates(tickets, { runLog = null, runLogWhere = 'run log', sinceMs
     });
     if (hit) shipping.push(t.id);
   }
-  shipping.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  const open = blockers.filter((b) => b.open);
-  return { clear: taste.length === 0 && open.length === 0, taste, blockers, open, shipping };
+  shipping.sort(cmp);
+  return { clear: taste.length === 0 && open.length === 0 && problems.length === 0, taste, open, done, problems, shipping };
 }
 
 export function formatGates(r) {
   const lines = [`gates: ${r.clear ? 'clear' : 'blocked'}`];
   lines.push(`taste pending: ${r.taste.length ? `${r.taste.join(', ')} (the owner reviews each before Ship)` : 'none'}`);
-  if (!r.blockers.length) lines.push('blocks Ship: none');
-  for (const b of r.blockers) lines.push(`blocks Ship: ${b.id} ${b.open ? `OPEN (${b.state})` : 'merged'}, named in ${b.from}`);
+  if (!r.open.length) lines.push('open children: none');
+  for (const o of r.open) lines.push(`open children of ${o.parent}: ${o.children.join(', ')}`);
+  for (const p of r.problems) lines.push(`blocked: ${p}`);
+  lines.push(`parents done: ${r.done.length ? r.done.join(', ') : 'none'}`);
   lines.push(`tickets merged since the last tag: ${r.shipping.length ? r.shipping.join(', ') : 'none'}`);
   return lines.join('\n');
 }
@@ -248,7 +290,7 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
       return 0;
     }
     if (cmd === 'gates') {
-      const o = parseOpts(rest, ['--tickets', '--from', '--run-log', '--since']);
+      const o = parseOpts(rest, ['--tickets', '--from', '--since']);
       if (Object.hasOwn(o, '--tickets') === Object.hasOwn(o, '--from')) throw new UsageError('pass exactly one of --tickets or --from');
       let sinceMs = null;
       if (Object.hasOwn(o, '--since')) {
@@ -256,11 +298,10 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
         if (sinceMs === null) throw new UsageError('--since must be a date or timestamp, for example 2026-11-10T09:05:00+01:00');
       }
       try {
-        const tickets = Object.hasOwn(o, '--from')
+        const read = Object.hasOwn(o, '--from')
           ? readJson(o['--from'] === '-' ? stdin() : fs.readFileSync(o['--from'], 'utf8'), o['--from'] === '-' ? 'stdin' : o['--from'])
           : readFolder(o['--tickets']);
-        const runLog = Object.hasOwn(o, '--run-log') ? fs.readFileSync(o['--run-log'], 'utf8') : null;
-        const r = gates(tickets, { runLog, runLogWhere: o['--run-log'], sinceMs });
+        const r = gates(read, { sinceMs });
         stdout.write(`${formatGates(r)}\n`);
         return r.clear ? 0 : 1;
       } catch (e) {
