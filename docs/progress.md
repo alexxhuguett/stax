@@ -28,7 +28,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   and adapter template; first real use should run its `check` and one create/get on a
   scratch repo), T18 (plain-files adapter), T16 (agent hooks: verifier can't edit, no
   finish without evidence), **T10 (`/ax:make-verifier`)**, T13
-  (parallel-safety check and budget counter). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  (parallel-safety check and budget counter), T05 (tickets script follow-ups), T17
+  (session hooks), T23 (`tickets` skill). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
