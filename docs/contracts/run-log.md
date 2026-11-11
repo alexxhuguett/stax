@@ -40,7 +40,7 @@ Parse with: `^(\S+) (\S+) (\S+)(?: (.*))?$` on event lines.
 | `blocked` | id | the reason or the question for the owner |
 | `dropped` | id | the ticket was dropped, and by whom |
 | `needs-decision` | id or `-` | the question, with the recommended answer |
-| `decision` | id or `-` | the owner's answer to a question, or a decision made with the owner; or, with the `decided-for-you:` prefix, a decision the coordinator took alone (Decided for you, below) |
+| `decision` | id or `-` | the owner's answer to a question, or a decision made with the owner; or, with the `decided-for-you:` prefix, a decision the coordinator took alone (Decided for you, below); or, with the `owner-grant:` prefix, extra rounds the owner granted (Owner grants, below) |
 | `signal` | id or `-` | a W9 learning signal (a repeated mistake, a correction) for `/ax:retro` |
 | `proposed` | id | a new proposed ticket and its source |
 | `granted` | id or `-` | a permission the owner gave in conversation, and its scope |
@@ -86,9 +86,16 @@ accepted only when it matches **and** all of these hold:
 - The ticket (2) is a ticket id, never `-`: these decisions are always about one ticket.
 - The note (6) is one plain sentence: which "done when" items failed and how (for
   example `done-when 3 over-redacts paths`). No secrets, no personal data.
+- **Per-ticket coordinator cap:** a ticket has **at most one** `extra-round` line,
+  ever. Its first accepted `extra-round` line (in run-log order) is its one coordinator
+  grant, `<ticket>-dfy`, and covers round 3 only (`evidence.md`, "Extra rounds"). Every
+  later `extra-round` line for the same ticket is invalid, grants nothing and is reported
+  as malformed. A round above 3 is never decided for you: only an owner grant (below)
+  allows it.
 - **Which lines are checked:** every `decision` line whose detail matches
   `/^decided[- ]for[- ]you/i` (so `Decided for you`, `decided-for-you` with no colon
-  and other near misses are checked too).
+  and other near misses are checked too), plus the near misses of "Near-miss check"
+  below.
   A checked line that is not accepted is **not listed** as a decision; the digest
   reports it as malformed, with its line number in the run log and the first rule it
   breaks, and never guesses what it meant. *Prevents: a near-miss line silently
@@ -108,7 +115,54 @@ The first three are accepted. The last is an ordinary decision and is not checke
 would be reported as malformed: `decided-for-you: merged; fail-safe; follow-up ACME-17;
 ...` (unknown outcome), `decided-for-you: merged-with-follow-up; fail-open; follow-up
 ACME-17; ...` (merging needs `fail-safe`), `Decided for you: ACME-14 got another round`
-(does not match the pattern).
+(does not match the pattern), `decided-for-you: extra-round; fail-open; follow-up -;
+...` (an extra round takes `-` as why), and a second `extra-round` line for ACME-14
+(the per-ticket cap).
+
+## Owner grants
+A round above 3, or a round 3 the coordinator did not grant, exists only when the owner
+grants it in conversation. The coordinator then writes one `decision` line whose detail
+starts with `owner-grant:`, and only then: never for a refusal, never for a round the
+owner did not grant, never as free text inside another line. This is the **accepted
+grammar** (W9), matched against the whole line:
+
+```text
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) decision ([A-Za-z0-9_-]+) owner-grant: g([1-9][0-9]*); rounds ([1-9][0-9]*)(?:-([1-9][0-9]*))?; (\S.*)$
+```
+
+Groups: 1 timestamp, 2 ticket (never `-`), 3 grant number `<n>` (the ticket's grants
+are numbered `g1`, `g2`, ... in order), 4 first round `<a>`, 5 last round `<b>` (absent
+for one round), 6 note (one plain sentence: what the owner said and why). It is accepted
+only when it matches, `<a>` is 3 or more and `<b>`, when present, is greater than `<a>`;
+its id is `<ticket>-g<n>` and it covers round `<a>`, or rounds `<a>` to `<b>`. A line
+whose id the ticket already has, or that covers a round an earlier accepted grant of the
+ticket covers (the coordinator grant covers round 3), is invalid as a whole. An invalid
+line grants nothing and is reported as malformed with its line number and the first rule
+it breaks. The full rules and the `granted_by` that cites a grant are in `evidence.md`,
+"Extra rounds".
+
+```text
+2026-11-10T16:00Z decision ACME-14 owner-grant: g1; rounds 4; the owner allowed one more round for the empty-query fix
+2026-11-10T17:10Z decision ACME-19 owner-grant: g1; rounds 3-4; the owner allowed two more rounds for the date parser
+```
+Both are accepted. These are malformed: `owner-grant: g2; rounds 4, 5; ...` (a list),
+`owner-grant: g2; rounds 5-4; ...` (not increasing), `owner-grant: g2; rounds 2; ...`
+(below 3), `Owner grant: g2 for rounds 4-5` (does not match), and an ACME-19 `g2`
+covering round 4 (overlaps `g1`). `extra grammar round granted to ACME-19 (round 5)` is
+free text: it is not a grant and grants nothing.
+
+## Near-miss check
+A garbled grant must be seen, not skipped. A `decision` line is checked against the
+`decided-for-you` grammar when its detail, or its ticket field and detail read together
+(a line that left the ticket out), starts with `decided`, `for`, `you` in any case,
+separated by spaces, tabs, `-`, `_` or nothing; and against the `owner-grant` grammar when
+it starts that way with `owner`, `grant`. So `Decided_for_you:`, `decision decided for
+you: ACME-14 ...` (no ticket), `ownergrant:` and `Owner grant:` are all checked and,
+since none matches, reported as malformed. Any other `decision` line that speaks of a
+grant or an extra round (`grant`, `granted`, `extra round`) is free text: the round
+gate (`evidence.mjs rounds`) lists it on stderr as granting nothing, and it never
+counts as a grant. Every reader of these lines (the round gate, the evidence validator,
+the digest) applies this same check.
 
 ## Resume notes
 `paused` and `stopped` lines are followed by one continuation line per ticket that was
@@ -130,7 +184,7 @@ reads the latest note and continues each ticket from its branch.
 2026-11-10T12:30Z verified ACME-12 pass, round 1, 3f2a9c1; evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
 2026-11-10T12:45Z merged ACME-12 a71be04, taste pending
 2026-11-10T13:05Z proposed ACME-15 verifier finding: orders table flickers on resize
-2026-11-10T13:10Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 fails on empty query only
+2026-11-10T13:10Z started ACME-14 fix round 2
 2026-11-10T13:30Z paused - owner leaving
   ACME-14 t/ACME-14-filters 5c0d2e7 filter chips half done, WIP pushed
 2026-11-10T14:10Z resumed - ACME-14 continues from 5c0d2e7

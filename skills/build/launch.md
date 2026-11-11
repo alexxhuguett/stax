@@ -58,6 +58,22 @@ Round lines:
 - **Restart**: `Restart from <BRANCH>: an earlier session stopped without handing off;
   read the milestone log and the branch before continuing.`
 
+**Round gate, before any fix round or extra round.** Never count rounds or grants from
+memory or from your own reading of the run log. Run, as its own command:
+<!-- cc:begin -->
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.mjs" rounds ID --run-log RUN/run-log.md --evidence RUN/evidence`
+<!-- cc:end -->
+- **Exit 0:** it prints `round: <n>`, and for round 3 and up `granted_by: "<grant>"`.
+  Launch fix round `<n>` (the worker's fix-round line uses that `<n>`), and give its
+  verifier that exact `granted_by` line. Never a round number or a grant of your own.
+- **Exit 1 (refused):** no accepted grant covers the next round, or the evidence could
+  not be read. Launch nothing for `ID`; go to failures.md "Block and ask". A malformed
+  grant line it reports is never rewritten into a grant you assume: round 3 needs the
+  ticket's first accepted `decided-for-you: extra-round` line, round 4 and up an
+  `owner-grant:` line written only after the owner granted it (run-log contract, "Owner
+  grants").
+- Restarts and merge-conflict rounds keep the round they had; they need no gate.
+
 A fix round, an extra round, a merge-conflict round, a restart or a follow-up's waiting
 ticket goes through SKILL.md "Recount, then launch" like a new ticket: the pause guard
 and `SLOTS --for ID` right before it,
@@ -71,7 +87,7 @@ running. On `launch: wait`, change nothing: it stays where it is until a later p
 
 ```text
 You are the verifier for ticket <ID> at commit <full 40-character SHA>, round <n>.
-<round 3 only:> granted_by: "decided-for-you <ID>-dfy"
+<round 3 and up only:> <the granted_by line the round gate printed, unchanged>
 Integration branch: <INT>. Run folder: <RUN>.
 Scratch folder, yours alone: <a new empty temp folder>
 Check out the commit detached: git fetch origin && git checkout --detach <SHA>.
