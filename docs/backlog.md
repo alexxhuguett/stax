@@ -202,6 +202,10 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   every tracked top-level entry, or a repo with nothing tracked run from x, prints x.
   `docs/contracts/config.md` still defines `<MAIN>` as the parent of the common dir: owner to
   approve aligning it with T51.
+- Credential printing (from T55, fail safe): `git remote update`, `git remote set-head -a` and
+  `git ls-remote -q` with no repository are blocked in a credential repo though they print no
+  URL; two untested system-config paths (another Xcode's gitconfig, `GIT_CONFIG_*` set only in a
+  shell profile); a hand-split credential URL (evasion).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
