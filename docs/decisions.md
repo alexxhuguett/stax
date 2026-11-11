@@ -770,3 +770,15 @@ dropped) and refuses with exit 1 whenever it can't prove the main checkout.
 **Why.** The command hooks block git inside substitutions (2026-11-11 T14 entries), so
 the skills must not need it; computing the path in node keeps one tested implementation.
 Exotic layouts that still resolve wrongly are T51, which blocks T40 (precedence rule).
+
+## 2026-11-11: Closing T36 and T37 after a fourth round; extra rounds enforced by the validator
+
+**Decision (owner).** T36 merges at its round-4 commit and T37 at its round-4 commit;
+round-4 checks count as evidence only. Their remaining fail-open gaps go to follow-ups
+that block Ship (T53, T54; T54 includes the heartbeat rule). T43 returns to the front of
+the queue as T52: extra rounds are enforced by the validator and a round gate, not by the
+coordinator's memory.
+
+**Why.** The coordinator granted fourth rounds the contract does not allow and wrote
+grant lines outside its grammar. This is the second coordinator mistake with the same
+cause as T09 (state kept in memory instead of checked mechanically).

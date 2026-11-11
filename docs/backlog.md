@@ -193,6 +193,9 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - Run control (from T38): after a full stop, `verifying` and `blocked` tickets keep their claim and
   lease (by contract; they hold no slot); stop's id pattern is narrower than the contract's;
   a `SLOTS --for ID --resume` mode would let `runctl fit` go (all fail safe).
+- GitHub adapter (from T45 round 3): between a losing claim deciding it lost and writing
+  `outcome=lost`, a withdrawing winner briefly shows the loser as holder; a coordinator
+  `set-state in progress` then leaves the ticket with no claim (ends fail safe: `stale` lists it).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
