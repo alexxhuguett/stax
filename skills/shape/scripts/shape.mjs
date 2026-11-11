@@ -12,7 +12,8 @@
 //       Otherwise one line on stderr starting "shape:", ending with the usage, exit 2.
 //       Nothing is read or changed apart from the file or branch named.
 //   node shape.mjs plan <staging folder> [--parent <id>]
-//       Checks a staged plain-files plan: one line per problem on stdout, then
+//       Checks a staged plain-files plan (the drafts plus copies of the project's other
+//       tickets, so that overlaps with open work are found): one line per problem, then
 //       "plan: OK, ..." (exit 0) or "plan: <n> problem(s)" (exit 1). Exit 2 on bad usage or
 //       a folder that can't be read.
 //
@@ -38,6 +39,8 @@ export const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/;
 export const BRIEF_SECTIONS = ['Goal', 'Scope', 'Done when', 'Owns', 'Blocked by', 'Out of scope', 'References', 'Risk', 'Size', 'Milestone log'];
 export const PARENT_SECTIONS = ['Goal', 'Children', 'Done when', 'Milestone log'];
 const ID_RE = /^[A-Za-z0-9_-]+$/;
+const CHILD_REF_RE = /^[A-Za-z][A-Za-z_-]*[0-9]+$/;
+const CLOSED_STATES = new Set(['merged', 'dropped']);
 
 /** A rejected value as the one-line message shows it: printable ASCII only, at most 60 characters. */
 export function shown(v) {
@@ -188,6 +191,11 @@ export function checkPlanFolder(dir, parentId = null) {
   const childrenText = sectionText(parent.parsed, 'Children') ?? '';
   const named = new Set(childrenText.match(/[A-Za-z0-9_-]+/g) ?? []);
   for (const c of children) if (!named.has(c.id)) say(parent.id, `"Children" does not name ${c.id}`);
+  // Every id-shaped word in Children (letters, then digits) must be a child of this plan.
+  const childIds = new Set(children.map((c) => c.id));
+  for (const w of [...named].filter((x) => CHILD_REF_RE.test(x)).sort(compareIds)) {
+    if (!childIds.has(w)) say(parent.id, `"Children" names ${w}, which is not a child ticket of ${parent.id} in the staging folder`);
+  }
   if (children.length === 0) say(parent.id, 'the plan has no child tickets');
 
   // Blockers: memoised transitive sets, within the folder.
@@ -271,6 +279,24 @@ export function checkPlanFolder(dir, parentId = null) {
       }
       if (paths.length) say(b.id, `owns ${paths.map((p) => p[1]).join(', ')}, overlapping ${a.id}; add ${a.id} to blocked_by or split the files`);
       if (a.surface !== null && a.surface === b.surface) say(b.id, `has the surface "${a.surface}" of ${a.id}; add ${a.id} to blocked_by (W4)`);
+    }
+  }
+
+  // The project's other open tickets (copied into staging): a draft that overlaps one, or
+  // shares its surface, must wait for it, in any wave, or both could run at once.
+  const open = all.filter((t) => t.parent !== null && t.parent !== parent.id && !CLOSED_STATES.has(t.data.state));
+  for (const c of children) {
+    for (const o of open) {
+      if (blockersOf(c.id).has(o.id)) continue;
+      let paths = [];
+      try {
+        paths = ownsOverlaps(o.owns, c.owns);
+      } catch (e) {
+        say(`${o.id}/${c.id}`, e.message);
+        continue;
+      }
+      if (paths.length) say(c.id, `owns ${paths.map((p) => p[1]).join(', ')}, overlapping open ticket ${o.id} (${o.data.state}); add ${o.id} to blocked_by or change owns`);
+      if (o.surface !== null && o.surface === c.surface) say(c.id, `has the surface "${o.surface}" of open ticket ${o.id} (${o.data.state}); add ${o.id} to blocked_by (W4)`);
     }
   }
 

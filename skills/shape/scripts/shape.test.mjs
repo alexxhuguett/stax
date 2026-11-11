@@ -132,15 +132,39 @@ normal
 S
 `;
 
-function stage(children, { parentBody } = {}) {
+const tp = (args) => {
+  const r = spawnSync(process.execPath, [TP, ...args], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r;
+};
+
+// An earlier plan already in the project: parent ACME-1 and its child ACME-5, which owns
+// src/ui/ on the surface "orders page", in the given state.
+function existingPlan(work, dir, state) {
+  const pb = path.join(work, 'ACME-1.body.md');
+  fs.writeFileSync(pb, '## Goal\nOrders page.\n\n## Children\nWave 1: ACME-5.\n\n## Done when\n1. Merged.\n');
+  tp(['create', '--id', 'ACME-1', '--parent-ticket', '--title', 'Orders page', '--wave', '0', '--size', 'L', '--risk', 'normal', '--taste', 'true', '--body-file', pb, '--dir', dir]);
+  const cb = path.join(work, 'ACME-5.body.md');
+  fs.writeFileSync(cb, childBody({ owns: ['src/ui/'], blocked: [] }));
+  tp(['create', '--id', 'ACME-5', '--parent', 'ACME-1', '--title', 'Orders table', '--wave', '1', '--size', 'S', '--risk', 'normal', '--taste', 'true', '--owns', 'src/ui/', '--surface', 'orders page', '--body-file', cb, '--dir', dir]);
+  tp(['set-state', 'ACME-1', 'approved', '--actor', 'owner', '--dir', dir]);
+  tp(['set-state', 'ACME-5', 'approved', '--actor', 'owner', '--dir', dir]);
+  if (state === 'merged') {
+    tp(['claim', 'ACME-5', '--holder', 't/ACME-5-table', '--dir', dir]);
+    tp(['set-state', 'ACME-5', 'verifying', '--actor', 't/ACME-5-table', '--dir', dir]);
+    tp(['close', 'ACME-5', 'merged', '--actor', 'coordinator', '--dir', dir]);
+  }
+}
+
+function stage(children, { parentBody, existing } = {}) {
   const work = tmp();
   const dir = path.join(work, 'tickets');
   fs.mkdirSync(dir);
+  if (existing) existingPlan(work, dir, existing);
   const create = (id, args, body) => {
     const file = path.join(work, `${id}.body.md`);
     fs.writeFileSync(file, body);
-    const r = spawnSync(process.execPath, [TP, 'create', '--id', id, '--size', 'S', '--risk', 'normal', '--taste', 'false', '--body-file', file, '--dir', dir, ...args], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stderr);
+    tp(['create', '--id', id, '--size', 'S', '--risk', 'normal', '--taste', 'false', '--body-file', file, '--dir', dir, ...args]);
   };
   const ids = children.map((c) => c.id).join(', ');
   create('ACME-20', ['--parent-ticket', '--title', 'Order search', '--wave', '0'],
@@ -212,4 +236,38 @@ test('plan usage errors exit 2', () => {
   assert.equal(run(['plan']).status, 2);
   assert.equal(run(['plan', path.join(tmp(), 'missing')]).status, 2);
   assert.equal(run(['nope']).status, 2);
+});
+
+// ---- The project's open tickets are checked with the drafts (fix round 1) ----
+
+const OVERLAPPING = [
+  GOOD[0],
+  { id: 'ACME-22', wave: 1, owns: ['src/ui/search/'], blocked: ['ACME-21'], surface: 'orders page' },
+];
+
+test('a draft overlapping an existing approved ticket is caught before it is shown', () => {
+  const dir = stage(OVERLAPPING, { existing: 'approved' });
+  const r = run(['plan', dir, '--parent', 'ACME-20']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^plan: ACME-22: owns src\/ui\/search\/, overlapping open ticket ACME-5 \(approved\); add ACME-5 to blocked_by or change owns$/m);
+  assert.match(r.stdout, /^plan: ACME-22: has the surface "orders page" of open ticket ACME-5 \(approved\); add ACME-5 to blocked_by \(W4\)$/m);
+});
+
+test('ordering the draft after the open ticket resolves it', () => {
+  const fixed = [GOOD[0], { ...OVERLAPPING[1], blocked: ['ACME-21', 'ACME-5'] }];
+  const dir = stage(fixed, { existing: 'approved' });
+  const r = run(['plan', dir, '--parent', 'ACME-20']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+test('a merged ticket on the same files is not open work', () => {
+  const dir = stage(OVERLAPPING, { existing: 'merged' });
+  const { problems } = checkPlanFolder(dir, 'ACME-20');
+  assert.deepEqual(problems.filter((p) => p.includes('ACME-5')), []);
+});
+
+test('the parent may only list ids of its own children', () => {
+  const dir = stage([GOOD[0]], { parentBody: '## Goal\nSearch.\n\n## Children\nWave 0: ACME-21. Wave 1: ACME-29.\n\n## Done when\n1. Merged.\n' });
+  const { problems } = checkPlanFolder(dir);
+  assert.deepEqual(problems, ['ACME-20: "Children" names ACME-29, which is not a child ticket of ACME-20 in the staging folder']);
 });
