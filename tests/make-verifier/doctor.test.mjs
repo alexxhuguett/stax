@@ -5,6 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +44,26 @@ function git(cwd, ...args) {
   return r.stdout.trim();
 }
 
-// A throwaway git repo holding a copy of a fixture project, with its own Claude config dir.
+// Ports for this run of the tests, not the fixture's fixed base: another checkout running
+// the same tests at the same time (parallel workers on one machine) must not collide.
+// Slots 0 and 1 at 2 ports each: 4 ports, all free when the file starts.
+const portFree = (port) => new Promise((resolve) => {
+  const srv = net.createServer();
+  srv.once('error', () => resolve(false));
+  srv.listen(port, () => srv.close(() => resolve(true)));
+});
+async function freePortBase(count = 4) {
+  for (let i = 0; i < 200; i++) {
+    const base = 20000 + 4 * Math.floor(Math.random() * 7000);
+    const free = await Promise.all(Array.from({ length: count }, (_, k) => portFree(base + k)));
+    if (free.every(Boolean)) return base;
+  }
+  throw new Error('no 4 free ports found');
+}
+const PORT_BASE = await freePortBase();
+
+// A throwaway git repo holding a copy of a fixture project, with its own Claude config dir
+// and temp folder (the app log lives there), and its spec on this run's ports.
 function project(fixture, { withEnvFile = true } = {}) {
   const repo = path.join(tmp(fixture), fixture);
   fs.cpSync(path.join(fixtures, fixture), repo, { recursive: true });
@@ -54,8 +74,12 @@ function project(fixture, { withEnvFile = true } = {}) {
   git(repo, 'commit', '-q', '-m', 'Start');
   // Untracked, never committed: copied into the worktree like a real test env file.
   if (withEnvFile) fs.writeFileSync(path.join(repo, '.env.test'), `TEST_USER_EMAIL=user@example.org\nTEST_USER_PASSWORD=${SECRET_VALUE}\nexport TEST_API_TOKEN="${FAKE_TOKEN}"  # fake, for tests\n`);
-  const env = { CLAUDE_CONFIG_DIR: tmp('config'), FIXTURE_DB_DIR: tmp('db') };
-  return { repo, env, spec: path.join(fixtures, fixture, 'spec.json') };
+  const env = { CLAUDE_CONFIG_DIR: tmp('config'), FIXTURE_DB_DIR: tmp('db'), TMPDIR: tmp('tmp') };
+  const spec = JSON.parse(fs.readFileSync(path.join(fixtures, fixture, 'spec.json'), 'utf8'));
+  if (spec.ports) spec.ports.base = PORT_BASE;
+  const specFile = path.join(tmp('spec'), 'spec.json');
+  fs.writeFileSync(specFile, JSON.stringify(spec, null, 2));
+  return { repo, env, spec: specFile };
 }
 
 function mv(p, ...args) {

@@ -45,7 +45,17 @@ function runClocked(scriptPath, dir, clock, ...args) {
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
-    child.on('close', (status) => resolve({ status, stdout, stderr, clock: report ? JSON.parse(fs.readFileSync(report, 'utf8')) : null }));
+    child.on('error', (err) => resolve({ status: null, stdout, stderr: `${stderr}spawn failed: ${err.message}`, clock: null }));
+    child.on('close', (status, signal) => {
+      // Never throw here: a throw in this handler would leave the test pending forever.
+      let read = null;
+      try {
+        read = report ? JSON.parse(fs.readFileSync(report, 'utf8')) : null;
+      } catch (err) {
+        stderr += `no clock report (${err.code ?? err.message}; signal ${signal})`;
+      }
+      resolve({ status, stdout, stderr, clock: read });
+    });
   });
 }
 // A lock held by a live writer: the clock starts when the lock is written and stands

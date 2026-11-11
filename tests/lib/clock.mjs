@@ -71,9 +71,14 @@ if (active) {
     return Atomics.load(typedArray, index) === value ? 'timed-out' : 'not-equal';
   };
 
-  if (env.STAX_CLOCK_REPORT) {
+  const report = env.STAX_CLOCK_REPORT;
+  if (report) {
     process.on('exit', () => {
-      fs.writeFileSync(env.STAX_CLOCK_REPORT, JSON.stringify({ elapsedMs: now() - start, sleeps }));
+      // Written whole or not at all, so a reader never sees half a report.
+      fs.writeFileSync(`${report}.tmp`, JSON.stringify({ elapsedMs: now() - start, sleeps }));
+      fs.renameSync(`${report}.tmp`, report);
     });
   }
+  // This process's clock only: children it starts get the real clock.
+  for (const k of Object.keys(env)) if (k.startsWith('STAX_CLOCK_')) delete env[k];
 }
