@@ -865,3 +865,50 @@ test('T56: the real T53 records give the next round, or refuse while round 3 is 
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stderr, /records round 3 of T53 \(line 7\)/);
 });
+
+// ---- T56 fix round 1: "; verified" and "; failed" segments are records too ----
+
+test('T56 probe N14: a round recorded only as a second "; verified T1" segment, bundle lost, is refused', () => {
+  const seg = '2026-11-11T10:40Z verified T2 PASS round 2; verified T1 FAIL round 3 on 3333333';
+  const r = gate(t1Run([V1, V2, G1, seg], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /refused: the run log records round 3 of T1 \(line 4\), but the evidence has no verdict for that round/);
+  // With the round-3 bundle in place the gate moves on to the round-4 grant refusal.
+  const ok = gate(t1Run([V1, V2, G1, seg], [1, 2, 3]), 'T1');
+  assert.equal(ok.status, 1, ok.stdout);
+  assert.match(ok.stderr, /refused: T1 round 4 has no accepted grant/);
+  // Unnumbered, the segment still counts: round 3 or later.
+  const un = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z verified T2 PASS round 2; verified T1 FAIL on 3333333'], [1, 2]), 'T1');
+  assert.equal(un.status, 1, un.stdout);
+  assert.deepEqual(unnumbered(un.stderr), ['4', '3'], un.stderr);
+});
+
+test('T56: a "; failed T1 round <n>" segment is a record; a "; failed" segment with no round is not', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z merged T2 on dev; failed T1 round 3 on 3333333: done-when 1'], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /records round 3 of T1 \(line 4\)/);
+  assert.deepEqual(runLogRounds('2026-11-11T10:40Z merged T2 on dev; failed T1 merge check fails', 'T1').verifications, []);
+});
+
+test('T56: every segment form of the real run log is read as written', () => {
+  // Copies of real lines (run log 2026-11-11): line 232 and the "; verifying" segment forms.
+  const log = [
+    '2026-11-11T08:25Z verified T22 PASS round 2; verified T06 FAIL round 1 (fails safe; jams writes after a claim)',
+    '2026-11-11T04:35Z built T05 commit 5def137; verifying',
+    '2026-11-11T04:35Z built T12 fix round 1 commit 50b0836; verifying round 2',
+    '2026-11-11T08:05Z built T07 commit f802996; T22 fix round 1 commit da5d101; T06 continuation commit edff8e4; verifying all three',
+    '2026-11-11T08:25Z built T08 commit c2528af; T24 fix round 1 commit 707014e; verifying both',
+    '2026-11-11T15:13Z built T09 round 3 commit ab9ba28; verifying T09 round 3',
+    '2026-11-11T15:32Z built T36 commit 4ed3044; verifying T36',
+    '2026-11-11T17:58Z started T36 fix round 3; verifying T49 round 2; workers: T38 T37 T46 T36',
+    '2026-11-11T18:04Z built T36 fix round 3 commit 330b136; verifying T36 round 4 (last)',
+  ].join('\n');
+  const ev = (t) => runLogRounds(log, t).verifications.map((v) => [v.line, v.round]);
+  assert.deepEqual(ev('T06'), [[1, 1]], 'second "; verified" segment');
+  assert.deepEqual(ev('T22'), [[1, 2]], 'the line\'s own verified event');
+  for (const t of ['T05', 'T12', 'T07', 'T08', 'T24']) assert.deepEqual(ev(t), [], `${t}: a "; verifying" segment that names no ticket counts for none`);
+  assert.deepEqual(ev('T09'), [[6, 3]]);
+  assert.deepEqual(ev('T36'), [[7, null], [9, 4]], '"; verifying T36", and "workers: T36" is not a record');
+  assert.deepEqual(ev('T49'), [[8, 2]]);
+});

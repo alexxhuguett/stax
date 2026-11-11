@@ -345,19 +345,30 @@ export function runLogRounds(runLogText, ticket) {
     const ev = EVENT_RE.exec(raw);
     if (!ev) return;
     const [first, ...rest] = `${ev[3]} ${ev[4] ?? ''}`.split(';');
-    const tkt = ev[3].replace(/,$/, '');
+    // A verified or failed record, as the line's event or as a "; verified <T> ..." /
+    // "; failed <T> round <n> ..." segment of another line (T56 round 2: real line
+    // "verified T22 PASS round 2; verified T06 FAIL round 1").
+    const closing = (kind, tkt, detail) => {
+      if (tkt.replace(/,$/, '') !== ticket) return;
+      if (kind === 'verified') {
+        const r = /\bround ([1-9][0-9]*)\b/.exec(detail);
+        add(r ? Number(r[1]) : null, no);
+      } else {
+        const r = /^round ([1-9][0-9]*)\b/.exec(detail);
+        if (r) add(Number(r[1]), no);
+      }
+    };
     const detail = (ev[4] ?? '').split(';')[0];
     if (ev[2] === 'verifying') verifyingText(first, no);
-    else if (ev[2] === 'verified' && tkt === ticket) {
-      const r = /\bround ([1-9][0-9]*)\b/.exec(detail);
-      add(r ? Number(r[1]) : null, no);
-    } else if (ev[2] === 'failed' && tkt === ticket) {
-      const r = /^round ([1-9][0-9]*)\b/.exec(detail);
-      if (r) add(Number(r[1]), no);
-    }
+    else if (ev[2] === 'verified' || ev[2] === 'failed') closing(ev[2], ev[3], detail);
     for (const seg of rest) {
       const v = /^\s*verifying\s+(.*)$/.exec(seg);
-      if (v) verifyingText(v[1], no);
+      if (v) {
+        verifyingText(v[1], no);
+        continue;
+      }
+      const c = /^\s*(verified|failed)\s+(\S+)\s*(.*)$/.exec(seg);
+      if (c) closing(c[1], c[2], c[3]);
     }
   });
   return { rounds, unknown, verifications: verificationsOf(records, readGrants(runLogText).byTicket.get(ticket) ?? []) };
