@@ -3,7 +3,9 @@
 **Purpose:** the ticket file format, its states and claims. This is the official spec of
 the built-in plain-files adapter; other adapters map the same fields and states onto their
 tracker. **Implements:** W2 (brief fields), W3 (states, claims, leases, parents,
-milestones), W4 (`surface`, waves, ownership), W6 (paused), W7 (attach evidence), P5.
+milestones), W4 (`surface`, waves, ownership), W5 as refined by decision 2026-11-11 "The
+coordinator claims; workers never do" (who claims), W6 (paused), W7 (attach evidence),
+P5.
 
 ## Location
 - One file per ticket: `<tickets folder>/<id>.md`. Default folder `work/tickets/`, set by
@@ -83,7 +85,7 @@ A `dropped` blocker never counts. The coordinator moves the dependent to `blocke
 |---|---|---|
 | (new) → proposed | anyone (`create`) | every new ticket, including agent findings |
 | proposed → approved | owner | owner approves the ticket or the Shape set |
-| approved (ready) → in progress | worker, through `claim` | the claim succeeds |
+| approved (ready) → in progress | coordinator, through `claim` (holder = the worker's branch) | right before it launches that worker; the worker's heartbeats then renew the lease |
 | in progress → verifying | worker | branch pushed, hand-off written |
 | verifying → in progress | coordinator | verifier failed, a fix round is left |
 | verifying → merged | coordinator | merge checklist passed, `taste: false` |
@@ -107,12 +109,21 @@ the "Who" column: that column is a rule for agents, checked by the verifier and 
 coordinator, not authentication. The only identity checks the script makes are the
 holder comparisons in `claim` and `heartbeat`.
 
+**Who claims** (decision 2026-11-11, "The coordinator claims; workers never do"): the
+coordinator calls `claim` with the worker's ticket branch as holder, right before it
+launches that worker. A worker never calls `claim`: it only checks that its ticket is
+`in progress` and held by its own branch, and stops without changing anything otherwise.
+The worker's heartbeats (Claiming, item 7) then renew the lease, matched on that holder.
+*Prevents: a misfired worker with only a ticket id taking work, since atomic claims stay
+in one place.*
+
 ## Claiming
 The lock is a short mutex around each frontmatter write; the lease lives in the
 frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files.
 
-1. **Holder:** a string matching `[A-Za-z0-9._/-]+`, no spaces. A worker's holder is its
-   ticket branch (`t/ACME-12-search-box`); writes by the coordinator use `coordinator`;
+1. **Holder:** a string matching `[A-Za-z0-9._/-]+`, no spaces. A claim's holder is the
+   worker's ticket branch (`t/ACME-12-search-box`), even though the coordinator makes the
+   claim (Who claims, above); other writes by the coordinator use `coordinator`;
    writes the owner makes through the script use `owner`. The same format names the
    **actor** of every other write (Actors, below).
 2. **Lock file:** `<tickets folder>/<id>.lock`, created with exclusive create (Node
@@ -192,7 +203,8 @@ frontmatter. `scripts/tickets-plain.mjs` implements this section for plain files
     it separately as `no_claim` (Staleness). `claim` treats it as having no live claim:
     any holder's claim succeeds at once as a takeover, and its milestone says so
     (`claimed: t/ACME-12-search-box, takeover, no previous claim`). As with every
-    takeover, only the coordinator starts one, by launching the worker that claims.
+    takeover, only the coordinator starts one: it claims for the worker's branch, then
+    launches that worker.
 
 ### Actors (W3, P5)
 `set state`, `log milestone`, `attach evidence`, `link PR` and `close` each take a
@@ -221,15 +233,16 @@ parties:
 - **The coordinator decides "not running":** for each listed ticket it checks its own
   view of running workers (the background agents it launched). If the worker is still
   running, it does nothing; the worker's next heartbeat renews the lease. If not, the
-  claim is stale and the coordinator restarts the ticket from its branch: it launches a
-  worker, which calls `claim`. Only the coordinator starts that takeover; workers claim
-  only the tickets the coordinator gave them.
+  claim is stale and the coordinator restarts the ticket from its branch: it calls
+  `claim` for the worker's branch, then launches the worker. Only the coordinator starts
+  that takeover; workers never claim.
 - Paused, verifying and blocked tickets are never stale, and the script never lists
   them. When one goes back to `in progress`, its lease starts fresh (Claiming, item 8).
 - An `in progress` child with **no claim fields** has no lease to judge. `stale` lists
   its id under `no_claim`, apart from the stale list, at any evaluation time. The
   coordinator treats it like a stale ticket: if no worker of its own is on it, it
-  launches one, whose `claim` takes it over (Claiming, item 10).
+  claims it for a worker's branch, which takes it over (Claiming, item 10), and launches
+  that worker.
 
 ## Milestone log
 One line per milestone: `- <date or timestamp> <milestone>[: <detail>][ (by <actor>)]`.

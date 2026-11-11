@@ -5,7 +5,8 @@ happened since the last digest. Written by `/ax:build`, shown by `/ax:status dig
 **Implements:** W11 (sections and order, ≤5 minutes, kept in the docs location), W6
 (written at the end-of-day stop or end of run; notifications), W1 (light review instead
 of reviewing every PR), W8 (taste pending), P4 (unanswered asks go into the digest), W12
-(budget hits go into the digest).
+(budget hits go into the digest), decision 2026-11-11 "The coordinator decides narrow
+verification failures itself" (its decisions are listed under "Decided for you").
 
 ## Where and when
 - Written by the coordinator (single writer, W10) when a run ends or stops at the workday
@@ -17,16 +18,19 @@ of reviewing every PR), W8 (taste pending), P4 (unanswered asks go into the dige
 - `/ax:status digest` shows the newest file; it never writes one.
 
 ## Format
-A title line, then the five sections with these exact headings, in this order. An empty
-section says `Nothing.` Each item is one line, at most two.
+A title line, then the six sections with these exact headings, in this order. An empty
+section says `Nothing.` Each item is one line, at most two. "Decided for you" sits right
+after "Needs you" (decision 2026-11-11, above), so the owner sees what was decided
+without them before anything else that happened.
 
 | # | Heading | Contents | Data source |
 |---|---|---|---|
 | 1 | `## Needs you` | blocked tickets with their question; asks that went unanswered; approvals (Shape plans and proposed tickets waiting for the owner); budget hits; dev broken | run log `blocked`, `needs-decision`, `budget-hit`, `dev-broken` events; `get` on each ticket for its `blocked_reason`; approvals: see below |
-| 2 | `## Taste to try` | each taste item: what, how to launch it, screenshots | run log `merged` events marked `taste pending`; the `## For the owner` section and screenshots of each `verdict.md` |
-| 3 | `## Merged` | one line per ticket: id, title, evidence link | run log `merged` events; `get` for the title; pointer to the evidence folder |
-| 4 | `## Proposed` | new proposed tickets and their source | run log `proposed` events; `get` for the title |
-| 5 | `## Numbers` | done, verifier failure rate, tokens and cost, slowest step | see below |
+| 2 | `## Decided for you` | one line per decision the coordinator took alone under the 2026-11-11 rule: ticket, what was decided (extra round, merged with follow-up, or blocked), why (fails safe or fails open), follow-up ticket id; then one line per malformed run-log line | run log `decision` events checked against the accepted grammar in `run-log.md` ("Decided for you"); see below |
+| 3 | `## Taste to try` | each taste item: what, how to launch it, screenshots | run log `merged` events marked `taste pending`; the `## For the owner` section and screenshots of each `verdict.md` |
+| 4 | `## Merged` | one line per ticket: id, title, evidence link | run log `merged` events; `get` for the title; pointer to the evidence folder |
+| 5 | `## Proposed` | new proposed tickets and their source | run log `proposed` events; `get` for the title |
+| 6 | `## Numbers` | done, verifier failure rate, tokens and cost, slowest step | see below |
 
 Approvals (the "waiting for approval" item of Needs you):
 - **Source:** every ticket id with a `proposed` event in the whole run log (not only since
@@ -41,6 +45,25 @@ Approvals (the "waiting for approval" item of Needs you):
   digest; `/ax:status` lists open Shape plans (W11).
 - An approval waiting since before the last digest is listed again, marked `(waiting
   since <date>)`, so nothing waits silently.
+
+Decided for you:
+- **Source:** the run-log lines since the last digest that `run-log.md` ("Decided for
+  you") checks: `decision` lines whose detail matches `/^decided[- ]for[- ]you/i`.
+  Only lines that match its accepted grammar, combination table included, are listed.
+  Other `decision` lines are not read here.
+- **One line per accepted decision**, in run-log order:
+  - `extra-round`: `- <ticket>: extra round granted. <note>`
+  - `merged-with-follow-up`: `- <ticket>: merged with follow-up <follow-up> (fails
+    safe). <note>`
+  - `blocked`: `- <ticket>: blocked (fails open), see Needs you. <note>`; when the
+    follow-up is not `-`, the line ends with ` Follow-up <follow-up>.`
+- **A checked line that is not accepted is not listed as a decision.** It is reported in
+  this section, after the decisions, as `- Malformed run-log line <n>: <first rule it
+  breaks>.`, where `<n>` is its line number in `run-log.md`. The digest never guesses
+  what the line meant. *Prevents: a decision taken without the owner that never reaches
+  them, or a garbled line shown as a decision.*
+- A blocked ticket also appears in "Needs you" with its question, from its `blocked`
+  event; here it is one line saying the coordinator chose to block.
 
 Numbers:
 - **Done:** count of `merged` events (taste pending included, shown separately).
@@ -66,6 +89,13 @@ Rules:
 ## Needs you
 - ACME-13 blocked: CSV or XLSX export? Recommended: CSV (no new dependency).
 - ACME-16 budget hit: $25.10 of $25 per ticket; stopped at a checkpoint.
+- ACME-18 blocked: done-when 2 lets an unquoted path through; merge with a fix round or
+  drop it? Recommended: one more round.
+
+## Decided for you
+- ACME-14: merged with follow-up ACME-17 (fails safe). done-when 1 rejects a blank query
+  instead of ignoring it.
+- ACME-18: blocked (fails open), see Needs you. done-when 2 lets an unquoted path through.
 
 ## Taste to try
 - ACME-12 search box: `npm run dev`, open /orders, type "zzz" and read the empty-result

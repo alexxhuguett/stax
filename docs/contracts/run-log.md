@@ -4,7 +4,9 @@
 digest and `/ax:retro` can rebuild what happened without a transcript. **Implements:** W3
 (milestones), W6 (external state reread every pass, pause and resume notes, stop
 conditions), W11 (status and digest read it; three stop levels), W1 and W12 (permission
-granted in conversation is logged), W9 (signals for `/ax:retro`).
+granted in conversation is logged), W9 (signals for `/ax:retro`; accepted grammar for
+the lines a reader matches), W7/W8 as refined by decision 2026-11-11 "The coordinator
+decides narrow verification failures itself" (its decisions are logged for the digest).
 
 ## Location
 `run-log.md` in the project's run folder (`run-folder.md`). Append only; the coordinator
@@ -38,7 +40,7 @@ Parse with: `^(\S+) (\S+) (\S+)(?: (.*))?$` on event lines.
 | `blocked` | id | the reason or the question for the owner |
 | `dropped` | id | the ticket was dropped, and by whom |
 | `needs-decision` | id or `-` | the question, with the recommended answer |
-| `decision` | id or `-` | the owner's answer to a question, or a decision made with the owner |
+| `decision` | id or `-` | the owner's answer to a question, or a decision made with the owner; or, with the `decided-for-you:` prefix, a decision the coordinator took alone (Decided for you, below) |
 | `signal` | id or `-` | a W9 learning signal (a repeated mistake, a correction) for `/ax:retro` |
 | `proposed` | id | a new proposed ticket and its source |
 | `granted` | id or `-` | a permission the owner gave in conversation, and its scope |
@@ -60,6 +62,54 @@ Ticket milestones (`tickets.md`, Milestone log) map to these events: `approved`,
 
 Unknown events are kept and shown as is, never dropped.
 
+## Decided for you
+Decision 2026-11-11, "The coordinator decides narrow verification failures itself", lets
+the coordinator grant an extra grammar round, merge with a follow-up, or block and ask,
+without asking the owner first; every such decision goes into the digest under "Decided
+for you" (`digest.md`). The coordinator logs each one as a `decision` event whose detail
+starts with `decided-for-you:`. This is the **accepted grammar** (W9) for those lines,
+matched against the whole line:
+
+```text
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) decision ([A-Za-z0-9_-]+) decided-for-you: (extra-round|merged-with-follow-up|blocked); (fail-safe|fail-open|-); follow-up ([A-Za-z0-9_-]+); (\S.*)$
+```
+
+Groups: 1 timestamp, 2 ticket, 3 outcome, 4 why, 5 follow-up, 6 note. The line is
+accepted only when it matches **and** all of these hold:
+
+| Outcome (3) | Why (4) | Follow-up (5) | Meaning |
+|---|---|---|---|
+| `extra-round` | `-` | `-` | one extra grammar round granted |
+| `merged-with-follow-up` | `fail-safe` | a ticket id, not `-` | every remaining failure fails safe; merged, the rest goes to the follow-up |
+| `blocked` | `fail-open` | `-` or a ticket id | something fails open; blocked and asked to the owner |
+
+- The ticket (2) is a ticket id, never `-`: these decisions are always about one ticket.
+- The note (6) is one plain sentence: which "done when" items failed and how (for
+  example `done-when 3 over-redacts paths`). No secrets, no personal data.
+- **Which lines are checked:** every `decision` line whose detail matches
+  `/^decided[- ]for[- ]you/i` (so `Decided for you`, `decided-for-you` with no colon
+  and other near misses are checked too).
+  A checked line that is not accepted is **not listed** as a decision; the digest
+  reports it as malformed, with its line number in the run log and the first rule it
+  breaks, and never guesses what it meant. *Prevents: a near-miss line silently
+  dropped, or a garbled one shown as a decision the coordinator may not have taken.*
+- Every other `decision` line (the owner's answers, decisions made with the owner) is
+  not checked against this grammar and keeps working as before.
+- Blocking also writes the usual `blocked` event and merging the usual `merged` and
+  `proposed` or `approved` events; the `decision` line records why.
+
+```text
+2026-11-10T14:20Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 fails on empty query only
+2026-11-10T15:05Z decision ACME-14 decided-for-you: merged-with-follow-up; fail-safe; follow-up ACME-17; done-when 1 rejects a blank query instead of ignoring it
+2026-11-10T15:30Z decision ACME-18 decided-for-you: blocked; fail-open; follow-up -; done-when 2 lets an unquoted path through
+2026-11-10T15:40Z decision - the owner chose CSV for ACME-13
+```
+The first three are accepted. The last is an ordinary decision and is not checked. These
+would be reported as malformed: `decided-for-you: merged; fail-safe; follow-up ACME-17;
+...` (unknown outcome), `decided-for-you: merged-with-follow-up; fail-open; follow-up
+ACME-17; ...` (merging needs `fail-safe`), `Decided for you: ACME-14 got another round`
+(does not match the pattern).
+
 ## Resume notes
 `paused` and `stopped` lines are followed by one continuation line per ticket that was
 running: `  <ticket> <branch> <last commit> <what was in progress>`. `/ax:resume`
@@ -80,6 +130,7 @@ reads the latest note and continues each ticket from its branch.
 2026-11-10T12:30Z verified ACME-12 pass, round 1, 3f2a9c1; evidence/ACME-12/3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a/
 2026-11-10T12:45Z merged ACME-12 a71be04, taste pending
 2026-11-10T13:05Z proposed ACME-15 verifier finding: orders table flickers on resize
+2026-11-10T13:10Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 fails on empty query only
 2026-11-10T13:30Z paused - owner leaving
   ACME-14 t/ACME-14-filters 5c0d2e7 filter chips half done, WIP pushed
 2026-11-10T14:10Z resumed - ACME-14 continues from 5c0d2e7
