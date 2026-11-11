@@ -23,13 +23,23 @@ their own branches; the coordinator commits ticket changes to the integration br
 The script refuses writes when `--dir` is inside a linked worktree.
 
 Set these once per shell, from the main checkout or any of its worktrees:
+<!-- cc:begin -->
 ```sh
-MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+MAIN="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs")"
 TP="${CLAUDE_PLUGIN_ROOT}/scripts/tickets-plain.mjs"
-DIR="$MAIN/work/tickets"   # "$MAIN/<tracker.tickets_folder>" when it is set
+DIR="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs" --tickets)"
 ```
-When the project is stax itself, use the main checkout's copy of the script,
-`TP="$MAIN/scripts/tickets-plain.mjs"`, so a ticket branch never runs its own edited copy.
+<!-- cc:end -->
+`main-checkout.mjs` prints the main checkout, and with `--tickets` its
+`<tracker.tickets_folder>` (default `work/tickets`). It reads the repo's files and runs no
+git, because the command hooks block git inside a command substitution; a substitution of
+this `node` command is fine. When the project is stax itself, use the main checkout's copy
+of the script, `TP="$MAIN/scripts/tickets-plain.mjs"`, so a ticket branch never runs its
+own edited copy.
+
+The `$MAIN`, `$TP` and `$DIR` variables are only for the `node` calls below. A git
+command takes the main checkout as a literal path, `git -C <MAIN> ...` with the printed
+path typed in, because the hooks block a git command with a variable in it.
 
 Every call below adds `--json` when a skill parses the output. Exit codes: 0 ok, 1
 failure (stderr names the file), 2 bad usage. Holders and actors are a worker's ticket
@@ -135,23 +145,24 @@ coordinator has rebased the verified commit onto the target's head in a detached
 worktree and re-run the checks there (internal skill `merge-ticket`). `merge` only moves
 the target; it never rebases, merges or pushes the worker's branch and never makes a merge
 commit. `C` is the commit, `T` the target (`branches.integration`, default `dev`), run by
-the coordinator, one merge at a time:
+the coordinator, one merge at a time. In the commands, `<MAIN>`, `<C>` and `<T>` are typed
+as literal values, never as variables, so that the command hooks let them run:
 
 1. **Grammar.** Exactly a ticket id and a commit; `C` must match `^[0-9a-f]{40}$`
-   (`printf '%s' "$C" | grep -Eq '^[0-9a-f]{40}$'`). Anything else (a short SHA, a branch
+   (`printf '%s' <C> | grep -Eq '^[0-9a-f]{40}$'`). Anything else (a short SHA, a branch
    name, an extra argument) stops with one line,
    `usage: merge <ticket id> <40-hex commit SHA>`, and nothing runs.
 2. **Ticket.** `node "$TP" get <id> --dir "$DIR"` shows a child in `verifying`;
    otherwise stop.
-3. **Fast-forward check.** `git -C "$MAIN" merge-base --is-ancestor "$T" "$C"`: exit 1
+3. **Fast-forward check.** `git -C <MAIN> merge-base --is-ancestor <T> <C>`: exit 1
    means `C` is not on the latest `T` (or `T` moved); stop, sync `T` and rebase again in
    a scratch worktree. `MAIN` must have `T` checked out with nothing uncommitted outside
    the tickets folder, or the fast-forward could stop halfway.
-4. **Update.** If the repo has a remote (`git -C "$MAIN" remote` prints `origin`), first
-   `git -C "$MAIN" push origin "$C:refs/heads/$T"`, a plain push that the remote accepts
+4. **Update.** If the repo has a remote (`git -C <MAIN> remote` prints `origin`), first
+   `git -C <MAIN> push origin <C>:refs/heads/<T>`, a plain push that the remote accepts
    only as a fast-forward (never `--force`); on refusal, change nothing locally and stop.
-   Then `git -C "$MAIN" merge --ff-only "$C"`, which moves `T` without a merge commit.
-5. **Output.** `git -C "$MAIN" rev-parse "$T"`, which must equal `C`.
+   Then `git -C <MAIN> merge --ff-only <C>`, which moves `T` without a merge commit.
+5. **Output.** `git -C <MAIN> rev-parse <T>`, which must equal `C`.
 
 Merging into `branches.production` happens only inside `/ax:ship`, after the owner's
 explicit approval; the always-stop hook asks anyway.

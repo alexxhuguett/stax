@@ -11,11 +11,16 @@ Where the project, its run folder and its docs are (`config.md` and `run-folder.
 the stax contracts). Every worktree of a repo resolves to the same main checkout, so a
 worker and the coordinator read the same run log and the same settings.
 
+<!-- cc:begin -->
 ```sh
-git rev-parse --git-dir >/dev/null 2>&1 || { echo "write-docs: not in a git repository; run this from the project's repo" >&2; exit 1; }
-MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+MAIN="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs")" || echo "write-docs: not in a repository; run this from the project's repo" >&2
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 ```
+<!-- cc:end -->
+
+The stax script `scripts/main-checkout.mjs` finds the main checkout from the repo's files
+instead of running git, because the command hooks block git inside a command
+substitution. A printed `write-docs:` line stops the step.
 
 Then read the settings with the stax YAML reader, never by eye, so a value outside the
 subset fails here instead of being misread. The project file is `MAIN/.stax/config.yml`
@@ -48,9 +53,12 @@ if (run !== null) { run = String(run).replace(/^~(?=\/)/, home); if (!path.isAbs
 else run = path.join(cfg, "stax/runs", String(pick(get(proj, "project"), folder)));
 for (const [k, v] of Object.entries({ RUN: run, DOCS_LOCATION: location, DOCS_PATH: docsPath, START_HERE: startHere, DECISIONS: decisions, HANDOFFS: handoffs })) console.log(`${k}=${v}`);
 ' "$MAIN" "$CFG" "$HOME" "${CLAUDE_PLUGIN_ROOT}")" || exit 1
-setting() { printf '%s\n' "$SETTINGS" | sed -n "s/^$1=//p"; }
-RUN="$(setting RUN)"; DOCS_LOCATION="$(setting DOCS_LOCATION)"; DOCS_PATH="$(setting DOCS_PATH)"
-START_HERE="$(setting START_HERE)"; DECISIONS="$(setting DECISIONS)"; HANDOFFS="$(setting HANDOFFS)"
+RUN="$(printf '%s\n' "$SETTINGS" | sed -n 's/^RUN=//p')"
+DOCS_LOCATION="$(printf '%s\n' "$SETTINGS" | sed -n 's/^DOCS_LOCATION=//p')"
+DOCS_PATH="$(printf '%s\n' "$SETTINGS" | sed -n 's/^DOCS_PATH=//p')"
+START_HERE="$(printf '%s\n' "$SETTINGS" | sed -n 's/^START_HERE=//p')"
+DECISIONS="$(printf '%s\n' "$SETTINGS" | sed -n 's/^DECISIONS=//p')"
+HANDOFFS="$(printf '%s\n' "$SETTINGS" | sed -n 's/^HANDOFFS=//p')"
 printf '%s\n' "$SETTINGS"
 ```
 <!-- cc:end -->
@@ -67,18 +75,19 @@ is removed first, so a CRLF line such as `paused -` still counts. Continuation l
 (two leading spaces) and `#` lines are skipped, as the run-log contract says.
 
 ```sh
-LAST="$(awk '{ sub(/\r$/, "") }
+awk '{ sub(/\r$/, "") }
   /^#/ || /^  / || NF < 3 { next }
   $2 == "run-start" || $2 == "run-end" { last = $2 }
   ($2 == "paused" || $2 == "resumed" || $2 == "stopped") && $3 == "-" { last = $2 }
-  END { print last }' "$RUN/run-log.md" 2>/dev/null)"
-case "$LAST" in
-  run-start|resumed) echo "write-docs: active build run ($LAST)" ;;
-  *) echo "write-docs: no active build run; shared docs are written inside a build run or by the owner" >&2; exit 1 ;;
-esac
+  END {
+    if (last == "run-start" || last == "resumed") print "write-docs: active build run (" last ")"
+    else { print "write-docs: no active build run; shared docs are written inside a build run or by the owner" > "/dev/stderr"; exit 1 }
+  }' "$RUN/run-log.md"
 ```
 
-A missing run log prints nothing for `LAST`, so it stops the same way.
+It exits 1 unless the build run is active. A missing run log makes `awk` exit non-zero
+with a read error: stop with the same `no active build run` line. The decision is made inside `awk`, with no
+shell `case`, because the command hooks can't read a `case` and block it.
 
 ## Hand-off check
 
