@@ -17,6 +17,7 @@ import {
   OWNER_GRANT_LINE_RE,
   GRANTED_BY_DFY_RE,
   GRANTED_BY_OWNER_RE,
+  runLogRounds,
 } from '../../scripts/evidence.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,16 +47,22 @@ function tmp() {
 }
 
 /** A run folder with run-log.md and one verdict.md per { ticket, round, granted_by, sha }. */
-function runFolder(log, verdicts = []) {
+// Like a real run, each verdict gets its run-log record (`verified <T> FAIL round <n>`),
+// appended after `log` so the given lines keep their numbers; `record: false` leaves the
+// records out, for the tests where the run log and the evidence disagree.
+function runFolder(log, verdicts = [], { record = true } = {}) {
   const run = tmp();
-  fs.writeFileSync(path.join(run, 'run-log.md'), log);
+  const records = [];
   fs.mkdirSync(path.join(run, 'evidence'));
   for (const v of verdicts) {
     const commit = v.sha ?? sha(String(v.round % 10));
     const dir = path.join(run, 'evidence', v.ticket, commit);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'verdict.md'), verdict(v.ticket, v.round, v.granted_by).replace(/^commit: .*$/m, `commit: "${commit}"`));
+    records.push(`2026-11-12T00:00Z verified ${v.ticket} FAIL round ${v.round} on ${commit.slice(0, 7)}`);
   }
+  const sep = log === '' || log.endsWith('\n') ? '' : '\n';
+  fs.writeFileSync(path.join(run, 'run-log.md'), record && records.length ? `${log}${sep}${records.join('\n')}\n` : log);
   return run;
 }
 
@@ -380,9 +387,14 @@ test('validate: an extra round is checked against the run folder it sits in, nev
   r = v([loose, '--run-log', path.join(run, 'run-log.md'), '--evidence', path.join(tmp())]);
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /not an evidence root/);
+  // An evidence/ folder that is not the run log's sibling is refused too (fix round 2).
   const emptyRoot = path.join(tmp(), 'evidence');
   fs.mkdirSync(emptyRoot);
   r = v([loose, '--run-log', path.join(run, 'run-log.md'), '--evidence', emptyRoot]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /is not the evidence root of/);
+  const fresh = runFolder(CONTRACT_LOG);
+  r = v([loose, '--run-log', path.join(fresh, 'run-log.md'), '--evidence', path.join(fresh, 'evidence')]);
   assert.equal(r.status, 0, r.stdout);
   // Rounds 1 and 2 need neither.
   const first = path.join(tmp(), 'verdict.md');
@@ -547,5 +559,165 @@ test('fix 2: a bundle with no verdict.md, a misnamed one, or a non-SHA entry is 
     assert.equal(r.status, 1, name);
     assert.equal(r.stdout, '', name);
     assert.match(r.stderr, /refused: /, name);
+  }
+});
+
+// ---- Fix round 2: the count is closed by construction ----
+
+const VERIFY_LOG = fs.readFileSync(path.join(here, 'fixtures', 'run-log-verifications.md'), 'utf8');
+const rounds = (t) => {
+  const r = runLogRounds(VERIFY_LOG, t);
+  return { rounds: Object.fromEntries(r.rounds), unknown: r.unknown };
+};
+
+test('fix 3: runLogRounds reads every real verification form, and nothing else', () => {
+  assert.deepEqual(rounds('T36'), { rounds: { 1: 15, 2: 17, 3: 19, 4: 22 }, unknown: [13] }, 'built ...; verifying T36 [round n], verified T36 FAIL round n; not "started", not "failed ... merge check"');
+  assert.deepEqual(rounds('T00'), { rounds: { 1: 3, 2: 4, 5: 6 }, unknown: [] }, 'verifying T00 round 5 (final)');
+  assert.deepEqual(rounds('T01'), { rounds: {}, unknown: [2] }, 'verified T01 PASS on <sha>');
+  assert.deepEqual(rounds('T10'), { rounds: { 2: 8 }, unknown: [] }, 'verified T10 PASS round 2');
+  assert.deepEqual(rounds('T48'), { rounds: { 1: 16 }, unknown: [] }, 'verified T48 pass round 1');
+  assert.deepEqual(rounds('T26'), { rounds: {}, unknown: [14] }, 'built T26 commit <sha>; verifying T26');
+  assert.deepEqual(rounds('T22'), { rounds: {}, unknown: [9] }, 'verifying T20 T22 T25 T23');
+  assert.deepEqual(rounds('T06'), { rounds: { 3: 10 }, unknown: [] }, 'verifying T24 round 3, T06 round 3');
+  assert.deepEqual(rounds('T24'), { rounds: { 3: 10 }, unknown: [] });
+  assert.deepEqual(rounds('T33'), { rounds: {}, unknown: [11] }, 'verifying T33, T35 round 2');
+  assert.deepEqual(rounds('T35'), { rounds: { 2: 11 }, unknown: [] });
+  assert.deepEqual(rounds('T49'), { rounds: { 2: 21 }, unknown: [] }, 'started ...; verifying T49 round 2');
+  assert.deepEqual(rounds('T3'), { rounds: {}, unknown: [] }, 'T36 is not T3');
+  assert.deepEqual(rounds('T39'), { rounds: {}, unknown: [] }, '"verifying all three" names no ticket');
+  // The form skills/build/SKILL.md step 6 writes.
+  const skill = runLogRounds('2026-11-12T09:00Z verifying ACME-14 verifier launched, round 3 on 3f2a9c1\n2026-11-12T09:30Z verifying ACME-14 verifier launched on 3f2a9c1', 'ACME-14');
+  assert.deepEqual(Object.fromEntries(skill.rounds), { 3: 1 });
+  assert.deepEqual(skill.unknown, [2]);
+});
+
+/** T36's real verification lines with the bundles of the given rounds (record: false; the log says it all). */
+function t36Real(bundleRounds, extra = '') {
+  const vs = bundleRounds.map((round) => ({ ticket: 'T36', round, granted_by: round === 3 ? '"decided-for-you T36-dfy"' : round === 4 ? '"owner T36-g1"' : undefined }));
+  return runFolder(`${VERIFY_LOG}${extra}`, vs, { record: false });
+}
+
+test('fix 3: the real T36 record with all four bundles counts round 5', () => {
+  const r = gate(t36Real([1, 2, 3, 4], '2026-11-11T21:34Z decision T36 owner-grant: g1; rounds 4-5; the owner allowed two more rounds\n'), 'T36');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 5\ngranted_by: "owner T36-g1"\n');
+});
+
+test('fix 3: T36 with its round-3 and round-4 bundles missing is refused, naming the run-log line', () => {
+  const r = gate(t36Real([1, 2]), 'T36');
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /refused: the run log records round 3 of T36 \(line 19\), but the evidence has no verdict for that round/);
+});
+
+test('fix 3: an empty ticket folder with recorded rounds is refused', () => {
+  const run = t36Real([]);
+  fs.mkdirSync(path.join(run, 'evidence', 'T36'));
+  const r = gate(run, 'T36');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T36 has no verdicts in .*but the run log has a verification of it \(line 13\)/);
+});
+
+test('fix 3: T26 form (built ...; verifying T26) with the folder missing is refused', () => {
+  const r = gate(runFolder(VERIFY_LOG), 'T26');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T26 has no folder in .*line 14/);
+});
+
+test('fix 3: T39 form (a bundle the run log never names) is refused, naming the bundle', () => {
+  const r = gate(runFolder(VERIFY_LOG, [{ ticket: 'T39', round: 1 }], { record: false }), 'T39');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: .*T39\/1{40}\/verdict\.md \(round 1\) has no record in the run log/);
+});
+
+test('fix 3: a recorded round with no number counts as one verification, never zero', () => {
+  // T26: one unnumbered record and its round-1 bundle: next is round 2.
+  const r = gate(runFolder(VERIFY_LOG, [{ ticket: 'T26', round: 1 }], { record: false }), 'T26');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 2\n');
+});
+
+test('fix 3: a different evidence root is refused, even a well-formed one', () => {
+  const run = t36Real([1, 2, 3, 4]);
+  const other = runFolder('', [{ ticket: 'T36', round: 1 }]);
+  const r = gateAt(run, 'T36', path.join(other, 'evidence'));
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: .* is not the evidence root of .*run-log\.md; --evidence must be the run folder's own evidence\//);
+});
+
+test('fix 3: a verdict filed under another ticket is refused by rounds and validate', () => {
+  // T1's round-3 verdict filed under T2.
+  const log = [
+    '2026-11-11T10:00Z decision T1 decided-for-you: extra-round; -; follow-up -; done-when 1 misses one form',
+    '2026-11-11T09:00Z verified T2 FAIL round 1 on 1111111',
+  ].join('\n');
+  const run = runFolder(log, [{ ticket: 'T1', round: 1 }, { ticket: 'T1', round: 2 }]);
+  const misfiled = path.join(run, 'evidence', 'T2', sha('3'));
+  fs.mkdirSync(misfiled, { recursive: true });
+  fs.writeFileSync(path.join(misfiled, 'verdict.md'), verdict('T1', 3, '"decided-for-you T1-dfy"').replace(/^commit: .*$/m, `commit: "${sha('3')}"`));
+  for (const t of ['T1', 'T2']) {
+    const r = gate(run, t);
+    assert.equal(r.status, 1, `${t}: ${r.stdout}`);
+    assert.match(r.stderr, /is filed under T2 but its ticket is "T1"/, t);
+  }
+  let v = spawnSync(process.execPath, [SCRIPT, 'validate', path.join(misfiled, 'verdict.md')], { encoding: 'utf8' });
+  assert.equal(v.status, 1, v.stdout);
+  assert.match(v.stdout, /ticket is "T1" but the verdict is filed under T2/);
+  // A second round-3 verdict of T1 on the same grant, in T1's own folder, is rejected.
+  const second = path.join(run, 'evidence', 'T1', sha('9'));
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(second, 'verdict.md'), verdict('T1', 3, '"decided-for-you T1-dfy"').replace(/^commit: .*$/m, `commit: "${sha('9')}"`));
+  v = spawnSync(process.execPath, [SCRIPT, 'validate', path.join(second, 'verdict.md')], { encoding: 'utf8' });
+  assert.equal(v.status, 1, v.stdout);
+  assert.match(v.stdout, /filed under T2 but its ticket is "T1"/);
+});
+
+test('fix 3: a verdict whose commit is not its folder\'s SHA is refused by rounds and validate', () => {
+  const run = runFolder('', [{ ticket: 'T1', round: 1 }]);
+  const file = path.join(run, 'evidence', 'T1', sha('1'), 'verdict.md');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^commit: .*$/m, `commit: "${sha('2')}"`));
+  const r = gate(run, 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /is filed under commit 1{40} but its commit is "2{40}"/);
+  const v = spawnSync(process.execPath, [SCRIPT, 'validate', file], { encoding: 'utf8' });
+  assert.equal(v.status, 1, v.stdout);
+  assert.match(v.stdout, /commit does not match the bundle folder/);
+});
+
+test('fix 3: an unreadable old verdict of another ticket does not block; one of this ticket does', () => {
+  const run = runFolder('', [{ ticket: 'T1', round: 1 }]);
+  const old = path.join(run, 'evidence', 'T0', sha('0'));
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, 'verdict.md'), `---\nticket: T0\ncommit: ${sha('0')}\nround: 1\n---\n`);
+  let r = gate(run, 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 2\n');
+  fs.writeFileSync(path.join(old, 'verdict.md'), `---\nticket: T1\ncommit: ${sha('0')}\nround: 1\n---\n`);
+  r = gate(run, 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /it may be a verdict of T1/);
+});
+
+test('fix 4 (fails safe): .DS_Store and other dotfiles in the root or a ticket folder are ignored', () => {
+  const run = t36Run(GRANTED_LOG);
+  fs.writeFileSync(path.join(run, 'evidence', '.DS_Store'), 'x');
+  fs.writeFileSync(path.join(run, 'evidence', 'T36', '.DS_Store'), 'x');
+  fs.writeFileSync(path.join(run, 'evidence', 'T36', '.notes'), 'x');
+  const r = gate(run, 'T36');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 4\ngranted_by: "owner T36-g1"\n');
+});
+
+test('fix 4: a dot entry that is a symbolic link or a folder is still refused', () => {
+  for (const [where, make] of [
+    ['root link', (run) => fs.symlinkSync(tmp(), path.join(run, 'evidence', '.DS_Store'))],
+    ['ticket link', (run) => fs.symlinkSync(tmp(), path.join(run, 'evidence', 'T36', '.x'))],
+    ['ticket dot folder', (run) => fs.mkdirSync(path.join(run, 'evidence', 'T36', '.hidden'))],
+  ]) {
+    const run = t36Run(GRANTED_LOG);
+    make(run);
+    const r = gate(run, 'T36');
+    assert.equal(r.status, 1, where);
+    assert.match(r.stderr, /refused: .*(symbolic link|not a bundle folder|not a ticket folder)/, where);
   }
 });
