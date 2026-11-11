@@ -13,7 +13,9 @@
 // stale copy, or a core.hooksPath left by an earlier install (the relative
 // `scripts/git-hooks`, or a `.../stax-hooks` path into another common dir, as after the
 // clone is moved or copied). It refuses a foreign core.hooksPath (one not ending in
-// `/stax-hooks`). Git runs no hook at all while the install has drifted, so re-run setup
+// `/stax-hooks`). A core.hooksPath given several times in the local config (only possible
+// with `git config --add`; git uses the last one) is replaced by the one install path when
+// every value is ours, and refused, naming the foreign values, when any is not. Git runs no hook at all while the install has drifted, so re-run setup
 // whenever --check reports a problem.
 //
 // It acts on the repository that contains this script, never on the current directory.
@@ -57,7 +59,7 @@ function parseArgs(argv) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const state = installState();
-  const { root, common, target, source, local } = state;
+  const { root, common, target, source, local, localAll } = state;
 
   if (opts.check) {
     if (state.problems.length === 0) {
@@ -68,6 +70,10 @@ function main() {
     process.exit(1);
   }
 
+  const foreign = localAll.filter((v) => !isOurs(v));
+  if (localAll.length > 1 && foreign.length > 0) {
+    fail(`core.hooksPath is set ${localAll.length} times in this repository (${localAll.map((v) => JSON.stringify(v)).join(', ')}) and ${foreign.map((v) => JSON.stringify(v)).join(', ')} ${foreign.length === 1 ? 'is' : 'are'} not a stax-hooks install; setup will not replace ${foreign.length === 1 ? 'it' : 'them'}. Remove them all (git config --local --unset-all core.hooksPath) and run setup again`);
+  }
   if (local !== null && local !== target && !isOurs(local)) {
     fail(`core.hooksPath is already set to "${local}" in this repository, which is not a stax-hooks install; setup will not replace it. Remove it (git config --local --unset core.hooksPath) and run setup again`);
   }
@@ -85,7 +91,11 @@ function main() {
       done.push(`made ${f} executable`);
     }
   }
-  if (local !== target) {
+  if (localAll.length > 1) {
+    // A plain `git config` refuses to overwrite several values.
+    git(root, ['config', '--local', '--replace-all', 'core.hooksPath', target]);
+    done.push(`replaced the ${localAll.length} values of core.hooksPath (${localAll.map((v) => JSON.stringify(v)).join(', ')}) with the one value "${target}"`);
+  } else if (local !== target) {
     git(root, ['config', '--local', 'core.hooksPath', target]);
     done.push(`set core.hooksPath to "${target}"${local === null ? '' : ` (was "${local}"${local === OLD_RELATIVE ? '' : ', a stale install'})`}`);
     if (local === null) {
