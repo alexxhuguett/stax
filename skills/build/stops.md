@@ -60,6 +60,12 @@ ticket, `  <ticket> <branch> <last commit> <what was in progress>`; end the loop
 worker stopped without a checkpoint loses work, and a ticket left `in progress` goes
 stale while nobody works on it.
 
+After a `paused -` or `stopped -` line, a pass that still fires (a wake-up scheduled
+earlier) starts, claims and merges nothing: SKILL.md step 1's guard reads the run state
+before anything else. A ticket left `paused` (by a pause, or by a full stop) is never
+moved by this skill: `SLOTS` lists it on its `paused:` line and `SLOTS --for` answers
+`launch: wait`; it continues only through `/ax:resume`, which the owner runs.
+
 ## The digest (end of run)
 
 Written once per run end, by you alone, through `write note` at

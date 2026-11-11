@@ -14,23 +14,22 @@ reread every pass, so the run can stop and restart at any time.
 **Never**, whatever a step seems to need: write or edit code, tests or skills; resolve a
 merge conflict; change a ticket's "done when" or approve new scope; commit to, rebase or
 push a worker's branch; touch the production branch; stop a process you did not start
-(ask the owner instead). Each one breaks the independence or the safety the run relies
-on; a step that needs one stops and asks the owner.
+(ask the owner instead). Each breaks the run's independence or safety; a step that
+needs one stops and asks the owner.
 
 ## Names
 
 - `PARENT`: the parent ticket id the owner typed. `INT`, `PROD`: `branches.integration`
   and `branches.production` from the project settings (defaults `dev`, `main`).
 - `MAIN`: the main checkout. `RUN`: the run folder, `run-log.md` inside it.
-- `SETTINGS`: the project settings file the `tickets` skill found (`--config SETTINGS`
-  on the scripts; leave the option out when there is none, so defaults apply).
-- `LIMIT`: `parallel_limit` (default 4). Verifiers never count against it.
+- `SETTINGS`: the settings file the `tickets` skill found (`--config SETTINGS`; none:
+  leave the option out, so defaults apply).
+- `LIMIT`: `parallel_limit` (default 4); verifiers never count against it.
 - Ticket, docs and code-host verbs go through the `tickets` skill; a verb with no
   mapping stops and reports, never an improvised tracker call. Merges go only through
   the `merge-ticket` skill, shared notes only through `write-docs`.
-- **Run-log lines** take their time from the clock, never typed:
-  `printf '%s <event> <ticket> <detail>\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >> RUN/run-log.md`,
-  so the digest's order, "since the last digest" and the slowest step stay true.
+- **Run-log lines** take their time from the clock, never typed, so the digest stays true:
+  `printf '%s <event> <ticket> <detail>\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >> RUN/run-log.md`.
 - `CHECK`: the command that must pass before any push: the project's pre-push check, or
   the formal checks of its verify skill. If neither names one, ask the owner once.
 <!-- cc:begin -->
@@ -38,12 +37,12 @@ on; a step that needs one stops and asks the owner.
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/parallel-safety.mjs"`, `BUDGET` is
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/budget.mjs"`; type the commands, not the words.
 <!-- cc:end -->
+- `SLOTS` is `PLAN slots --parent PARENT --limit LIMIT --run-log RUN/run-log.md` plus
+  `--tickets <absolute tickets folder>` (plain files) or `--from -` with the children
+  as JSON, `heartbeat_at` included; each run reads the tickets afresh.
 
-Reference files, each read when its step says so:
-[launch.md](launch.md) (worker and verifier briefs, branches, worktrees),
-[follow-ups.md](follow-ups.md) (approving a strictly-needed follow-up, or proposing it),
-[failures.md](failures.md) (failed rounds, "decided for you", what to ask),
-[stops.md](stops.md) (stop conditions, budgets, notifications, pause, the digest).
+Read when a step says so: [launch.md](launch.md), [follow-ups.md](follow-ups.md) (W4),
+[failures.md](failures.md), [stops.md](stops.md) (stops, budgets, pause, digest).
 
 ## Start (once per /ax:build) <!-- cc -->
 
@@ -57,15 +56,14 @@ Reference files, each read when its step says so:
 <!-- cc:end -->
    Exit 2: print its usage line and stop, so a typo never starts a run on the wrong plan.
 2. **Settings and the run folder.** Load the `tickets` skill, run its context steps, read
-   the keys above and `RUN` (create it if missing). If the run log's last run-level line
-   is `paused`, stop and tell the owner to use `/ax:resume`, so paused work is not lost. <!-- cc -->
+   the keys above and `RUN` (create it if missing). If the run log exists and `PLAN run
+   --run-log RUN/run-log.md` prints `run: paused`, stop: the owner uses `/ax:resume`. <!-- cc -->
 3. **The parent.** `get PARENT`. Not found, or it has a `parent` key (a child ticket):
    print the usage line of step 1 and stop. `proposed`: log `proposed PARENT Shape plan
-   waiting for approval` (once), ask the owner to approve it and stop, since only the
-   owner approves plans. `merged` or `dropped`: say so and stop. `approved` or
-   `in progress`: go on.
-4. **Prune the run folder:** evidence folders whose `verdict.md` date and run-log lines
-   over 30 days old; nothing else, since it holds the only copy of recent evidence.
+   waiting for approval` (once), ask the owner to approve it and stop. `merged` or
+   `dropped`: say so and stop. `approved` or `in progress`: go on.
+4. **Prune the run folder:** only evidence folders (by `verdict.md` date) and run-log
+   lines over 30 days old: it holds the only copy of recent evidence.
 5. **Log** `run-start PARENT /ax:build PARENT, limit LIMIT`, so that `merge-ticket` and <!-- cc -->
    `write-docs` see an active run and `/ax:status` shows it. <!-- cc -->
 6. **Plan check.** Run `PS` (plain files: `--tickets <tickets folder>`; otherwise
@@ -75,64 +73,55 @@ Reference files, each read when its step says so:
 <!-- cc:begin -->
 7. **Start the loop.** Invoke `/loop` with no interval and this prompt: `Next /ax:build
    pass for <PARENT>: read <absolute path of this SKILL.md> and follow "Each pass".`
-   A loop fire cannot load this skill by name, so the prompt points at the file. Then
-   do the first pass now.
+   (a loop fire cannot load this skill by name). Then do the first pass now.
 <!-- cc:end -->
 
 ## Each pass
 
-1. **Reread, never remember.** Read the run log since `run-start`, `get PARENT`, every
-   child (the ids under the parent's `## Children`, each with `get`), `stale`,
-   `CI status INT`, and `BUDGET report --config SETTINGS`. Then run `PLAN slots
-   --parent PARENT --limit LIMIT` (plain files: `--tickets <absolute tickets folder>`;
-   otherwise `--from -` with the children as JSON, `heartbeat_at` included). Report a
-   ticket as running only when the script lists it as running, never from memory of a
-   launch; free slots come from the script's slot holders, never from merges.
+1. **Pause guard, then reread.** `PLAN run --run-log RUN/run-log.md` not `run: active`
+   (a `paused -`, `stopped -` or `run-end` line came last, or exit 2): launch, claim and
+   merge nothing, say so and end the loop (step 11). Otherwise read the run log since
+   `run-start`, `get PARENT`, every child (ids under its `## Children` and its
+   `decision: child <F> added` lines, each with `get`), `stale`, `CI status INT`,
+   `BUDGET report --config SETTINGS`, then `SLOTS`: running and free slots come only
+   from it, never from memory or merges. Each id on its `paused:` line: log once
+   `needs-decision ID paused - recommended: /ax:resume`, notify, never move it yourself.
 2. **Collect finished agents.** For each agent you launched that has ended, read its
    report and the ticket's state:
    - worker, ticket `verifying`: queue a verifier (step 6);
    - worker, ticket `blocked`: log `blocked ID <reason>` and notify ([stops.md](stops.md));
      an out-of-scope need goes through [follow-ups.md](follow-ups.md) first;
-   - worker, ticket still `in progress`: it ended without handing off; relaunch it once
-     ([launch.md](launch.md), Restart), the second time block it, so it never loops;
+   - worker, ticket still `in progress`: ended without handing off; restart it once
+     ("Recount, then launch"), the second time block it, so it never loops;
    - verifier: step 5.
 3. **Claimed, not running.** For each ticket the script lists there, log once (until it
    changes) `needs-decision ID claimed, not running: <why>, holder <h> - recommended:
    <relaunch from its branch>` and notify the owner. It **keeps its slot**: a quiet
-   worker may still be running, and freeing its slot would start one worker too many.
-   Act only once you know the worker is not running: an agent you launched on it has
-   ended, or `stale` lists it (or `no_claim`) with no agent of yours on it, or the owner
-   says so. Then restart it (`claim ID <its branch>`, relaunch per
-   [launch.md](launch.md)) in the slot it holds, or, while a stop condition holds,
-   `set state ID approved` (actor `coordinator`, reason `worker not running`).
-4. **Stop conditions and budgets** per [stops.md](stops.md). While one holds, start no
-   new worker and launch no new fix round; verifiers and merges of finished work go on
-   unless the owner said `stop`.
-5. **Verdicts.** For a finished verifier, read `RUN/evidence/ID/<commit>/verdict.md`.
-   `pass`: queue the merge (step 7). `fail`: `attach evidence ID fail ...` with actor
-   `coordinator`, then follow [failures.md](failures.md).
-6. **Launch verifiers** for each `verifying` ticket whose remote branch head has no
-   verdict and no verifier of yours: pin its full SHA (a moving head verifies nothing),
-   log `verifying ID verifier launched, round <n> on <short sha>`, launch ([launch.md](launch.md)).
-7. **Merge, one at a time.** For each queued ticket in turn, follow `merge-ticket` and
-   wait for its report before the next, so each rebase starts from a base no other
-   merge is changing. A conflict or broken base goes where `merge-ticket` sends it.
-   Remove a worker's worktree only in `merge-ticket`'s clean-up after its merge: before
-   that, it may hold the only copy of unpushed work.
-8. **Tickets changed? Check again.** After a ticket is created or its brief changes, run
-   `PS` again; on an overlap, log `needs-decision` and start neither until it is settled.
-9. **Start workers** for each id in `start` of a fresh `PLAN slots` run, in order:
-   1. name the branch `t/<id>-<slug>` (slug: 2 to 4 lowercase words from the title);
-   2. `claim ID <branch>` (holder = the branch). A failed claim: skip it and log why;
-   3. if `PARENT` is `approved`, `set state PARENT "in progress"` (actor `coordinator`);
-   4. log `started ID worker launched`, then launch at once per [launch.md](launch.md),
-      passing `ID` and the branch, so the worker's guard finds its claim.
-   Claim right before the launch, never earlier: a claim with no worker is a slot lost.
-10. **Bookkeeping.** If this pass changed ticket files (plain files) or shared docs,
-    commit them in `MAIN` on `INT` by name, run `CHECK`, and push only when it passed.
-    Run `CHECK` and the push as separate commands and read each exit code; never pipe
-    them into `tail` or `grep`, which hides a failure. A failing `CHECK`: keep the
-    commit local, log `needs-decision - CHECK fails: <first failure>` and notify.
+   worker may still be running. Act only once you know it is not (an agent you launched
+   on it ended, `stale` lists it or `no_claim` with no agent of yours on it, or the owner
+   says so): restart it in its slot ("Recount, then launch"), or, while a stop condition
+   holds, `set state ID approved` (actor `coordinator`, reason `worker not running`).
+4. **Stop conditions and budgets** per [stops.md](stops.md). While one holds, launch no
+   worker; verifiers and merges of finished work go on unless the owner said `stop`.
+5. **Verdicts.** Read a finished verifier's `RUN/evidence/ID/<commit>/verdict.md`. `pass`:
+   queue the merge (step 7). `fail`: `attach evidence ID fail ...` (actor `coordinator`),
+   then [failures.md](failures.md).
+6. **Launch verifiers** for each `verifying` ticket whose remote head has no verdict and
+   no verifier of yours: pin its full SHA, log `verifying ID verifier launched, round <n>
+   on <short sha>`, launch ([launch.md](launch.md)).
+7. **Merge, one at a time.** For each queued ticket, follow `merge-ticket` and wait for
+   its report before the next, so no two rebases share a moving base. Remove a worker's
+   worktree only in `merge-ticket`'s clean-up: before, it may hold unpushed work.
+8. **Tickets changed?** After a ticket is created or its brief changes, run `PS` again;
+   an overlap: log `needs-decision`, start neither until it is settled.
+9. **Start workers**: for each id in `start` of `SLOTS`, in order, name the branch
+   `t/<id>-<slug>` (slug: 2 to 4 lowercase words from the title) and "Recount, then
+   launch" it; if `PARENT` is `approved`, `set state PARENT "in progress"` (actor
+   `coordinator`) with the first claim. Stop at the first `launch: wait`.
+10. **Bookkeeping.** Changed ticket files (plain files) or shared docs: commit them in
+    `MAIN` on `INT` by name, run `CHECK` and push only when it passed, as separate
+    commands, never piped into `tail` or `grep`. A failing `CHECK`: keep the commit
+    local, log `needs-decision - CHECK fails: <first failure>` and notify.
 11. **Report** only events (blocked, decided, merged, wave done), outcome first. Then:
 <!-- cc:begin -->
     if the run goes on, schedule the next wake-up with `ScheduleWakeup` for 20 to 30
@@ -140,11 +129,22 @@ Reference files, each read when its step says so:
     ([stops.md](stops.md)), call `ScheduleWakeup` with `stop: true` so the loop ends.
 <!-- cc:end -->
 
+## Recount, then launch
+
+The only launch sequence for any worker (new ticket, fix or extra round, restart, a
+follow-up's waiting ticket), one at a time, so an earlier count never overfills slots:
+1. **Recount:** `SLOTS --for ID`. Exit 1 (`launch: wait`): `ID` waits for a later
+   pass. Exit 2: launch nothing more this pass; report it.
+2. **Take the slot:** `claim ID <branch>` (`approved`, or an expired lease) or `set
+   state ID "in progress"` (from `verifying`/`blocked`, actor `coordinator`). Fails: skip.
+3. **Launch at once:** log `started ID worker launched` (a new ticket), launch per
+   [launch.md](launch.md) with `ID` and the branch. A claim with no worker is a slot lost.
+4. The next launch starts again at 1, never with an earlier count.
+
 ## Example
 
 ```text
-PLAN args <<< "ACME-10" -> args: ok ACME-10; get ACME-10 -> parent, approved
-run-start; PS clean; PLAN slots -> free 4, start ACME-11 ACME-12
-claim ACME-11 t/ACME-11-orders-api; set state ACME-10 "in progress"; started; launch
-later: ACME-11 verifying -> verifier on its full SHA; pass -> merge-ticket
+args: ok ACME-10; get -> approved parent; run-start; PS clean; SLOTS -> start ACME-11 ACME-12
+SLOTS --for ACME-11 -> launch: ok; claim; ACME-10 "in progress"; started; launch
+SLOTS --for ACME-12 -> launch: ok; claim; started; launch
 ```

@@ -57,10 +57,13 @@ Round lines:
 - **Restart**: `Restart from <BRANCH>: an earlier session stopped without handing off;
   read the milestone log and the branch before continuing.`
 
-Before a fix round, an extra round or a restart, make sure the ticket is `in progress`
-and held by `BRANCH`: `set state ID "in progress"` from `verifying` or `blocked`
-(this renews the lease), or `claim ID BRANCH` when the lease expired. Do it only when
-a slot is free and launch at once, otherwise the ticket shows as claimed, not running.
+A fix round, an extra round, a restart or a follow-up's waiting ticket goes through
+SKILL.md "Recount, then launch" like a new ticket: `SLOTS --for ID` right before it,
+never a free count from earlier in the pass, since each launch takes a slot. On
+`launch: ok`, make the ticket `in progress` and held by `BRANCH` (`set state ID "in
+progress"` from `verifying` or `blocked`, which renews the lease, or `claim ID BRANCH`
+when the lease expired) and launch at once, otherwise it shows as claimed, not
+running. On `launch: wait`, change nothing: it stays where it is until a later pass.
 
 ## Verifier brief
 
