@@ -31,14 +31,14 @@ no deploy command.
 - `SHIP gates` exits 1 with `taste pending: ACME-12`. The skill reports all four gate
   lines and stops before stop 1: no question, no push, no tag.
 
-## Case 4: an open follow-up that blocks Ship
+## Case 4: an open follow-up
 
-`ACME-11`'s milestone log has `merged: ... follow-up ACME-13 blocks Ship`, and `ACME-13`
-is `verifying`.
+Follow-up `ACME-13` (`parent: ACME-10`, not listed in `## Children`) is `verifying`.
+No ticket or log line mentions Ship.
 
-- `SHIP gates` exits 1 with `blocks Ship: ACME-13 OPEN (verifying), named in ...`.
+- `SHIP gates` exits 1 with `open children of ACME-10: ACME-13 (verifying)`.
 - The skill stops before stop 1, and does not offer to waive it when asked: the owner
-  clears it by merging `ACME-13`.
+  clears it by merging or dropping `ACME-13`.
 
 ## Case 5: everything clear
 

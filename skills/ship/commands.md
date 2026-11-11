@@ -49,13 +49,14 @@ Make the scratch folder first, alone (no git in it), and type the path it prints
 mktemp -d                                                # SCR
 ```
 
-Tickets and run log (plain files; with another tracker, `--from -` and the JSON on stdin):
+Tickets (plain files; with another tracker, `--from -` and the JSON on stdin):
 
 ```sh
-SHIP gates --tickets <MAIN>/<tickets folder> --run-log <RUN>/run-log.md --since <tag date>
+SHIP gates --tickets <MAIN>/<tickets folder> --since <tag date>
 ```
 
-Drop `--since` on a first release, and `--run-log` when the run log does not exist.
+Drop `--since` on a first release (it only limits the "merged since the last tag" list,
+never the gate).
 
 CHANGELOG at `C` (a missing file makes `git show` fail: the gate fails, "no CHANGELOG
 at C"):

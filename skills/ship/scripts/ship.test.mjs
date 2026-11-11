@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, gates, readJson, changelog, toMs } from './ship.mjs';
+import { checkArgs, gates, readJson, changelog, toMs, childIds } from './ship.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ship.mjs');
 const run = (args, input = '') => spawnSync(process.execPath, [SCRIPT, ...args], { input, encoding: 'utf8' });
@@ -36,58 +36,82 @@ test('one invalid input: any argument prints the usage on one line and stops', (
   assert.equal(run(['args', 'extra']).status, 2);
 });
 
-test('a taste-pending ticket blocks, whatever its parent', () => {
-  const r = g([t('A-1', 'merged'), t('A-2', 'taste pending')]);
+// A parent with a "## Children" section, and a child of it.
+const par = (id, children) => ({ id, state: 'in progress', body: `# ${id}\n\n## Goal\nx\n\n## Children\n${children}\n\n## Milestone log\n- 2026-11-10 approved\n` });
+const kid = (id, state, parent = 'P-1') => ({ ...t(id, state), parent });
+
+test('one open child of any kind blocks, with no "Ship" wording anywhere', () => {
+  for (const state of ['proposed', 'approved', 'in progress', 'verifying', 'blocked', 'paused', 'taste pending']) {
+    const r = g([par('P-1', 'Wave 1: A-1, A-2.'), kid('A-1', 'merged'), kid('A-2', state)]);
+    assert.equal(r.clear, false, state);
+    assert.deepEqual(r.open, [{ parent: 'P-1', children: [`A-2 (${state})`] }], state);
+  }
+});
+
+test('merged and dropped children do not block; the parent is done', () => {
+  const r = g([par('P-1', 'Wave 1: A-1, A-2.'), kid('A-1', 'merged'), kid('A-2', 'dropped')]);
+  assert.equal(r.clear, true);
+  assert.deepEqual(r.done, ['P-1']);
+});
+
+test('a follow-up found only through its parent field blocks', () => {
+  const r = g([par('P-1', 'Wave 1: A-1.'), kid('A-1', 'merged'), kid('A-9', 'approved')]);
+  assert.deepEqual(r.open, [{ parent: 'P-1', children: ['A-9 (approved)'] }]);
+});
+
+test('every parent counts, not only one', () => {
+  const r = g([par('P-1', 'Wave 1: A-1.'), kid('A-1', 'merged'), par('P-2', 'Wave 1: B-1.'), kid('B-1', 'verifying', 'P-2')]);
+  assert.deepEqual(r.open.map((o) => o.parent), ['P-2']);
+  assert.deepEqual(r.done, ['P-1']);
+});
+
+test('an unreadable child blocks: listed with no ticket, a bad item, a bad file', () => {
+  assert.deepEqual(g([par('P-1', 'Wave 0: A-1. Wave 1: A-2.'), kid('A-1', 'merged')]).open, [{ parent: 'P-1', children: ["A-2 (listed in P-1's ## Children, no readable ticket)"] }]);
+  const bad = gates(readJson(JSON.stringify([par('P-1', 'Wave 1: A-1.'), kid('A-1', 'merged'), { id: 'A-2', state: 'shipped', parent: 'P-1', body: '' }]), 'test'));
+  assert.equal(bad.clear, false);
+  assert.match(bad.problems[0], /unreadable ticket test: item 2/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-gates-'));
+  fs.writeFileSync(path.join(dir, 'A-1.md'), '---\nid: A-1\nstate: merged\nparent: P-1\n---\n# A-1\n');
+  fs.writeFileSync(path.join(dir, 'A-2.md'), '---\nid: A-2\nstate: [merged]\n---\n');
+  const r = run(['gates', '--tickets', dir]);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /blocked: unreadable ticket .*A-2\.md/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a ticket with no parent key and no ## Children blocks (it may be a child missing its parent)', () => {
+  const r = g([par('P-1', 'A-1'), kid('A-1', 'merged'), t('A-2', 'approved')]);
   assert.equal(r.clear, false);
-  assert.deepEqual(r.taste, ['A-2']);
+  assert.match(r.problems[0], /^A-2 has no `parent` and no "## Children"/);
 });
 
-test('a follow-up marked in its own brief blocks until merged', () => {
-  const list = [t('A-1', 'merged'), t('A-3', 'verifying', '**Blocks Ship:** not tagged before this lands.\n')];
-  assert.deepEqual(g(list).open.map((b) => b.id), ['A-3']);
-  list[1].state = 'merged';
-  assert.equal(g(list).clear, true);
-  list[1].state = 'dropped';
-  assert.equal(g(list).clear, false, 'only merged clears a Ship blocker');
+test('## Children: wave labels dropped, en-dash ranges expanded, a bad range blocks', () => {
+  assert.deepEqual(childIds('Wave 0: T00, T01. Wave 1: T10–T12. Wave 3: T40.'), { ids: ['T10', 'T11', 'T12', 'T00', 'T01', 'T40'], errors: [] });
+  assert.deepEqual(childIds('ACME-11, ACME-12').ids, ['ACME-11', 'ACME-12']);
+  const r = g([par('P-1', 'Wave 1: A-1–B-3.')]);
+  assert.equal(r.clear, false);
+  assert.match(r.problems[0], /can't read the range/);
 });
 
-test('a milestone line names the follow-up, not the ticket it is in', () => {
-  const list = [
-    t('A-1', 'merged', '## Milestone log\n- 2026-11-11T13:40Z merged: 0fafd43 on dev; follow-up A-9 blocks Ship (by coordinator)\n'),
-    t('A-9', 'in progress', '## Milestone log\n- 2026-11-11 approved: follow-up of A-1; blocks Ship\n'),
-  ];
-  const r = g(list);
-  assert.deepEqual(r.open.map((b) => b.id), ['A-9']);
-  assert.match(r.open[0].from, /A-1/);
-});
-
-test('run-log lines: follow-up ids, else the ticket field; comments skipped', () => {
-  const log = [
-    '# A-5 blocks Ship (a comment, ignored)',
-    '2026-11-11T11:50Z decision A-1 decided-for-you: merged-with-follow-up; fail-open; follow-up A-7; x blocks Ship',
-    '2026-11-11T15:06Z approved A-8 recount slots (blocks Ship)',
-    '  A-6 continuation blocks Ship',
-  ].join('\n');
-  const list = ['A-1', 'A-5', 'A-6', 'A-7', 'A-8'].map((id) => t(id, id === 'A-1' ? 'merged' : 'approved'));
-  assert.deepEqual(g(list, { runLog: log }).open.map((b) => b.id), ['A-7', 'A-8']);
-});
-
-test('a blocker that names no ticket, or an unknown one, is an input error', () => {
-  assert.throws(() => g([t('A-1', 'merged')], { runLog: '2026-11-11T10:00Z decision - this blocks Ship' }), /names no ticket/);
-  assert.throws(() => g([t('A-1', 'merged', '## Milestone log\n- 2026-11-11 merged: follow-up B-2 blocks Ship\n')]), /no ticket "B-2"/);
+test('a taste-pending ticket blocks, whatever its parent', () => {
+  const r = g([par('P-1', 'A-1'), kid('A-1', 'taste pending')]);
+  assert.equal(r.clear, false);
+  assert.deepEqual(r.taste, ['A-1']);
 });
 
 test('gates exit codes from the command line, plain-files folder', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-gates-'));
-  const write = (id, state, body) => fs.writeFileSync(path.join(dir, `${id}.md`), `---\nid: ${id}\ntitle: x\nstate: ${state}\n---\n${t(id, state, body).body}`);
-  write('A-1', 'merged', '');
+  const write = (o) => fs.writeFileSync(path.join(dir, `${o.id}.md`), `---\nid: ${o.id}\ntitle: x\nstate: ${o.state}\n${o.parent ? `parent: ${o.parent}\n` : ''}---\n${o.body}`);
+  write(par('P-1', 'Wave 1: A-1.'));
+  write(kid('A-1', 'merged'));
   assert.equal(run(['gates', '--tickets', dir]).status, 0);
-  write('A-2', 'taste pending', '');
+  write(kid('A-1', 'taste pending'));
   const r = run(['gates', '--tickets', dir]);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /^gates: blocked\ntaste pending: A-2/);
+  assert.match(r.stdout, /^gates: blocked\ntaste pending: A-1/);
   assert.equal(run(['gates']).status, 2);
   assert.equal(run(['gates', '--tickets', path.join(dir, 'missing')]).status, 2);
+  assert.equal(run(['gates', '--tickets', dir, '--run-log', 'x']).status, 2, 'the run log is no longer read');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

@@ -1,6 +1,6 @@
 ---
 name: ship
-description: 'Ships the integration branch to production for the owner: checks the Ship gates (no taste-pending ticket, no open follow-up that blocks Ship, the check passing on the exact commit, CI green, a CHANGELOG entry for the version), shows the commits and tickets since the last tag, then asks before merging to production, before tagging and before deploying, reporting CI and deploy progress step by step. Use when the owner types /ax:ship, or asks to "ship", "release" or "deploy to production". Never starts on its own.'
+description: 'Ships the integration branch to production for the owner: checks the Ship gates (every child ticket merged or dropped, nothing in taste pending, the check passing on the exact commit, CI green, a CHANGELOG entry for the version), shows the commits and tickets since the last tag, then asks before merging to production, before tagging and before deploying, reporting CI and deploy progress step by step. Use when the owner types /ax:ship, or asks to "ship", "release" or "deploy to production". Never starts on its own.'
 disable-model-invocation: true
 ---
 
@@ -65,7 +65,6 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
    (`main`, `--force`, a version) never starts a release.
 2. **Context.** Load the `tickets` skill and run its context steps (it stops outside a
    project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy` and `RUN`, and find `CHECK`.
-   If `RUN/run-log.md` is missing, say so: the follow-up gate then reads tickets only.
 3. **Pin the commit** ([commands.md](commands.md), step 3). Fetch, read `C` and `P`.
    - `P` equals `C`: nothing to ship; say so and stop.
    - `P` is not an ancestor of `C`: `PROD` has commits `INT` lacks. Stop and ask the
@@ -74,13 +73,15 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
    (none: the first release, list from the root). Keep the tag's date for step 5.
 5. **Gates.** Run all four, report one line each (`pass`/`FAIL` and why), then stop
    if any failed, so the owner sees every blocker at once instead of one per run:
-   1. *Tickets and run log:* `SHIP gates` over **every** ticket (plain files:
-      `--tickets <absolute tickets folder>`; another tracker: `--from -` with each
-      ticket from `get` as JSON `{id, state, body}`), with `--run-log RUN/run-log.md`
-      and `--since <tag date>`. Exit 1 lists the taste-pending tickets (the owner
-      reviews each and moves it to `merged`) and the open follow-ups that block Ship
-      (they merge first: decision 2026-11-11, "Precedence"). Exit 2 is a failed gate
-      too: a line that names a missing ticket is never skipped.
+   1. *Tickets:* `SHIP gates` over **every** ticket (plain files: `--tickets <absolute
+      tickets folder>`; another tracker: `--from -` with each ticket from `get` as JSON
+      `{id, state, parent, body}`) and `--since <tag date>`. Ship takes no argument, so
+      it covers **every parent**: any child (listed in the parent's `## Children` or
+      naming it in `parent`) in a state other than `merged` or `dropped` blocks, so a
+      follow-up blocks by its state, never by its wording (decision 2026-11-11,
+      "Precedence"). Taste-pending tickets get their own line (the owner reviews each
+      and moves it to `merged`). An unreadable or missing child blocks, and so does
+      exit 2: unknown is never read as done.
    2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
       It gives `V` and `TAG`; exit 1 means no entry for a new version yet.
    3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in
