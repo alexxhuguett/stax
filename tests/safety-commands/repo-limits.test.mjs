@@ -13,7 +13,7 @@ function decide(command, opts = {}) {
 describe('repo-limits: allowed', () => {
   const cases = [
     ['push own branch to an allowed org', `git push -u origin ${OWN}`],
-    ['push with the default remote', 'git push'],
+    ['push own branch to the named remote (was: bare git push)', `git push origin ${OWN}`],
     ['fetch from origin', 'git fetch origin'],
     ['fetch with no remote', 'git fetch'],
     ['fetch all remotes', 'git fetch --all'],
@@ -240,8 +240,6 @@ describe('repo-limits: the must-allow set passes under the allow-list rule', () 
     `git push origin ${OWN}`,
     `git push -u origin ${OWN}`,
     `git push --force-with-lease origin ${OWN}`,
-    'git push -u origin HEAD',
-    'git push',
     `git switch --detach origin/dev && git branch -d ${OWN}`,
     `git push origin --delete ${OWN}`,
     `git push origin :${OWN}`,
@@ -262,8 +260,16 @@ describe('repo-limits: the must-allow set passes under the allow-list rule', () 
 });
 
 describe('repo-limits: implicit remotes are resolved from the git config files', () => {
+  // Flipped in T44 (owner decision 2026-11-11, explicit refspec): every git push names a remote and a branch.
+  test('bare and HEAD pushes block under the explicit-refspec rule', () => {
+    for (const c of ['git push', 'git push -u origin HEAD']) {
+      const r = decide(c);
+      assert.equal(r.decision, 'block', c);
+      assert.match(r.reason, /git push <remote> <branch>/);
+    }
+  });
   test('no git command is run to read a remote (the fake git throws if it is)', () => {
-    for (const c of ['git push', 'git fetch', 'git fetch --all', 'gh pr list', 'git pull']) {
+    for (const c of [`git push origin ${OWN}`, 'git fetch', 'git fetch --all', 'gh pr list', 'git pull']) {
       assert.equal(decide(c).decision, 'allow', c);
     }
   });
@@ -302,11 +308,11 @@ describe('repo-limits: implicit remotes are resolved from the git config files',
       [WORKTREE]: { common: `${MAIN}/.git`, branch: OWN, config: {}, remotes: { origin: { fetch: 'short:tool', push: 'short:tool' } } },
     };
     const outside = { '/home/user/.gitconfig': '[url "git@github.com:outside-org/"]\n\tinsteadOf = short:\n' };
-    const r = decide('git push', { deps: { repos, files: outside } });
+    const r = decide(`git push origin ${OWN}`, { deps: { repos, files: outside } });
     assert.equal(r.decision, 'block');
     assert.match(r.reason, /outside-org\/tool/);
     const inside = { '/home/user/.gitconfig': '[url "git@github.com:example-org/"]\n\tinsteadOf = short:\n' };
-    assert.equal(decide('git push', { deps: { repos, files: inside } }).decision, 'allow');
+    assert.equal(decide(`git push origin ${OWN}`, { deps: { repos, files: inside } }).decision, 'allow');
   });
   test('an include in the repo config is followed', () => {
     const repos = {

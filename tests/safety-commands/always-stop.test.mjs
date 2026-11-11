@@ -44,15 +44,14 @@ describe('always-stop: must allow', () => {
     ['push own t/ branch with --force-with-lease', `git push --force-with-lease origin ${OWN}`],
     ['push own t/ branch with --force-with-lease=ref', `git push --force-with-lease=${OWN}:abc123 origin ${OWN}`],
     ['push own branch with +refspec', `git push origin +${OWN}`],
-    ['push HEAD (own branch)', 'git push origin HEAD'],
-    ['push with no refspec on own branch', 'git push'],
-    ['push -u origin HEAD', 'git push -u origin HEAD'],
-    ['push HEAD to own branch by full ref', `git push origin HEAD:refs/heads/${OWN}`],
+    ['push own branch by name (was: git push origin HEAD)', `git push origin ${OWN}`],
+    ['push own branch with -u by name (was: git push -u origin HEAD)', `git push -u origin ${OWN}`],
+    ['push own branch to its full ref (was: HEAD:refs/heads/<own>)', `git push origin ${OWN}:refs/heads/${OWN}`],
     ['delete own merged branch, local', `git switch --detach origin/dev && git branch -d ${OWN}`],
     ['delete own merged branch, remote', `git push origin --delete ${OWN}`],
     ['delete own merged branch, remote, colon form', `git push origin :${OWN}`],
     ['push dev fast-forward', 'git push origin dev'],
-    ['push dev fast-forward by refspec', 'git push origin HEAD:dev'],
+    ['push dev fast-forward by refspec (was: HEAD:dev)', 'git push origin dev:dev'],
     ['read-only gh: pr view', 'gh pr view 12'],
     ['read-only gh: pr list', 'gh pr list --state open'],
     ['read-only gh: pr checks', 'gh pr checks 12 --watch'],
@@ -95,11 +94,11 @@ describe('always-stop: must ask', () => {
     ['deploy command inside bash -c', `bash -c 'npm run deploy'`, /deploy/],
     // Pushing to or merging into the production branch.
     ['push main', 'git push origin main', /production branch "main"/],
-    ['push HEAD:main', 'git push origin HEAD:main', /production branch "main"/],
+    ['push <own>:main', `git push origin ${OWN}:main`, /production branch "main"/],
     ['push +main', 'git push origin +main', /production branch "main"/],
     ['push refs/heads/main', 'git push origin dev:refs/heads/main', /production branch/],
     ['push main via git -C', 'git -C /work/app push origin main', /production branch/],
-    ['push with no refspec while on main', 'git push', /production branch/, { cwd: ON_MAIN }],
+    ['push main by name while on main', 'git push origin main', /production branch/, { cwd: ON_MAIN }],
     ['merge into main', 'git merge --no-ff dev', /merges into the production branch/, { cwd: ON_MAIN }],
     ['pull with merge into main', 'git pull origin main', /production branch/, { cwd: ON_MAIN }],
     ['gh pr merge', 'gh pr merge 12 --squash', /gh pr merge/],
@@ -108,9 +107,9 @@ describe('always-stop: must ask', () => {
     ['force-push dev with -f', 'git push -f origin dev', /integration branch/],
     ['force-push dev with --force-with-lease', 'git push --force-with-lease origin dev', /integration branch/],
     ['force-push dev with +refspec', 'git push origin +dev', /integration branch/],
-    ['force-push dev with +HEAD:dev', 'git push origin +HEAD:dev', /integration branch/],
+    ['force-push dev with +<own>:dev', `git push origin +${OWN}:dev`, /integration branch/],
     ['force-push another agent branch', 'git push -f origin t/T99-other', /not your own/],
-    ['push to another agent branch', 'git push origin HEAD:t/T99-other', /not your own/],
+    ['push to another agent branch', `git push origin ${OWN}:t/T99-other`, /not your own/],
     ['reset dev', 'git reset --hard origin/main', /moves the integration branch/, { cwd: MAIN }],
     ['rebase dev', 'git rebase main', /rewrites the integration branch/, { cwd: MAIN }],
     ['amend on dev', 'git commit --amend -m "x"', /rewrites the integration branch/, { cwd: MAIN }],
@@ -119,8 +118,7 @@ describe('always-stop: must ask', () => {
     ['pull --rebase on dev', 'git pull --rebase origin dev', /rewrites the integration branch/, { cwd: MAIN }],
     ['checkout -B dev', 'git checkout -B dev origin/dev', /resets the integration branch/],
     ['branch -f main', 'git branch -f main HEAD', /moves the production branch/],
-    ['push --mirror', 'git push --mirror origin', /many branches/],
-    ['push --all', 'git push --all origin', /many branches/],
+    ['push --all with a refspec', `git push --all origin ${OWN}`, /many branches/],
     ['update-ref', 'git update-ref refs/heads/dev HEAD', /rewrites refs/],
     ['filter-branch', 'git filter-branch --tree-filter true HEAD', /rewrites refs or history/],
     // Deleting branches that are not the agent's own.
@@ -138,7 +136,7 @@ describe('always-stop: must ask', () => {
     ['git tag delete', 'git tag -d v1.0.0', /tag/],
     ['push a tag', 'git push origin v1.0.0', /not your own/],
     ['push refs/tags', 'git push origin refs/tags/v1.0.0', /tag or other ref/],
-    ['push --tags', 'git push --tags', /many branches or tags/],
+    ['push --tags with a refspec', `git push --tags origin ${OWN}`, /many branches or tags/],
     ['push --follow-tags', `git push --follow-tags origin ${OWN}`, /many branches or tags/],
     // Destructive data commands.
     ['psql DROP TABLE', 'psql -c "DROP TABLE users"', /destructive data/],
@@ -172,6 +170,28 @@ describe('always-stop: must ask', () => {
     ['unknown gh extension', 'gh dash', /not a gh command/],
     ['unknown git subcommand (alias)', 'git pushit', /may be an alias/],
   ];
+  // Flipped in T44 (owner decision 2026-11-11, explicit refspec): every git push names a remote and a branch.
+  const pushBlocks = [
+    ['push HEAD (own branch)', 'git push origin HEAD', undefined],
+    ['push with no refspec on own branch', 'git push', undefined],
+    ['push -u origin HEAD', 'git push -u origin HEAD', undefined],
+    ['push HEAD to own branch by full ref', `git push origin HEAD:refs/heads/${OWN}`, undefined],
+    ['push dev fast-forward by HEAD:dev', 'git push origin HEAD:dev', undefined],
+    ['push HEAD:main', 'git push origin HEAD:main', undefined],
+    ['push with no refspec while on main', 'git push', { cwd: ON_MAIN }],
+    ['force-push dev with +HEAD:dev', 'git push origin +HEAD:dev', undefined],
+    ['push HEAD to another agent branch', 'git push origin HEAD:t/T99-other', undefined],
+    ['push --mirror', 'git push --mirror origin', undefined],
+    ['push --all', 'git push --all origin', undefined],
+    ['push --tags', 'git push --tags', undefined],
+  ];
+  for (const [name, command, opts] of pushBlocks) {
+    test(`${name}: blocked (explicit refspec)`, () => {
+      const r = decide(command, opts);
+      assert.equal(r.decision, 'block', `${command}\n${r.reason}`);
+      assert.match(r.reason, /git push <remote> <branch>/);
+    });
+  }
   for (const [name, command, re, opts] of cases) {
     test(name, () => expectAsk(command, opts, re));
   }
@@ -192,11 +212,14 @@ describe('always-stop: branch-sensitive cases use the checkout branch', () => {
     });
   }
   const run = (cmd, branch) => handle(bash(cmd, '/work/app/co'), deps(branch));
-  test('git push with no refspec while on main asks', () => {
-    assert.equal(run('git push', 'main').decision, 'ask');
+  // Flipped in T44 (owner decision 2026-11-11, explicit refspec): every git push names a remote and a branch.
+  test('git push with no refspec while on main blocks; by name it asks', () => {
+    assert.equal(run('git push', 'main').decision, 'block');
+    assert.equal(run('git push origin main', 'main').decision, 'ask');
   });
-  test('git push with no refspec while on dev is allowed (fast-forward)', () => {
-    assert.equal(run('git push', 'dev').decision, 'allow');
+  test('git push with no refspec while on dev blocks; by name it is allowed (fast-forward)', () => {
+    assert.equal(run('git push', 'dev').decision, 'block');
+    assert.equal(run('git push origin dev', 'dev').decision, 'allow');
   });
   test('git merge while on main asks', () => {
     assert.match(run('git merge --no-ff dev', 'main').reason, /merges into the production branch "main"/);
@@ -218,7 +241,9 @@ describe('always-stop: branch-sensitive cases use the checkout branch', () => {
     assert.match(run('git pull --rebase origin dev', 'dev').reason, /rewrites the integration branch/);
   });
   test('own branch is only the session branch: a t/ branch checked out elsewhere is not yours', () => {
-    const r = handle(bash(`git -C ${OTHER_WORKTREE} push origin HEAD`), deps('dev'));
+    // Flipped in T44 (owner decision 2026-11-11, explicit refspec): every git push names a remote and a branch.
+    assert.equal(handle(bash(`git -C ${OTHER_WORKTREE} push origin HEAD`), deps('dev')).decision, 'block');
+    const r = handle(bash(`git -C ${OTHER_WORKTREE} push origin t/T99-other`), deps('dev'));
     assert.match(r.reason, /"t\/T99-other", which is not your own/);
   });
   test('the session on dev has no own branch', () => {
@@ -337,8 +362,10 @@ describe('always-stop: compound commands', () => {
   test('all allowed parts: allowed', () => {
     expectAllow(`git fetch origin && git rebase origin/dev && git push --force-with-lease origin ${OWN}`);
   });
-  test('cd into another checkout changes the branch that is checked', () => {
-    expectAsk(`cd ${OTHER_WORKTREE} && git push -f origin HEAD`, undefined, /t\/T99-other/);
+  test('cd into another checkout: HEAD blocks; the branch by name asks', () => {
+    // Flipped in T44 (owner decision 2026-11-11, explicit refspec): every git push names a remote and a branch.
+    expectShapeBlock(`cd ${OTHER_WORKTREE} && git push -f origin HEAD`);
+    expectAsk(`cd ${OTHER_WORKTREE} && git push -f origin t/T99-other`, undefined, /t\/T99-other/);
   });
   const unparsable = [
     ['unbalanced quote', `git commit -m "oops && git push origin main`],

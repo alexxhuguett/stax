@@ -182,8 +182,6 @@ describe('shapes: the whole must-allow set passes (done-when 5 and 10)', () => {
     `git push origin ${OWN}`,
     `git push -u origin ${OWN}`,
     `git push --force-with-lease origin ${OWN}`,
-    'git push -u origin HEAD',
-    'git push',
     `git switch --detach origin/dev && git branch -d ${OWN}`,
     `git push origin --delete ${OWN}`,
     `git push origin :${OWN}`,
@@ -200,7 +198,7 @@ describe('shapes: the whole must-allow set passes (done-when 5 and 10)', () => {
     'git status; git log --oneline -5',
     'git log --oneline -5 > /tmp/log.txt 2>&1',
     'git status\ngit diff --stat',
-    'npm test && git add -A && git commit -m "Pass" && git push',
+    `npm test && git add -A && git commit -m "Pass" && git push origin ${OWN}`,
   ];
   for (const c of mustAllow) {
     test(c.split('\n')[0], () => {
