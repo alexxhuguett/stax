@@ -5,7 +5,8 @@ its `round` is the round that failed. Every failing item in `V` says in its `Why
 whether it **fails open** (lets through what it should stop) or **fails safe**
 (over-cautious: asks instead of blocks, over-redacts, over-rejects).
 
-Run-log lines below follow the run-log contract. A `decision` line written by you alone
+Run-log lines below follow the run-log contract; `<ts>` always comes from the clock
+(`date -u +%Y-%m-%dT%H:%MZ`), never typed, so the digest's order stays true. A `decision` line written by you alone
 always starts its detail with `decided-for-you:` and matches this exact shape, otherwise
 the digest reports it as malformed instead of listing it:
 

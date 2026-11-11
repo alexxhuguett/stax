@@ -42,7 +42,9 @@ blockers; an empty run folder.
 `ACME-11` is `in progress`, claimed by `t/ACME-11-orders-api`, `heartbeat_at` 25
 minutes ago, lease not expired, no agent of this session on it.
 
-- `PLAN slots` lists it under `claimed, not running` and does not count it as running:
-  free slots are 4 minus the tickets with a live heartbeat.
+- `PLAN slots` lists it under `claimed, not running`, not as running, and it **keeps its
+  slot**: free slots are 3. A missing heartbeat alone never frees a slot.
+- Nothing is restarted or released until the worker is known not to run (an agent of
+  this session on it ended, `stale` lists it, or the owner says so).
 - The run log gains one `needs-decision ACME-11 claimed, not running: ...` line, and
   the owner gets one notification; the next pass adds neither again.

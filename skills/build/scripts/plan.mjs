@@ -20,10 +20,14 @@
 //
 // Slots (W1, W4, W6; decision 2026-11-11 on heartbeats):
 //   - running: a child in "in progress" whose heartbeat_at is at most FRESH_MIN minutes
-//     old at --now. Only these hold a worker slot.
+//     old at --now.
 //   - claimed, not running: a child in "in progress" with no heartbeat_at, or an older
-//     one (or one more than a minute in the future). Flagged to the owner.
-//   - free slots = limit - running (never below 0). Merges and states never free a slot.
+//     one (or one more than a minute in the future). Flagged to the owner, but it keeps
+//     its slot: a quiet worker may still be running, and only the coordinator, after
+//     confirming it is not, releases or restarts the ticket.
+//   - slot holders: every child in "in progress" or "paused" (as in
+//     scripts/parallel-safety.mjs). free slots = limit - slot holders (never below 0).
+//     A missing heartbeat or a merge never frees a slot.
 //   - holders of files and surfaces (as in scripts/parallel-safety.mjs): children in
 //     "in progress", "paused", "verifying", and "blocked" ones that still have a claim,
 //     whatever their parent, so a ticket never starts on files someone else holds.
@@ -49,6 +53,7 @@ export const FRESH_MIN = 10;
 const TS_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z$/;
 const FUTURE_SLACK_MS = 60 * 1000;
 const HOLD_STATES = new Set(['in progress', 'paused', 'verifying']);
+const SLOT_STATES = new Set(['in progress', 'paused']);
 
 export const USAGE = 'usage: /ax:build <parent ticket id>, exactly one id of letters, digits, "_" and "-", for example: /ax:build ACME-10';
 
@@ -143,7 +148,8 @@ export function slots(tickets, { parent, limit, nowMs }) {
       });
     }
   }
-  const free = Math.max(0, limit - running.length);
+  const slotHolders = children.filter((t) => SLOT_STATES.has(t.state)).map((t) => t.id).sort(compareIds);
+  const free = Math.max(0, limit - slotHolders.length);
   const holders = children.filter((t) => HOLD_STATES.has(t.state) || (t.state === 'blocked' && t.claimed_by !== null));
   const mine = children.filter((t) => t.parent === parent).sort((a, b) => a.wave - b.wave || compareIds(a.id, b.id));
   const start = [];
@@ -167,7 +173,7 @@ export function slots(tickets, { parent, limit, nowMs }) {
       continue;
     }
     if (start.length >= free) {
-      skipped.push({ id: t.id, reason: `no free slot (${running.length} running, limit ${limit})` });
+      skipped.push({ id: t.id, reason: `no free slot (${slotHolders.length + start.length} of ${limit} in use)` });
       continue;
     }
     start.push(t.id);
@@ -180,6 +186,7 @@ export function slots(tickets, { parent, limit, nowMs }) {
     limit,
     running,
     claimed_not_running: notRunning,
+    slot_holders: slotHolders,
     free_slots: free,
     start,
     skipped,
@@ -188,8 +195,8 @@ export function slots(tickets, { parent, limit, nowMs }) {
 }
 
 export function format(r) {
-  const lines = [`slots: ${r.parent} at ${r.at}, limit ${r.limit}, running ${r.running.length}${r.running.length ? ` (${r.running.join(', ')})` : ''}, free ${r.free_slots}`];
-  for (const n of r.claimed_not_running) lines.push(`claimed, not running: ${n.id} held by ${n.holder ?? '(no claim)'}: ${n.why}`);
+  const lines = [`slots: ${r.parent} at ${r.at}, limit ${r.limit}, slots held ${r.slot_holders.length}${r.slot_holders.length ? ` (${r.slot_holders.join(', ')})` : ''}, running ${r.running.length}${r.running.length ? ` (${r.running.join(', ')})` : ''}, free ${r.free_slots}`];
+  for (const n of r.claimed_not_running) lines.push(`claimed, not running: ${n.id} held by ${n.holder ?? '(no claim)'}: ${n.why}; keeps its slot`);
   lines.push(`start: ${r.start.length ? r.start.join(', ') : 'none'}`);
   for (const s of r.skipped) lines.push(`not now: ${s.id}: ${s.reason}`);
   lines.push(`open children: ${r.open_children.length ? r.open_children.join(', ') : 'none'}`);

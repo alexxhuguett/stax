@@ -1,6 +1,8 @@
 # Stops, budgets, notifications and the digest
 
 Step 4 of "Each pass", the notifications every step sends, and the end of the run.
+Every run-log line here takes its timestamp from the clock
+(`date -u +%Y-%m-%dT%H:%MZ`), never typed.
 
 ## Stop conditions (W6)
 
@@ -62,31 +64,39 @@ stale while nobody works on it.
 
 Written once per run end, by you alone, through `write note` at
 `<docs.digests>/<YYYY-MM-DD>.md` (date in the project's `timezone`; a second one that
-day gets `-2`, then `-3`). Then log `digest - <path>`. "Since the last digest" means
-run-log lines after the previous `digest` line.
+day gets `-2`, then `-3`). Then log `digest - <path>`: that line marks where this
+digest ended.
+
+**Scope: only run-log lines after the last `digest` line** (the whole log when there is
+none). Find its line number first, `grep -n ' digest - ' RUN/run-log.md | tail -n 1`,
+and read only the lines after it for every section below, except where a section says
+"whole run log". Reading further back lists the same decisions and merges again in every
+digest while the log keeps them (30 days).
 
 A title line `# Digest <date> (<PARENT>, <start>–<end>)`, then these six headings in
 this order; an empty section says `Nothing.`; one line per item, two at most:
 
 1. `## Needs you`: each `blocked`, `needs-decision`, `budget-hit` and `dev-broken` line
-   (with the ticket's `blocked_reason` and your recommended answer); each claimed, not
+   in scope (with the ticket's `blocked_reason` and your recommended answer); each claimed, not
    running ticket; every ticket with a `proposed` line in the whole run log and no later
    `approved` or `dropped` line that `get` still shows `proposed` (a parent counts as a
    plan waiting for approval, with its child count; mark ones older than the last
    digest `(waiting since <date>)`).
 2. `## Decided for you`: each `decision` line whose detail starts with `decided for
-   you` in any spelling (`decided-for-you`, `Decided for you`, ...), in run-log order.
+   you` in any spelling (`decided-for-you`, `Decided for you`, ...), in scope, in
+   run-log order.
    An exact line of the shape in [failures.md](failures.md) becomes
    `- <ticket>: extra round granted. <note>`,
    `- <ticket>: merged with follow-up <F> (fails safe). <note>`, or
    `- <ticket>: blocked (fails open), see Needs you. <note>` (adding ` Follow-up <F>.`
    when it names one). Any other such line is listed after them as
-   `- Malformed run-log line <n>: <first rule it breaks>.`, never guessed at.
-3. `## Taste to try`: each `merged` line marked taste pending: what, how to launch it,
+   `- Malformed run-log line <n>: <first rule it breaks>.` (`<n>` counted from the top
+   of `run-log.md`), never guessed at.
+3. `## Taste to try`: each `merged` line in scope marked taste pending: what, how to launch it,
    screenshot paths, from the verdict's `## For the owner`.
-4. `## Merged`: one line per `merged` line: id, title, `evidence/<id>/<sha>/`.
-5. `## Proposed`: each `proposed` line since the last digest, with its source.
-6. `## Numbers`: done (merged, taste pending shown apart); verifier failure rate
+4. `## Merged`: one line per `merged` line in scope: id, title, `evidence/<id>/<sha>/`.
+5. `## Proposed`: each `proposed` line in scope, with its source.
+6. `## Numbers`, from the lines in scope: done (merged, taste pending shown apart); verifier failure rate
    (`failed` / (`verified` + `failed`), with the counts); tokens and cost from
    `BUDGET report` against the daily cap; the slowest step (the longest gap between one
    ticket's `started`, `verified`/`failed` and `merged` lines).
