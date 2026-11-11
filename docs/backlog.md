@@ -120,6 +120,10 @@ brief.
     limits, then stops safely (`/ax:pause`) at the end.
   - Origin: the stax v1 build, where T00 stalled on questions and a decision made in
     advance got it moving again. Added 2026-11-11.
+  - Default rule for decisions without a pre-agreed answer: the W7/W8 refinement of
+    2026-11-11 (`decisions.md`): one extra grammar round; then merge with a follow-up if
+    the remaining failures fail safe, park and ask if anything fails open; everything
+    listed in the digest under "decided for you". Added 2026-11-11.
 
 ## B9. Password manager per domain, set up in `/onboard`
 - Let `/onboard` (or a domain setup step) choose where secrets come from in each domain,

@@ -666,3 +666,19 @@ template (T34) and `work-ticket`'s brief checks carry it forward.
 **Why:** third occurrence of the open-ended-pattern signal (T00 YAML, T14 repo limits,
 T12 scrub): verification kept finding new bad cases because briefs listed bad cases
 instead of the accepted set.
+
+## 2026-11-11: The coordinator decides narrow verification failures itself (W7/W8 refinement)
+- **When it applies:** a ticket has failed its verification rounds with tests and
+  tampering clean, only a few narrow "done when" items failing, and a fix that closes the
+  class (states the accepted grammar) without changing any decision or contract.
+- **What the coordinator may do without asking:**
+  - grant one extra grammar round, and log it;
+  - if that round fails too: **merge with a follow-up ticket** when every remaining
+    failure **fails safe** (over-cautious: asks instead of blocks, over-redacts,
+    over-rejects); **block and ask the owner** when anything **fails open** (lets
+    through what it should stop).
+- Every such decision is listed in the morning digest under **"decided for you"**.
+- **Always ask the owner** for: decision or contract changes, taste, and anything that
+  fails open.
+**Why:** T00, T12 and T14 each stalled on owner questions whose answer followed a clear
+pattern; a fail-safe failure can wait for a follow-up, a fail-open one cannot.
