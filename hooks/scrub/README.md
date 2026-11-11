@@ -102,21 +102,44 @@ the header name, the URL scheme) is kept.
 | `google-api-key` | `AIza` followed by exactly 35 letters, digits, hyphens and underscores. |
 | `jwt` | A JSON Web Token: three dot-separated base64url parts, the first two starting `eyJ`. |
 | `authorization-header` | The value of an `Authorization:` or `Proxy-Authorization:` header (any letter case, also as a quoted JSON key), to the end of the line or the closing quote. |
-| `url-credentials` | The `user:password` in `scheme://user:password@host`. |
+| `url-credentials` | The `user:password` in `scheme://user:password@host`, also with an empty user (`scheme://:password@host`), in the accepted grammar below. |
 | `secret-assignment` | The value in `NAME=value` where NAME contains KEY, SECRET, TOKEN or PASSWORD in any letter case: environment lines, URL query strings, command options. |
-| `email` | An email address in the accepted grammar below: `local@domain`, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path and not the user part of a URL. |
+| `email` | An email address in the accepted grammar below: `local@domain`, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path and not the host after a URL user and password. |
+
+**The accepted URL-credential grammar** (the comment on `url-credentials` in
+`scripts/scrub.mjs` states the same rules):
+
+- After `://`, the **userinfo** runs to the first whitespace, `/`, `@`, quote, `<` or `>`.
+- It is a credential when that character is `@` and the userinfo is `user:password`,
+  split at its first `:`, the **user possibly empty** and the **password not empty**.
+- The whole userinfo (user, `:` and password) is redacted; the scheme and host are kept.
+
+So `redis://:fake-pw@cache` and `postgres://app:fake-pw@db.example.org` are redacted, while
+`https://jane@example.org` (no password) and `https://jane:@example.org` (empty password)
+are not.
 
 **The accepted email grammar** (the comment on `email` in `scripts/scrub.mjs` states the
-same rules):
+same rules). For each `@`:
 
-- `local@domain`, where `local` is letters, digits and `. _ % + -`.
-- The domain is **two or more dot-separated labels, each starting with a letter**, then
-  letters, digits and hyphens. The last label, the TLD, is **two or more letters only**.
-- The domain is matched whole. It is not followed by a letter, digit, hyphen or another
-  `.label`, so a domain that fails is never redacted in part. Sentence punctuation after
-  an address (`jane@example.org.`) is not part of it.
-- **Not part of a path:** not preceded by `/` and not followed by `/`.
-- Not the user part of a URL (`scheme://user@host`); `url-credentials` covers URLs.
+- **Local part:** the whole run of letters, digits and `. _ % + -` right before the `@`
+  (one or more characters), **not preceded by `/`**.
+- **Domain:** the whole run of labels joined by single dots right after the `@`, a label
+  being letters, digits and hyphens. It has **two or more labels, each starting with a
+  letter**, and the last label, the TLD, is **two or more letters only**. A domain that
+  fails is never redacted in part. A `.` not followed by a letter, digit or hyphen ends
+  the domain, so sentence punctuation (`jane@example.org.`) is not part of it.
+- The domain is **not followed by `/`**. With the rule on the local part, an address is
+  never part of a path.
+- The `@` is **not the one that ends a URL credential** (grammar above) whose userinfo has
+  no `?` or `#`: there the text after the `@` is the URL's host, which is kept. When the
+  userinfo has a `?` or `#` (`https://example.net:8080?u=jane@example.org`), both patterns
+  apply and the host is redacted too.
+
+Nothing else about the context matters. An address after a URL query, fragment or comma
+(`https://example.net?email=jane@example.org`, `https://acme.example,jane@example.org`)
+is an address. A URL user part (`https://jane@example.org`) is not, because it follows
+`/`. An address whose local part is the domain of an address right before it
+(`a@ex.org@d.org`) is found too.
 
 So `logo@2x.png`, `pkg@1.2.3.tgz`, `react@18.3.1` and `assets/icons/logo@2x.png` are not
 addresses, while `jane.doe+test@mail.example.org` is. **Known gaps, accepted as
@@ -132,12 +155,14 @@ Overlapping matches merge into one redaction, so no part of a secret survives.
 
 Every pattern runs in linear time. `secret-assignment` is a scan in code from each `=`,
 because a single regular expression for it backtracked super-linearly on long runs of name
-characters. `email` skips the user part of a URL by looking back at most 256 characters
-for `://`. A longer user part is treated as an address, which only redacts more. On
-20,000 random short inputs, tests compare each rewrite with a reference expression: the
-original one for `secret-assignment`, and for `email` the grammar above with an unbounded
-look-behind. Timing tests limit CPU time, so a busy machine doesn't fail them;
-`STAX_STRICT_TIMING=1` adds the strict wall-time limits.
+characters. On 20,000 random short inputs, a test compares that scan with the original
+expression. `email` and `url-credentials` are compared with reference classifiers written
+from the two grammars above, character by character and without the implementation's
+expressions, on more than 200,000 generated addresses and near-misses (URL queries and
+fragments, CSV rows, paths with `@`, URL user parts and credentials) plus 20,000 random
+inputs. They must agree exactly: no fail-open and no fail-safe disagreement. Timing tests
+limit CPU time, so a busy machine doesn't fail them; `STAX_STRICT_TIMING=1` adds the
+strict wall-time limits.
 
 **Never redacted** (tested): commit SHAs of 7 to 40 hex characters, UUIDs, dates and
 timestamps, versions, file paths and test names, unless they contain one of the shapes

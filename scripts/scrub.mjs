@@ -32,6 +32,13 @@ export const marker = (id) => `[REDACTED:${id}]`;
 const START = '(?<![A-Za-z0-9_-])';
 const NOT_REDACTED = '(?!\\[REDACTED:)';
 
+// url-credentials: "://", then user ":" password (group 1), then "@". See the grammar on
+// the url-credentials entry below.
+const URL_CREDENTIALS_RE = /:\/\/([^\s\/:@"'<>]*:[^\s\/@"'<>]+)@/dg;
+// email: one address (local run, "@", whole domain run). See the grammar on the email
+// entry below; the "@" that ends a clean URL credential is left out in findEmails.
+const EMAIL_RE = /(?<![A-Za-z0-9._%+\/-])[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*\.[A-Za-z]{2,}(?![A-Za-z0-9\/-]|\.[A-Za-z0-9-])/g;
+
 // ---- The written list (hooks/scrub/README.md, "The secret patterns") ----
 // Each entry: id, what it matches, a regular expression, and which capture group is the
 // secret (0 = the whole match). Text outside that group (a variable name, a header name,
@@ -100,9 +107,14 @@ export const BUILT_IN_PATTERNS = [
   },
   {
     id: 'url-credentials',
-    text: 'the user and password in a URL, scheme://user:password@host',
-    re: /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s\/:@"'<>]+:[^\s\/@"'<>]+)@/dg,
-    group: 2,
+    // The accepted grammar, in the same terms as hooks/scrub/README.md:
+    //   after "://", the userinfo runs to the first whitespace, "/", "@", quote, "<" or ">";
+    //   it is a credential when that character is "@" and the userinfo is user ":" password,
+    //   split at its first ":", the user possibly empty and the password not empty;
+    //   the whole userinfo (user, ":" and password) is redacted; the scheme and host are kept.
+    text: 'the user and password in a URL, scheme://user:password@host, also with an empty user (scheme://:password@host)',
+    re: URL_CREDENTIALS_RE,
+    group: 1,
   },
   {
     id: 'secret-assignment',
@@ -113,18 +125,21 @@ export const BUILT_IN_PATTERNS = [
   },
   {
     id: 'email',
-    // The accepted grammar, in the same terms as hooks/scrub/README.md:
-    //   local@domain; local is letters, digits and . _ % + -;
-    //   domain is two or more dot-separated labels, each starting with a letter (then
-    //   letters, digits, hyphens), and the last label (TLD) is two or more letters only;
-    //   the domain is matched whole: it is not followed by a letter, digit, hyphen or
-    //   another ".label", so a failing domain is never redacted in part;
-    //   not part of a path: not preceded by "/" and not followed by "/";
-    //   not the user part of a URL (scheme://user@host), which url-credentials covers.
-    text: 'email addresses: local@domain, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path (no "/" before or after) and not the user part of a URL',
-    re: /(?<![A-Za-z0-9._%+\/-])[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*\.[A-Za-z]{2,}(?![A-Za-z0-9\/-]|\.[A-Za-z0-9-])/g,
-    group: 0,
-    reject: inUrlUserPart,
+    // The accepted grammar, in the same terms as hooks/scrub/README.md. For each "@":
+    //   local: the whole run of letters, digits and . _ % + - right before the "@" (one or
+    //   more characters), not preceded by "/";
+    //   domain: the whole run of labels joined by single dots right after the "@", a label
+    //   being letters, digits and hyphens; two or more labels, each starting with a letter,
+    //   the last (TLD) two or more letters only; a domain that fails is never redacted in
+    //   part, and a "." not followed by a label character (sentence punctuation) ends it;
+    //   the domain is not followed by "/" (with the "/" before: not part of a path);
+    //   the "@" is not the one that ends a url-credentials match whose userinfo has no "?"
+    //   or "#": there the text after "@" is the URL's host, and url-credentials redacts
+    //   the user and password. (With "?" or "#" both patterns apply, so more is redacted.)
+    // No other context matters: an address after a URL query, fragment or comma is still
+    // an address, and a URL user part (scheme://user@host) is excluded by the "/" rule.
+    text: 'email addresses: local@domain, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path (no "/" before or after) and not the host after a URL user and password',
+    find: findEmails,
   },
 ];
 
@@ -173,16 +188,35 @@ function findSecretAssignments(text) {
   return spans;
 }
 
-// How far back the email check looks for "://"; a URL user part longer than this is
-// treated as an email address, which only redacts more.
-const URL_LOOKBACK = 256;
-const URL_STOP = new Set([' ', '\t', '\n', '\r', '\f', '\v', '/', '@', '"', "'", '<', '>']);
+/**
+ * email: every address in the grammar above. The regular expression matches one address
+ * (local run, then the whole domain run); after a match the scan resumes right after its
+ * "@", so an address whose local part is the previous domain (a@ex.org@d.org) is found
+ * too. Each character is looked at a bounded number of times.
+ */
+function findEmails(text) {
+  const spans = [];
+  if (!text.includes('@')) return spans;
+  const credentialAts = cleanCredentialAts(text);
+  const re = new RegExp(EMAIL_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const at = m.index + m[0].indexOf('@');
+    if (!credentialAts.has(at)) spans.push([m.index, m.index + m[0].length]);
+    re.lastIndex = at + 1;
+  }
+  return spans;
+}
 
-/** True when the match starts in the user part of a URL (scheme://user@host). */
-function inUrlUserPart(text, start) {
-  let k = start - 1;
-  while (k >= 0 && start - k <= URL_LOOKBACK && !URL_STOP.has(text[k]) && !/\s/.test(text[k])) k--;
-  return k >= 2 && text[k] === '/' && text[k - 1] === '/' && text[k - 2] === ':';
+/** The "@" positions that end a url-credentials match whose userinfo has no "?" or "#". */
+function cleanCredentialAts(text) {
+  const ats = new Set();
+  const re = new RegExp(URL_CREDENTIALS_RE.source, 'g');
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (!/[?#]/.test(m[1])) ats.add(m.index + m[0].length - 1);
+  }
+  return ats;
 }
 
 // ---- Extra patterns from domain.yml ----
@@ -292,7 +326,6 @@ export function scrub(text, { extra = [] } = {}) {
         continue;
       }
       const [start, end] = p.group === 0 ? [m.index, m.index + m[0].length] : m.indices[p.group];
-      if (p.reject && p.reject(text, start)) continue;
       if (end > start) spans.push({ start, end, id: p.id, priority });
     }
   });

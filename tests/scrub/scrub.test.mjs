@@ -143,6 +143,32 @@ test('url-credentials: user and password in a URL are redacted', () => {
   for (const keep of ['https://jane@example.org/repo', 'ssh://example.org/x']) assert.equal(scrub(keep).text, keep);
 });
 
+test('url-credentials grammar: an empty user with a password is redacted too', () => {
+  const cases = [
+    ['redis://:fake-pw-0000@cache', `redis://${marker('url-credentials')}@cache`],
+    ['redis://:fake-pw-0000@cache.example.org:6379/0', `redis://${marker('url-credentials')}@cache.example.org:6379/0`],
+    ['amqp://guest:fake-pw-0000@mq.example.org', `amqp://${marker('url-credentials')}@mq.example.org`],
+    ['https://jane:fake:pw:0000@example.org/x', `https://${marker('url-credentials')}@example.org/x`],
+  ];
+  for (const [input, want] of cases) assert.equal(only('url-credentials', input).text, want, input);
+  // No password (empty or missing), or no "@" before the first "/", is not a credential.
+  for (const keep of ['https://jane:@example.org', 'https://:@example.org', 'https://example.org:8080/a@b', 'ssh://git@example.org:22']) {
+    assert.ok(!scrub(keep).report.some((r) => r.id === 'url-credentials'), keep);
+  }
+});
+
+test('url-credentials grammar: the host after a clean user and password is kept, otherwise redacted too', () => {
+  // The password is not also taken for an email local part, so the host stays readable.
+  assert.equal(scrub('postgres://u:fake-pw@db.example.org').text, `postgres://${marker('url-credentials')}@db.example.org`);
+  // A "?" or "#" before the "@" means the "@" may belong to an address in a query or
+  // fragment: both patterns apply and the merged redaction covers the host as well.
+  for (const t of ['https://example.net:8080?u=jane@example.org', 'https://example.net:8080#jane@example.org']) {
+    const r = scrub(t);
+    assert.equal(r.text, `https://${marker('url-credentials')}`, t);
+    gone(r, 'example.org');
+  }
+});
+
 test('secret-assignment: NAME=value with KEY, SECRET, TOKEN or PASSWORD in the name', () => {
   const cases = [
     ['API_KEY=fake-value-0000', `API_KEY=${marker('secret-assignment')}`],
@@ -207,6 +233,27 @@ test('email grammar: not part of a path, so not preceded or followed by "/"', ()
 
 test('email grammar: the user part of a URL is not an address', () => {
   for (const t of ['ssh://git@example.org:22', 'https://jane@example.org']) assert.equal(scrub(t).text, t, t);
+});
+
+test('email grammar: an address after a URL with no path is still an address', () => {
+  // Query strings, fragments, CSV rows and other punctuation after a URL: the address is
+  // not preceded by "/", so it is redacted, whatever URL comes earlier on the line.
+  const cases = [
+    ['https://example.net?email=jane@example.org', `https://example.net?email=${marker('email')}`],
+    ['GET https://api.example.net?to=jane.doe@example.org&x=1', `GET https://api.example.net?to=${marker('email')}&x=1`],
+    ['https://example.net#jane@example.org', `https://example.net#${marker('email')}`],
+    ['https://acme.example,jane@example.org', `https://acme.example,${marker('email')}`],
+    ['https://a.example;jane@example.org', `https://a.example;${marker('email')}`],
+    ['https://a.example!jane@example.org', `https://a.example!${marker('email')}`],
+    ['(https://a.example)jane@example.org', `(https://a.example)${marker('email')}`],
+    ['https://example.net:8080/?u=jane@example.org', `https://example.net:8080/?u=${marker('email')}`],
+  ];
+  for (const [input, want] of cases) assert.equal(only('email', input).text, want, input);
+});
+
+test('email grammar: an address right after another one is redacted as well', () => {
+  const r = only('email', 'a@ex.org@d.org');
+  gone(r, 'd.org');
 });
 
 test('email known gap (accepted): a bare file name shaped like an address is redacted', () => {
@@ -375,14 +422,11 @@ test('CLI: --help prints the usage and exits 0', () => {
 
 // ---- Linear-time rewrites match their reference expressions ----
 // secret-assignment was a single regular expression that backtracked super-linearly on
-// long lines; it is now a code scan. email skipped URL user parts with an unbounded
-// look-behind; it now looks back at most 256 characters. On short inputs, where the
-// reference expressions are fast, both must find exactly the same spans.
+// long lines; it is now a code scan. On short inputs, where the original expression is
+// fast, both must find exactly the same spans.
 
 const OLD_ASSIGNMENT = /(?<![A-Za-z0-9_])([A-Za-z0-9_.-]*(?:[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z0-9_.-]*=)(?!\[REDACTED:)("[^"\r\n]+"|'[^'\r\n]+'|[^\s&"'#;,)]+)/dg;
-// The accepted email grammar (README) with the URL user-part rule as an unbounded look-behind.
-const REFERENCE_EMAIL = /(?<![A-Za-z0-9._%+\/-])(?<!:\/\/[^\s\/@"'<>]*)[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*\.[A-Za-z]{2,}(?![A-Za-z0-9\/-]|\.[A-Za-z0-9-])/g;
-const PIECES = ['KEY', 'key', 'Token', 'PASSWORD', 'secret', '=', '"', "'", 'a', 'b1', '.', '-', '_', ' ', '\n', '&', '#', ';', ',', ')', '[REDACTED:x]', ':', '//', '://', '@', 'example.org', 'x.io', '/', '<', '%', '+', '2x', '1.', 'v2', 'com', 'Ab'];
+const PIECES = ['KEY', 'key', 'Token', 'PASSWORD', 'secret', '=', '"', "'", 'a', 'b1', '.', '-', '_', ' ', '\n', '&', '#', ';', ',', ')', '[REDACTED:x]', ':', '//', '://', '@', 'example.org', 'x.io', '/', '<', '%', '+', '2x', '1.', 'v2', 'com', 'Ab', '?', '\\'];
 
 function randomTexts(count, seed) {
   let x = seed;
@@ -408,22 +452,136 @@ function oldSpans(re, group, text) {
   return spans;
 }
 
+// The spans one built-in pattern finds, as scrub() collects them.
 function newSpans(id, text) {
   const p = BUILT_IN_PATTERNS.find((x) => x.id === id);
-  if (p.find) return p.find(text);
-  const r = new RegExp(p.re.source, p.re.flags);
-  const spans = [];
-  let m;
-  while ((m = r.exec(text)) !== null) if (!p.reject(text, m.index)) spans.push([m.index, m.index + m[0].length]);
-  return spans;
+  if (p.find) return p.find(text).map(([a, b]) => [a, b]);
+  return oldSpans(p.re, p.group, text).map(([a, b]) => [a, b]);
 }
 
 test('secret-assignment scan finds the same values as the original expression', () => {
   for (const t of randomTexts(20000, 11)) assert.deepEqual(newSpans('secret-assignment', t), oldSpans(OLD_ASSIGNMENT, 2, t), JSON.stringify(t));
 });
 
-test('email check finds the same addresses as the reference expression', () => {
-  for (const t of randomTexts(20000, 23)) assert.deepEqual(newSpans('email', t), oldSpans(REFERENCE_EMAIL, 0, t), JSON.stringify(t));
+// ---- Reference classifiers written from the grammar, not from the implementation ----
+// These follow the words of hooks/scrub/README.md ("The accepted URL-credential grammar"
+// and "The accepted email grammar") one rule at a time, character by character, with no
+// regular expression and no code from scripts/scrub.mjs. The implementation must agree
+// with them exactly: a span the reference finds and the implementation misses is a
+// fail-open gap; a span only the implementation finds is a fail-safe disagreement, still
+// a mismatch between the grammar and the code.
+
+const isLetter = (c) => c !== undefined && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
+const isDigit = (c) => c !== undefined && c >= '0' && c <= '9';
+const isLocalChar = (c) => isLetter(c) || isDigit(c) || (c !== undefined && '._%+-'.includes(c));
+const isLabelChar = (c) => isLetter(c) || isDigit(c) || c === '-';
+const isWhitespace = (c) => c !== undefined && c.trim() === '';
+const ENDS_USERINFO = ['/', '@', '"', "'", '<', '>'];
+
+// URL credentials: after "://", the userinfo runs to the first whitespace, "/", "@",
+// quote, "<" or ">". It is a credential when that character is "@" and the userinfo is
+// user ":" password, split at its first ":", the user possibly empty and the password
+// not empty. Returns each userinfo span, the "@" after it, and whether the userinfo is
+// clean (no "?" or "#").
+function refUrlCredentials(text) {
+  const out = [];
+  for (let p = text.indexOf('://'); p !== -1; p = text.indexOf('://', p + 1)) {
+    const from = p + 3;
+    let k = from;
+    while (k < text.length && !isWhitespace(text[k]) && !ENDS_USERINFO.includes(text[k])) k++;
+    if (text[k] !== '@') continue;
+    const info = text.slice(from, k);
+    const colon = info.indexOf(':');
+    if (colon === -1 || colon === info.length - 1) continue;
+    out.push({ span: [from, k], at: k, clean: !info.includes('?') && !info.includes('#') });
+  }
+  return out;
+}
+
+// Email: for each "@", the local part is the whole run of local characters before it
+// (one or more), not preceded by "/"; the domain is the whole run of labels joined by
+// single dots after it, two or more labels, each starting with a letter, the last two or
+// more letters only; the run is not followed by "/"; and the "@" is not the one that
+// ends a clean URL credential.
+function refEmails(text) {
+  const credAts = new Set(refUrlCredentials(text).filter((c) => c.clean).map((c) => c.at));
+  const out = [];
+  for (let q = text.indexOf('@'); q !== -1; q = text.indexOf('@', q + 1)) {
+    let s = q;
+    while (s > 0 && isLocalChar(text[s - 1])) s--;
+    if (s === q || text[s - 1] === '/') continue;
+    const labels = [];
+    let e = q + 1;
+    for (;;) {
+      const b = e;
+      while (isLabelChar(text[e])) e++;
+      labels.push(text.slice(b, e));
+      if (text[e] === '.' && isLabelChar(text[e + 1])) e++;
+      else break;
+    }
+    if (labels.length < 2 || labels.some((l) => !isLetter(l[0]))) continue;
+    const tld = labels[labels.length - 1];
+    if (tld.length < 2 || ![...tld].every(isLetter)) continue;
+    if (text[e] === '/' || credAts.has(q)) continue;
+    out.push([s, e]);
+  }
+  return out;
+}
+
+// A generated set of addresses and near-misses: local parts x domains and near-misses
+// x what comes before (URLs with queries and fragments, CSV rows, paths, credentials)
+// x what comes after.
+const GEN_LOCALS = ['jane', 'jane.doe+test', 'j_d%x', 'a', 'x-y', 'Button', 'pw', '1'];
+const GEN_DOMAINS = [
+  'example.org', 'mail.example.co.uk', 'example.io', 'localhost', 'org', '2x.png', 'mail2.example.org', 'x.2x.org',
+  '-x.example.org', 'example.c0m', 'example.o', 'example.org1', 'example.org-x', '1.2.3.tgz', 'v2.tsx', '163.com',
+  'example.org.', 'example.org..x', 'example.org.5', 'ex_ample.org', 'a.b.c.d.ef', 'example.org/x', 'example.org@d.org',
+  'my-mail.example.org', 'EXAMPLE.ORG', 'e.org:22', 'example.net?x=1', 'a-.bc',
+];
+const GEN_BEFORE = [
+  '', ' ', '/', 'docs/', 'https://', 'https://example.net?email=', 'GET https://api.example.net?to=', 'https://example.net#',
+  'https://acme.example,', 'https://a.example;', 'https://a.example!', '(https://a.example)', 'redis://:', 'postgres://user:',
+  'https://user:p?x', 'https://example.net:8080?u=', 'https://example.net:8080/?u=', 'mailto:', 'email:', '"', "'", '<', '(',
+  'x', '.', '-', '@', 'a@', '\\', 'C:\\Users\\', 'k=', 'ssh://', 'x://a:b@', '%', 'u+', 'a@b.org,', 'x://:@',
+];
+const GEN_AFTER = ['', ' ', '.', '/', '/inbox', ',', ';', '>', '"', ':22', ':5432/app', '?x=1', '#f', '-', '1', 'x', '.x', '..', '@', '@d.org', '&x=1', ')', '\n', '_', '.5'];
+
+function* generated() {
+  for (const l of GEN_LOCALS) for (const d of GEN_DOMAINS) for (const b of GEN_BEFORE) for (const a of GEN_AFTER) yield `${b}${l}@${d}${a}`;
+}
+
+test('the grammar reference itself gives the expected answers on the boundary cases', () => {
+  const emails = (t) => refEmails(t).map(([a, b]) => t.slice(a, b));
+  assert.deepEqual(emails('https://example.net?email=jane@example.org'), ['jane@example.org']);
+  assert.deepEqual(emails('https://acme.example,jane@example.org'), ['jane@example.org']);
+  assert.deepEqual(emails('https://jane@example.org'), []);
+  assert.deepEqual(emails('postgres://u:pw@db.example.org'), []);
+  assert.deepEqual(emails('https://example.net:8080?u=jane@example.org'), ['jane@example.org']);
+  assert.deepEqual(emails('jane@example.org. and logo@2x.png, docs/jane@example.org'), ['jane@example.org']);
+  assert.deepEqual(refUrlCredentials('redis://:pw@cache').map((c) => c.span), [[8, 11]]);
+  assert.deepEqual(refUrlCredentials('https://jane:@example.org'), []);
+});
+
+test('email and url-credentials agree with the grammar reference on a generated set, with no fail-open case', () => {
+  let count = 0;
+  const failOpen = [];
+  const failSafe = [];
+  const key = (s) => s.join(',');
+  const check = (t) => {
+    count++;
+    for (const [id, want] of [['email', refEmails(t)], ['url-credentials', refUrlCredentials(t).map((c) => c.span)]]) {
+      const got = newSpans(id, t);
+      const gotKeys = new Set(got.map(key));
+      const wantKeys = new Set(want.map(key));
+      if (want.some((s) => !gotKeys.has(key(s)))) failOpen.push(`${id} ${JSON.stringify(t)}`);
+      if (got.some((s) => !wantKeys.has(key(s)))) failSafe.push(`${id} ${JSON.stringify(t)}`);
+    }
+  };
+  for (const t of generated()) check(t);
+  for (const t of randomTexts(20000, 23)) check(t);
+  assert.ok(count > 200000, `only ${count} strings`);
+  assert.deepEqual(failOpen.slice(0, 20), [], `${failOpen.length} fail-open disagreements`);
+  assert.deepEqual(failSafe.slice(0, 20), [], `${failSafe.length} fail-safe disagreements`);
 });
 
 // Timing: the limit is on CPU time, which a busy machine barely inflates. Linear runs
@@ -444,13 +602,15 @@ test('every pattern runs in linear time on 300 KB pathological lines', () => {
     'my-token-value-', 'key.', 'TOKEN-', 'a:', 'eyJa.', 'a.b@', '@a.', 'b.', 'KEY="', "KEY='", 'a=', 'x://a:b@', 'ghp_', 'xoxb-', 'sk-', 'AIza', '-----BEGIN ', 'Authorization: ',
     // email grammar shapes
     'a@b.', 'a@b1.', 'a@b.c/', 'x@a', 'a@a.a.a', 'a@2x.', 'ab.', 'a-',
+    // url-credentials with an empty user, and addresses after a URL
+    'x://:', 'x://:a', '://', 'x://a?b:c', 'https://a.b?e=a@b.cd&', 'x://:a@b.cd', 'a@b.cd@', '@b.cd',
   ];
   for (const shape of shapes) {
     const t = timed(() => scrub(fill(shape)));
     assert.ok(t.cpu < 250, `${JSON.stringify(shape)}: ${t.cpu.toFixed(0)} ms CPU`);
     if (STRICT_TIMING) assert.ok(t.wall < 250, `${JSON.stringify(shape)}: ${t.wall.toFixed(0)} ms wall`);
   }
-  for (const long of [`jane@${fill('b')}`, `jane@a.${fill('b')}1`, `${fill('a')}@example.org`]) {
+  for (const long of [`jane@${fill('b')}`, `jane@a.${fill('b')}1`, `${fill('a')}@example.org`, `x://${fill('a')}`, `x://:${fill('a')}`, `x://${fill('a:')}@b.cd`, `https://a.b?e=${fill('a')}@example.org`]) {
     const t = timed(() => scrub(long));
     assert.ok(t.cpu < 250, `long run: ${t.cpu.toFixed(0)} ms CPU`);
   }
