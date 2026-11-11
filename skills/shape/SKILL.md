@@ -46,10 +46,11 @@ done. The script decides, not you, so a near miss is never guessed into a refere
 5. **Interview, one question at a time,** each with your recommended answer and why
    (interview.md, "How to ask"), and wait for the answer before the next. Several
    questions at once get half-answered, and the unanswered half gets decided silently.
-6. **Draft the design note** (interview.md, "Design note") in the staging work folder,
-   not yet in the docs, so nothing is published before approval.
-7. **Draft the decision entries** (interview.md, "Decisions"), one per decision made
-   or accepted in the interview.
+6. **Make the staging folder and draft the design note there** (commands.md, "Staging
+   folder"; interview.md, "Design note"), not yet in the docs, so nothing is published
+   before approval.
+7. **Draft the decision entries** (interview.md, "Decisions for the decision log"), one
+   per decision made or accepted in the interview, next to the note.
 8. **Plan the tickets** from [brief-template.md](brief-template.md):
    - waves: 0 foundations (contracts, shared types, schema, shared UI parts), 1
      parallel work against them, 2 one integration and polish ticket;
@@ -62,7 +63,7 @@ done. The script decides, not you, so a near miss is never guessed into a refere
    - every brief field, each "done when" item checkable or a taste item, and an
      accepted-grammar item on any ticket that parses or matches input;
    - size `S`, `M` or `L`; split anything bigger, or it ends half done.
-9. **Stage the plan** as plain-files tickets in a new temporary folder (commands.md,
+9. **Stage the plan** as plain-files tickets in the staging folder (commands.md,
    "Staging folder"): the parent first with the parent-ticket option, then each child
    after its blockers. Never hand-write a ticket file: the script writes the
    frontmatter, quoting titles with commas, colons or quotes.
