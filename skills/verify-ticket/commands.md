@@ -26,11 +26,15 @@ git status --porcelain        # must print nothing: no local changes
 - The commit is unknown: run `git fetch origin` once and check again; still unknown is
   a stop.
 - `HEAD` is not `COMMIT`, or not detached: run `git checkout --detach <COMMIT>` once in
-  your own checkout. If that is refused (the verifier-cant-edit hook blocks every
-  changing git command) or the tree has local changes, stop and ask the launcher for a
-  checkout detached at `COMMIT`, such as
-  `git worktree add --detach <folder> <COMMIT>`. The evidence folder the hook lets you
-  write is named after `HEAD`, so evidence from any other checkout is refused anyway.
+  your own checkout. If that is refused or the tree has local changes, stop and ask the
+  launcher for a checkout detached at `COMMIT`, such as
+  `git worktree add --detach <folder> <COMMIT>`, so that every check runs on the commit
+  that would merge.
+<!-- cc:begin -->
+- The verifier-cant-edit hook blocks every changing git command, `git checkout`
+  included, and lets you write only the evidence folder named after `HEAD`, so evidence
+  from any other checkout is refused anyway.
+<!-- cc:end -->
 - Ticket state comes from the `get <ID>` verb, never from reading a ticket file, so that
   a tracker other than plain files works the same.
 
@@ -41,9 +45,13 @@ PRE context                          # JSON: run_folder, verify_skill_abs, verif
 PRE stamp <verify_skill_abs>         # only when verify_installed is true
 ```
 
-`context` reads the project settings the same way make-verifier and the agent hooks
-do (`.stax/config.yml`, else `<config dir>/stax/projects/<project>.yml`). A settings file
-that does not parse stops it with the file and line: stop and report that line.
+`context` reads the project settings the same way make-verifier does, so that the run
+folder and verify skill match what every other stax step uses. A settings file that does
+not parse stops it with the file and line: stop and report that line.
+<!-- cc:begin -->
+The settings are `.stax/config.yml`, else `<claude config dir>/stax/projects/<project>.yml`
+(`$CLAUDE_CONFIG_DIR`, else `~/.claude`); the agent hooks read the same files.
+<!-- cc:end -->
 
 ## Step 3: round, base and evidence folder
 

@@ -16,7 +16,10 @@
 //       "stamp: outdated: ..." (exit 0 either way); exit 1 when stax itself can't be read.
 //
 // Accepted grammar (whole argument, nothing trimmed):
-//   ticket id   ID_RE  = /^[A-Za-z0-9_-]+$/   (docs/contracts/tickets.md, Frontmatter `id`)
+//   ticket id   ID_RE  = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+//               the ids that both docs/contracts/tickets.md (/^[A-Za-z0-9_-]+$/) and
+//               scripts/evidence.mjs (/^[A-Za-z0-9][A-Za-z0-9._-]*$/) accept, so that an id
+//               accepted here is never refused when the evidence folder is created
 //   commit      SHA_RE = /^[0-9a-f]{40}$/     (full lowercase SHA, as git rev-parse prints it)
 
 import fs from 'node:fs';
@@ -34,17 +37,28 @@ import {
   PLUGIN_JSON,
 } from '../../make-verifier/scripts/render.mjs';
 
-export const ID_RE = /^[A-Za-z0-9_-]+$/;
+export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
 export const USAGE =
   'usage: verify-ticket <ticket id> <full 40-character lowercase commit SHA>, for example: verify-ticket ACME-12 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
+
+/**
+ * A rejected value as the one-line message shows it: every character outside printable
+ * ASCII becomes \u{hex}, and the result is cut at 60 characters, so that no input can
+ * spread the message over several lines.
+ */
+export function shown(v) {
+  const text = typeof v === 'string' ? v : String(v);
+  const safe = [...text].map((c) => (/^[\x20-\x7e]$/.test(c) ? c : `\\u{${c.codePointAt(0).toString(16)}}`)).join('');
+  return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
+}
 
 /** Checks the two launch inputs against the accepted grammar. Returns null when accepted, else the reason. */
 export function checkInputs(args) {
   if (!Array.isArray(args) || args.length !== 2) return `expected exactly 2 inputs, got ${Array.isArray(args) ? args.length : 0}`;
   const [id, sha] = args;
-  if (typeof id !== 'string' || !ID_RE.test(id)) return `"${id}" is not a ticket id (letters, digits, "_" and "-" only)`;
-  if (typeof sha !== 'string' || !SHA_RE.test(sha)) return `"${sha}" is not a full 40-character lowercase commit SHA`;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return `"${shown(id)}" is not a ticket id (a letter or digit, then letters, digits, "_" and "-")`;
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) return `"${shown(sha)}" is not a full 40-character lowercase commit SHA`;
   return null;
 }
 

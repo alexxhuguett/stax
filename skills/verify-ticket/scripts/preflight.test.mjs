@@ -32,15 +32,37 @@ test('one invalid input stops with a one-line usage message and no output', () =
   assert.match(lines[0], /^verify-ticket: .*not a full 40-character lowercase commit SHA; nothing was done\. usage: /);
 });
 
+test('the usage message is one line whatever the rejected input holds', () => {
+  const nasty = ['T21\n', '\nT21', 'T21\r\nx', 'T\u2028x', 'T\u2029x', 'T\u0085x', 'T\tx', 'T\u001b[2Jx', `${'x'.repeat(500)}!`, '\n'.repeat(50)];
+  for (const v of nasty) {
+    for (const args of [[v, SHA], ['T21', v]]) {
+      const r = run('inputs', ...args);
+      assert.equal(r.status, 2, JSON.stringify(args));
+      assert.equal(r.stdout, '');
+      assert.ok(r.stderr.endsWith('\n'), JSON.stringify(args));
+      const body = r.stderr.slice(0, -1);
+      assert.doesNotMatch(body, /[\n\r\u2028\u2029\u0085]/, JSON.stringify(args));
+      assert.ok(body.length < 400, `message too long for ${JSON.stringify(args)}`);
+    }
+  }
+});
+
+test('ids the evidence script would refuse are refused here too', () => {
+  for (const id of ['_T21', '-T21', 'T.21']) assert.notEqual(checkInputs([id, SHA]), null, id);
+  assert.equal(checkInputs(['T21', SHA]), null);
+});
+
 // Reference matchers written from the grammar in the brief, character by character,
 // independent of the regexes in the script.
-const ID_CHARS = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-');
+// The id grammar is what both tickets.md and evidence.mjs accept: a letter or digit first.
+const ALNUM = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789');
+const ID_CHARS = new Set([...ALNUM, '_', '-']);
 const HEX = new Set('0123456789abcdef');
-const refId = (s) => s.length > 0 && [...s].every((c) => ID_CHARS.has(c));
+const refId = (s) => s.length > 0 && ALNUM.has(s[0]) && [...s].every((c) => ID_CHARS.has(c));
 const refSha = (s) => s.length === 40 && [...s].every((c) => HEX.has(c));
 
 function candidates() {
-  const probes = ['', ' ', '\t', '\n', ' ', '​', ' ', '.', '/', ':', '#', '@', 'é', 'A', 'z', '0', '9', '_', '-', 'F', 'g', 'G'];
+  const probes = ['', ' ', '\t', '\n', '\u00a0', '\u200b', '\u2028', '.', '/', ':', '#', '@', 'é', 'A', 'z', '0', '9', '_', '-', 'F', 'g', 'G'];
   const ids = ['ACME-12', 'T21', '34', '_', '-', 'a_b-C9'];
   const shas = [SHA, SHA.toUpperCase(), SHA.slice(0, 39), `${SHA}0`, SHA.slice(0, 7)];
   for (const p of probes) {

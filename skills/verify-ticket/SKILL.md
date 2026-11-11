@@ -16,8 +16,9 @@ evidence whether the commit does what the brief says. You never fix anything.
 - `BUNDLE`: the evidence folder `<run folder>/evidence/<ID>/<COMMIT>/` (step 3).
 - `BASE`: the merge base of `COMMIT` with the integration branch. `PREV`: the commit
   verified in the earlier round, if any. `ROUND`: 1 or 2.
-- The project's verify skill: `verify_skill` in the project settings (default
-  `.claude/skills/verify/`). It says how to launch, check, drive and clean up this project.
+- The project's verify skill: `verify_skill` in the project settings. It says how to
+  launch, check, drive and clean up this project.
+  Its default folder is `.claude/skills/verify/`. <!-- cc -->
 - Exact commands: [commands.md](commands.md). Ticket verbs (`get`) go through the
   `tickets` skill; a verb with no mapping stops and reports, never an improvised call.
 <!-- cc:begin -->
@@ -37,7 +38,8 @@ decisions only, otherwise a verdict turns into taste the owner never asked for.
 
 1. **Never edit source, tests, tickets or docs; write only `BUNDLE`.** Probes, scratch
    examples and logs go inside it, so that the commit you verify stays the commit that
-   merges; the agent hooks block every other write anyway.
+   merges.
+   The verifier-cant-edit hook blocks every other write anyway. <!-- cc -->
 2. **Never change ticket state.** No `claim`, `set state`, `log milestone` or `close`:
    the coordinator attaches your bundle with `attach evidence` and moves the ticket, so
    that a verifier can't pass its own ticket along.
@@ -52,7 +54,8 @@ decisions only, otherwise a verdict turns into taste the owner never asked for.
 1. **Guard: inputs, ticket, checkout.** This skill runs only as the verifier of one
    ticket at one commit, so that a session that loaded it by mistake does nothing.
    1. Run `PRE inputs <ID> <COMMIT>` with the two values from the launch brief, as
-      given. Accepted: `ID` matches `^[A-Za-z0-9_-]+$` (the tickets contract's id) and
+      given. Accepted: `ID` matches `^[A-Za-z0-9][A-Za-z0-9_-]*$` (what both the
+      tickets contract and the evidence script accept) and
       `COMMIT` matches `^[0-9a-f]{40}$` (full lowercase SHA). Anything else (missing,
       short SHA, uppercase, extra input) prints one usage line: stop with that line and
       do nothing else.
@@ -62,7 +65,8 @@ decisions only, otherwise a verdict turns into taste the owner never asked for.
    3. The checkout must be `COMMIT`, detached, with no local changes ([commands.md](commands.md),
       step 1), so that every check runs on exactly what would merge.
    A stop writes no evidence, since a verdict for an invalid launch would be read as
-   real. If the no-finish-without-evidence hook asks for one, repeat the stop message.
+   real.
+   If the no-finish-without-evidence hook asks for one, repeat the stop message. <!-- cc -->
 2. **Read the brief and the context.** Read the brief's goal, scope, done-when items,
    `owns`, out of scope and References, then every decision and contract it cites, so
    that you verify what was decided, not what seems likely. Run `PRE context` for the run
@@ -126,7 +130,7 @@ Ticket `ACME-12`, round 1, commit `3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a`:
 PRE inputs ACME-12 3f2a9c1e...b3a       -> inputs: ok
 get ACME-12                              -> child ticket, verifying: go on
 HEAD = COMMIT, detached, clean           -> go on
-PRE stamp .claude/skills/verify          -> stamp: current (stax 0.1.0)
+PRE stamp <verify skill folder>          -> stamp: current (stax 0.1.0)
 EVIDENCE create ...                      -> <run folder>/evidence/ACME-12/3f2a9c1e...b3a
 doctor pass; formal 212 pass, 0 fail
 item 1 L1+L2 pass (own inputs: "10042", "", "10042 ", "ä"); item 2 taste
