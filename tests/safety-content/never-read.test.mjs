@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { assertRuntime, measure, spawnTimed } from '../lib/timing.mjs';
 import { fileURLToPath } from 'node:url';
 import {
   handle,
@@ -235,11 +236,10 @@ test('the command-line entry allows with exit 0 and blocks with exit 2', () => {
 test('runtime: well under a second per call', () => {
   const d = deps();
   const p = payload('Bash', { command: `${'echo hello world && '.repeat(200)}cat src/a.js` });
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 100; i++) handle(p, d);
-  const perCallMs = Number(process.hrtime.bigint() - t0) / 1e6 / 100;
-  assert.ok(perCallMs < 50, `${perCallMs} ms per call`);
-  const s0 = Date.now();
-  spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('Read', { file_path: 'a.js' })), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(FIXTURES, 'domain-ok') } });
-  assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+  // CPU time, not wall time, so machine load cannot fail it (tests/lib/timing.mjs).
+  const m = measure(() => { for (let i = 0; i < 100; i++) handle(p, d); });
+  assertRuntime(m, 50, { calls: 100, what: 'per call' });
+  const r = spawnTimed(process.execPath, [HOOK], { input: JSON.stringify(payload('Read', { file_path: 'a.js' })), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(FIXTURES, 'domain-ok') } });
+  assert.equal(r.status, EXIT_ALLOW, r.stderr);
+  assertRuntime(r, 1000, { what: 'a whole process run' });
 });

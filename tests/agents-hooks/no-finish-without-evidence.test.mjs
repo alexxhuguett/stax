@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { assertRuntime, measure, spawnTimed } from '../lib/timing.mjs';
 import { handle } from '../../hooks/agents/no-finish-without-evidence.mjs';
 import { EXIT_ALLOW, EXIT_BLOCK } from '../../hooks/agents/constants.mjs';
-import { HOOKS, fixture, git, makeWorld, verdictText } from './helpers.mjs';
+import { HOOKS, fixture, git, makeWorld, timedGit, verdictText } from './helpers.mjs';
 
 const HOOK = path.join(HOOKS, 'no-finish-without-evidence.mjs');
 const worlds = [];
@@ -305,14 +306,17 @@ test('runtime: well under a second per call', () => {
   w.write(path.join(w.evidence(), 'verdict.md'), verdictText(w.head));
   for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(w.run, 'evidence', `ACME-${1000 + i}`, 'a'.repeat(40)), { recursive: true });
   const d = w.deps();
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 10; i++) {
-    handle(stop('ax:worker', w.repo), d);
-    handle(stop('ax:verifier', w.repo), d);
-  }
-  const perCallMs = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
-  assert.ok(perCallMs < 200, `${perCallMs} ms per call`);
-  const s0 = Date.now();
-  spawnSync(process.execPath, [HOOK], { input: JSON.stringify(stop('ax:worker', w.repo)), encoding: 'utf8', env: w.spawnEnv() });
-  assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+  // CPU time, not wall time, so machine load cannot fail it (tests/lib/timing.mjs); the
+  // hook's git calls are counted through timedGit.
+  const m = measure((add) => {
+    const dt = { ...d, git: timedGit(add, w.spawnEnv()) };
+    for (let i = 0; i < 10; i++) {
+      handle(stop('ax:worker', w.repo), dt);
+      handle(stop('ax:verifier', w.repo), dt);
+    }
+  });
+  assertRuntime(m, 200, { calls: 20, what: 'per call' });
+  const r = spawnTimed(process.execPath, [HOOK], { input: JSON.stringify(stop('ax:worker', w.repo)), encoding: 'utf8', env: w.spawnEnv() });
+  assert.equal(r.status, EXIT_ALLOW, r.stderr);
+  assertRuntime(r, 1000, { what: 'a whole process run' });
 });

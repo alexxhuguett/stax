@@ -5,6 +5,7 @@ import { handle, readRunState } from '../../hooks/session/session-start.mjs';
 import { runHandle } from '../../hooks/session/run.mjs';
 import { MAX_LINES } from '../../hooks/session/constants.mjs';
 import { fixture, io, makeWorld, spawnHook } from './helpers.mjs';
+import { assertRuntime } from '../lib/timing.mjs';
 
 const lines = (s) => (s === '' ? [] : s.replace(/\n$/, '').split('\n'));
 
@@ -162,5 +163,5 @@ test('spawned like Claude Code: context on stdout, well under a second', (t) => 
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /The run is paused/);
   assert.ok(lines(r.stdout).length <= MAX_LINES);
-  assert.ok(r.ms < 1000, `took ${r.ms} ms`);
+  assertRuntime(r, 1000, { what: 'a whole process run' });
 });

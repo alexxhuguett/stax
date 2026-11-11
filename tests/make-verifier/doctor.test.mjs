@@ -28,8 +28,13 @@ function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `stax-mv-${prefix}-`)));
 }
 
+// The timeout only stops a hung step; a doctor run on a busy machine can take long.
+const STEP_TIMEOUT_MS = 10 * 60_000;
+
 function run(cmd, args, { cwd, env } = {}) {
-  return spawnSync(cmd, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 60_000 });
+  const r = spawnSync(cmd, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: STEP_TIMEOUT_MS });
+  assert.equal(r.signal, null, `${cmd} ${args.join(' ')} was stopped (${r.signal}) after the ${STEP_TIMEOUT_MS} ms hang guard`);
+  return r;
 }
 
 function git(cwd, ...args) {

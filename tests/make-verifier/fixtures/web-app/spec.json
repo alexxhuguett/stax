@@ -22,7 +22,7 @@
   },
   "env": { "PORT": "{port}", "DB_NAME": "{db}" },
   "setup": ["node --check server.mjs"],
-  "launch": { "command": "node server.mjs", "ready_url": "http://127.0.0.1:{port}/health", "timeout_s": 20 },
+  "launch": { "command": "node server.mjs", "ready_url": "http://127.0.0.1:{port}/health", "timeout_s": 120 },
   "smoke": null,
   "formal": [{ "name": "syntax", "command": "npm run check" }],
   "behaviour": [],

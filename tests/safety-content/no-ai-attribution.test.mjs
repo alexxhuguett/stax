@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { assertRuntime, measure, spawnTimed } from '../lib/timing.mjs';
 import { fileURLToPath } from 'node:url';
 import {
   handle,
@@ -217,11 +218,10 @@ test('runtime: well under a second per call', () => {
   const body = `${'An ordinary line of a long pull request description. '.repeat(2000)}\nEnd.`;
   const p = payload('Bash', { command: `gh pr create --title x --body ${sh(body)}` });
   const d = deps();
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 20; i++) assert.equal(handle(p, d).decision, 'allow');
-  const perCallMs = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
-  assert.ok(perCallMs < 100, `${perCallMs} ms per call`);
-  const s0 = Date.now();
-  spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('Bash', { command: 'git commit -m x' })), encoding: 'utf8' });
-  assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+  // CPU time, not wall time, so machine load cannot fail it (tests/lib/timing.mjs).
+  const m = measure(() => { for (let i = 0; i < 20; i++) assert.equal(handle(p, d).decision, 'allow'); });
+  assertRuntime(m, 100, { calls: 20, what: 'per call' });
+  const r = spawnTimed(process.execPath, [HOOK], { input: JSON.stringify(payload('Bash', { command: 'git commit -m x' })), encoding: 'utf8' });
+  assert.equal(r.status, EXIT_ALLOW, r.stderr);
+  assertRuntime(r, 1000, { what: 'a whole process run' });
 });

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { spawnTimed } from '../lib/timing.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURES = path.join(here, 'fixtures');
@@ -86,6 +87,24 @@ export function makeWorld({ branch = 't/ACME-12-search-box' } = {}) {
     },
   };
   return world;
+}
+
+/**
+ * A deps.git that behaves like the one in deps() (output, or a throw on failure) and
+ * reports each call's CPU time to add(), for runtime budgets (tests/lib/timing.mjs).
+ */
+export function timedGit(add, env = GIT_ENV) {
+  return (args, cwd) => {
+    const r = spawnTimed('git', ['-C', cwd, ...args], { encoding: 'utf8', env });
+    add(r.cpuMs);
+    if (r.status !== 0) {
+      const err = new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      err.status = r.status;
+      err.stderr = r.stderr;
+      throw err;
+    }
+    return r.stdout;
+  };
 }
 
 export function verdictText(commit, edit = (t) => t) {

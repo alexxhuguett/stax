@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFrontmatter } from '../../scripts/lib/frontmatter.mjs';
 import { withLock, emitScalar, editFrontmatter } from '../../scripts/tickets-plain.mjs';
+import { clockArgs, clockEnv } from '../lib/clock.mjs';
+import { PERF, HANG_GUARD_MS } from '../lib/timing.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.resolve(here, '../../scripts/tickets-plain.mjs');
@@ -30,16 +32,25 @@ function runJson(dir, ...args) {
   return JSON.parse(r.stdout);
 }
 
-function runAsync(dir, ...args) {
+// Runs the script with an injected clock (tests/lib/clock.mjs), so the 5 s lock wait and
+// the 60 s lock age are measured on a clock that machine load cannot stretch. `clock` is
+// clockEnv's options plus `start: true` for "now, when the run is asked for"; null runs
+// on the real clock. Resolves to { status, stdout, stderr, clock: the clock's report }.
+function runClocked(scriptPath, dir, clock, ...args) {
+  const report = clock ? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'stax-clock-')), 'report.json') : null;
+  const env = clock ? { ...process.env, ...clockEnv({ ...clock, start: clock.start === true ? Date.now() : clock.start, report }) } : process.env;
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [script, '--dir', dir, ...args]);
+    const child = spawn(process.execPath, [...(clock ? clockArgs() : []), scriptPath, '--dir', dir, ...args], { env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
-    child.on('close', (status) => resolve({ status, stdout, stderr }));
+    child.on('close', (status) => resolve({ status, stdout, stderr, clock: report ? JSON.parse(fs.readFileSync(report, 'utf8')) : null }));
   });
 }
+// A lock held by a live writer: the clock starts when the lock is written and stands
+// still except for the script's own sleeps.
+const LIVE = { start: true, virtual: true };
 
 const read = (dir, id) => fs.readFileSync(path.join(dir, `${id}.md`), 'utf8');
 const data = (dir, id) => parseFrontmatter(read(dir, id)).data;
@@ -183,7 +194,9 @@ describe('claim', () => {
     for (let round = 0; round < 3; round++) {
       const dir = board();
       const holders = ['t/a', 't/b', 't/c', 't/d'];
-      const results = await Promise.all(holders.map((h) => runAsync(dir, 'claim', 'T10', '--holder', h)));
+      // On a clock 10 times slower than real time, so a loser waits up to 50 s of real
+      // time for the winner's lock: a busy machine pausing the winner cannot run it out.
+      const results = await Promise.all(holders.map((h) => runClocked(script, dir, { start: true, rate: 0.1 }, 'claim', 'T10', '--holder', h)));
       const winners = results.filter((r) => r.status === 0);
       assert.equal(winners.length, 1, results.map((r) => r.stderr).join('\n'));
       for (const r of results.filter((x) => x.status !== 0)) assert.match(r.stderr, /live claim held by t\/[a-d]/);
@@ -565,7 +578,7 @@ describe('lock file', () => {
     // Fresh content, old mtime: busy.
     fs.writeFileSync(lockOf(dir, 'T10'), `t/busy ${tsSec(Date.now())}\n`);
     fs.utimesSync(lockOf(dir, 'T10'), new Date(2000, 0, 1), new Date(2000, 0, 1));
-    const r = await runAsync(dir, 'claim', 'T10', '--holder', 't/x');
+    const r = await runClocked(script, dir, LIVE, 'claim', 'T10', '--holder', 't/x');
     assert.equal(r.status, 1);
     assert.match(r.stderr, /T10\.lock: lock busy after retry \(held by t\/busy since /);
   });
@@ -576,7 +589,7 @@ describe('lock file', () => {
     fs.utimesSync(lockOf(dir, 'T2'), new Date(2000, 0, 1), new Date(2000, 0, 1));
     assert.equal(run(dir, 'claim', 'T2', '--holder', 't/x').status, 0);
     fs.writeFileSync(lockOf(dir, 'T10'), 'garbage');
-    const r = await runAsync(dir, 'claim', 'T10', '--holder', 't/x');
+    const r = await runClocked(script, dir, LIVE, 'claim', 'T10', '--holder', 't/x');
     assert.equal(r.status, 1);
     assert.match(r.stderr, /T10\.lock: lock busy after retry \(malformed content "garbage"\)/);
   });
@@ -586,24 +599,45 @@ describe('lock file', () => {
     const stamp = tsSec(Date.now());
     fs.writeFileSync(lockOf(dir, 'T16'), `coordinator ${stamp}\n`);
     const before = read(dir, 'T16');
+    // On the injected clock: the retry window is exact, whatever the machine load.
+    const r = await runClocked(script, dir, LIVE, 'claim', 'T16', '--holder', 't/x');
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes(`T16.lock: lock busy after retry (held by coordinator since ${stamp})`), r.stderr);
+    const took = r.clock.elapsedMs;
+    assert.ok(took >= 4500 && took < 5500, `took ${took} ms on the clock`);
+    assert.ok(r.clock.sleeps.length >= 10 && r.clock.sleeps.every((s) => s === 200), `retried every 200 ms: ${r.clock.sleeps}`);
+    assert.equal(read(dir, 'T16'), before);
+    assert.equal(fs.readFileSync(lockOf(dir, 'T16'), 'utf8'), `coordinator ${stamp}\n`, 'a live lock is never touched');
+  });
+
+  test('a live lock, real time: the script really sleeps through the 5 s window', async () => {
+    const dir = board();
+    const stamp = tsSec(Date.now());
+    fs.writeFileSync(lockOf(dir, 'T16'), `coordinator ${stamp}\n`);
     const start = Date.now();
-    const r = await runAsync(dir, 'claim', 'T16', '--holder', 't/x');
+    // Real clock and real sleeps; only process start-up is left out of the lock's age.
+    const r = await runClocked(script, dir, { start: true }, 'claim', 'T16', '--holder', 't/x');
     const took = Date.now() - start;
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes(`T16.lock: lock busy after retry (held by coordinator since ${stamp})`), r.stderr);
-    assert.ok(took >= 4500 && took < 9000, `took ${took} ms`);
-    assert.equal(read(dir, 'T16'), before);
+    // Load only makes sleeps longer, so the lower bound holds on any machine; the upper
+    // bound is strict on an idle machine (STAX_PERF=1) and a hang guard otherwise.
+    assert.ok(r.clock.elapsedMs >= 4500 && took >= 4500, `took ${took} ms, ${r.clock.elapsedMs} ms inside the script`);
+    assert.ok(r.clock.sleeps.length >= 1 && r.clock.sleeps.every((s) => s === 200), `retried every 200 ms: ${r.clock.sleeps}`);
+    if (PERF) assert.ok(took < 9000, `took ${took} ms (STAX_PERF=1)`);
+    else assert.ok(r.clock.elapsedMs < HANG_GUARD_MS, `${r.clock.elapsedMs} ms inside the script, hang guard ${HANG_GUARD_MS} ms`);
     assert.equal(fs.readFileSync(lockOf(dir, 'T16'), 'utf8'), `coordinator ${stamp}\n`, 'a live lock is never touched');
   });
 
   test('a lock released during the retry window lets the write through', async () => {
     const dir = board();
     fs.writeFileSync(lockOf(dir, 'T7'), `coordinator ${tsSec(Date.now())}\n`);
-    const pending = runAsync(dir, 'claim', 'T7', '--holder', 't/x');
-    setTimeout(() => fs.rmSync(lockOf(dir, 'T7')), 700);
-    const r = await pending;
+    // The holder lets go 700 ms into the window, on the injected clock.
+    const r = await runClocked(script, dir, { ...LIVE, unlink: { atMs: 700, path: lockOf(dir, 'T7') } }, 'claim', 'T7', '--holder', 't/x');
     assert.equal(r.status, 0, r.stderr);
     assert.equal(data(dir, 'T7').claimed_by, 't/x');
+    assert.ok(r.clock.elapsedMs >= 700 && r.clock.elapsedMs < 5000, `waited ${r.clock.elapsedMs} ms on the clock`);
+    assert.ok(!fs.existsSync(lockOf(dir, 'T7')));
   });
 
   test('an abandoned lock replaced between the two reads is not removed', () => {
@@ -691,14 +725,6 @@ function runWith(scriptPath, dir, ...args) {
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-function runWithAsync(scriptPath, dir, ...args) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [scriptPath, '--dir', dir, ...args]);
-    let stderr = '';
-    child.stderr.on('data', (d) => { stderr += d; });
-    child.on('close', (status) => resolve({ status, stderr }));
-  });
-}
 
 describe('attach-evidence (scope 1)', () => {
   test('--help lists attach-evidence', () => {
@@ -801,7 +827,7 @@ describe('attach-evidence (scope 1)', () => {
     const b = bundle('T12');
     fs.writeFileSync(path.join(dir, 'T12.lock'), `coordinator ${tsSec(Date.now())}\n`);
     const before = read(dir, 'T12');
-    const r = await runWithAsync(tp, dir, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 't/X-live');
+    const r = await runClocked(tp, dir, LIVE, 'attach-evidence', 'T12', 'pass', '--verdict-file', b.file, '--bundle', b.pointer, '--actor', 't/X-live');
     assert.equal(r.status, 1);
     assert.match(r.stderr, /T12\.lock: lock busy after retry/);
     assert.equal(read(dir, 'T12'), before);
@@ -965,12 +991,12 @@ describe('lock busy on every writing verb (scope 7)', () => {
       ['close', 'T4', 'dropped', '--actor', 'owner'],
       ['release', 'T4', '--actor', 'coordinator'],
     ];
-    // In parallel, one board each, so the six 5-second waits overlap.
+    // In parallel, one board each, each on the injected clock so the lock stays live.
     const results = await Promise.all(writes.map(async (args) => {
       const dir = board();
       fs.writeFileSync(path.join(dir, 'T4.lock'), `coordinator ${tsSec(Date.now())}\n`);
       const before = read(dir, 'T4');
-      const r = await runAsync(dir, ...args);
+      const r = await runClocked(script, dir, LIVE, ...args);
       return { args, r, unchanged: read(dir, 'T4') === before };
     }));
     for (const { args, r, unchanged } of results) {

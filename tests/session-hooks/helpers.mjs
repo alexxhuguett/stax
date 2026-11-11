@@ -4,8 +4,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { spawnTimed } from '../lib/timing.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURES = path.join(here, 'fixtures');
@@ -118,16 +119,17 @@ export function makeWorld() {
   return world;
 }
 
-/** Spawns a hook the way Claude Code does: payload JSON on stdin. */
+/**
+ * Spawns a hook the way Claude Code does: payload JSON on stdin. wallMs and cpuMs (CPU
+ * time of the hook and its children) are for runtime budgets (tests/lib/timing.mjs).
+ */
 export function spawnHook(name, input, env, runFile = RUN) {
-  const t0 = process.hrtime.bigint();
-  const r = spawnSync(process.execPath, [runFile, ...(name === undefined ? [] : [name])], {
+  const r = spawnTimed(process.execPath, [runFile, ...(name === undefined ? [] : [name])], {
     input: typeof input === 'string' ? input : JSON.stringify(input),
     encoding: 'utf8',
     env: { ...process.env, ...env },
   });
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  return { code: r.status, stdout: r.stdout, stderr: r.stderr, ms };
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, wallMs: r.wallMs, cpuMs: r.cpuMs };
 }
 
 /** Collects what a hook writes, for runHandle. */

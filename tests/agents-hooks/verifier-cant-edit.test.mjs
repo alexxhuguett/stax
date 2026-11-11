@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { assertRuntime, measure, spawnTimed } from '../lib/timing.mjs';
 import { handle } from '../../hooks/agents/verifier-cant-edit.mjs';
 import { EXIT_ALLOW, EXIT_BLOCK } from '../../hooks/agents/constants.mjs';
-import { HOOKS, makeWorld } from './helpers.mjs';
+import { HOOKS, makeWorld, timedGit } from './helpers.mjs';
 
 const HOOK = path.join(HOOKS, 'verifier-cant-edit.mjs');
 const w = makeWorld();
@@ -353,11 +354,14 @@ test('the command-line entry allows with exit 0 and blocks with exit 2', () => {
 test('runtime: well under a second per call', () => {
   const d = w.deps();
   const p = payload('ax:verifier', 'Bash', { command: `${'git status && npm test 2>&1 | grep -v x && '.repeat(100)}npm test > ${w.evidence()}/logs/formal.txt` });
-  const t0 = process.hrtime.bigint();
-  for (let i = 0; i < 20; i++) handle(p, d);
-  const perCallMs = Number(process.hrtime.bigint() - t0) / 1e6 / 20;
-  assert.ok(perCallMs < 100, `${perCallMs} ms per call`);
-  const s0 = Date.now();
-  spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('ax:verifier', 'Write', { file_path: SRC() })), encoding: 'utf8', env: w.spawnEnv() });
-  assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+  // CPU time, not wall time, so machine load cannot fail it (tests/lib/timing.mjs); the
+  // hook's git calls are counted through timedGit.
+  const m = measure((add) => {
+    const dt = { ...d, git: timedGit(add, w.spawnEnv()) };
+    for (let i = 0; i < 20; i++) handle(p, dt);
+  });
+  assertRuntime(m, 100, { calls: 20, what: 'per call' });
+  const r = spawnTimed(process.execPath, [HOOK], { input: JSON.stringify(payload('ax:verifier', 'Write', { file_path: SRC() })), encoding: 'utf8', env: w.spawnEnv() });
+  assert.equal(r.status, EXIT_BLOCK, r.stderr);
+  assertRuntime(r, 1000, { what: 'a whole process run' });
 });

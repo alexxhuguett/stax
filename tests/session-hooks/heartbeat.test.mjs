@@ -6,6 +6,7 @@ import { candidateIds, defaultDeps, handle, workerTranscript } from '../../hooks
 import { runHandle } from '../../hooks/session/run.mjs';
 import { RATE_WINDOW_MS } from '../../hooks/session/constants.mjs';
 import { AGENT_ID, BRANCH, SESSION, io, makeWorld, spawnHook } from './helpers.mjs';
+import { assertRuntime } from '../lib/timing.mjs';
 
 const realRun = defaultDeps().runScript;
 
@@ -239,13 +240,13 @@ test('spawned like Claude Code: renews the lease, then a second call is rate-lim
   assert.equal(first.code, 0, first.stderr);
   assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /Budget reached for ACME-12/);
   assert.ok(Date.parse(leaseOf(w.readTicket())) > Date.now());
-  assert.ok(first.ms < 1000, `took ${first.ms} ms`);
+  assertRuntime(first, 1000, { what: 'the first call' });
   const before = w.readTicket();
   const second = spawnHook('heartbeat', w.workerPayload(), env);
   assert.equal(second.code, 0);
   assert.equal(second.stdout, '');
   assert.equal(w.readTicket(), before);
-  assert.ok(second.ms < 500, `took ${second.ms} ms`);
+  assertRuntime(second, 500, { what: 'the rate-limited call' });
   const other = spawnHook('heartbeat', { ...w.workerPayload(), agent_type: 'ax:verifier' }, env);
   assert.equal(other.code, 0);
   assert.equal(other.stdout, '');
