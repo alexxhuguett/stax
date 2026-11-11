@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // never-read: blocks Read, Grep, Glob and Bash calls that touch a file matching the
-// domain's never_read patterns. Rules and limits: hooks/safety-content/README.md.
+// domain's never_read patterns, and Bash commands that print a stored credential
+// (credential-print.mjs). Rules and limits: hooks/safety-content/README.md.
 //
 // Event: PreToolUse. Matcher: Read|Grep|Glob|Bash.
 
@@ -9,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../scripts/lib/yaml.mjs';
+import { findCredentialPrint } from './credential-print.mjs';
 import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
 import { runHook } from './run.mjs';
 
@@ -193,7 +195,15 @@ export function handle(payload, deps) {
     raws = [path.posix.isAbsolute(pattern) ? pattern : path.posix.join(p !== null ? p : cwd, pattern)];
     if (p !== null) raws.push(p);
   } else {
-    raws = commandWords(requiredString(input, f.command, tool), home);
+    const command = requiredString(input, f.command, tool);
+    const printed = findCredentialPrint(command);
+    if (printed) {
+      return {
+        decision: 'block',
+        reason: `Bash would print a stored credential into the transcript (${printed.form}: "${printed.text}"). Agents never print credentials; check that you are signed in without showing the token (for example \`gh auth status\`), or ask the engineer.`,
+      };
+    }
+    raws = commandWords(command, home);
   }
 
   const hit = firstMatch(raws, cwd, home, regexes);

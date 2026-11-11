@@ -1,7 +1,7 @@
 # Safety hooks: content
 
-Two safety hooks (P4, W12): **never-read** keeps agents away from secret files, and
-**no-ai-attribution** keeps AI attribution out of commit, pull request and issue text.
+Two safety hooks (P4, W12): **never-read** keeps agents away from secret files and from
+shell commands that print a stored credential, and **no-ai-attribution** keeps AI attribution out of commit, pull request and issue text.
 
 **These hooks are guardrails, not a sandbox.** They match text: paths in tool input and
 the raw text of shell commands. They stop the ordinary ways an agent reaches a secret or
@@ -28,7 +28,8 @@ anchored to keep tools such as `BashOutput` out.
 - **Fail closed.** Invalid JSON, a missing or wrong-typed field, an unreadable file or any
   other error blocks with exit 2 and says why. No flag or variable turns a hook off.
 - Each file exports `handle(payload, deps)`; `run.mjs` is the shared entry and
-  `constants.mjs` holds the exit codes and payload field names.
+  `constants.mjs` holds the exit codes and payload field names. `credential-print.mjs` is
+  not a hook of its own: never-read calls it on every Bash command.
 
 ## never-read
 
@@ -58,6 +59,46 @@ A tool glob is also tried with its wildcards removed, so `.env*` is caught by `*
 The Bash check is a split, not a parse: a command that a shell parser would reject is
 never blocked for that reason, only when one of its words matches a pattern. The flip
 side: any command that names a secret path is blocked, even `git commit -m 'remove .env'`.
+
+### Credential-printing commands
+
+never-read also blocks a Bash command that would print a stored credential (a token, a
+password, a credential helper's answer) into the transcript, where it would end up in
+logs and evidence. This list is the **accepted grammar**: each form below is blocked, and
+each near-miss is allowed; a form not on the list is not caught (see "Limits").
+
+**How a command is read.** The raw text is cut into simple commands at `&&`, `||`, `;`,
+`|`, `&`, newlines, `(`, `)`, `{`, `}`, backticks and `$(`, so a form inside a pipeline,
+a list or a command substitution is found. Quotes and backslashes are dropped from each
+word. Before the command name, `VAR=value` assignments and `sudo`, `command`, `exec`,
+`nohup`, `time`, `builtin`, `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!` are
+skipped. The command name is matched by its last path part (`/opt/homebrew/bin/gh` is
+`gh`). A word such as `gh` that is only an argument (`echo "gh auth token"`) is not a
+command.
+
+| # | Blocked | Allowed near-misses |
+|---|---|---|
+| 1 | `gh auth status` with `--show-token`, `--show-token=<anything but false>`, or `-t` alone or in a cluster of short flags before `h` (`-at`) | `gh auth status`, `gh auth status -h <host>`, `--show-token=false`, `gh auth login`, `gh auth refresh`, `gh issue create -t ...` |
+| 2 | `gh auth token`, with any options | `gh auth token --help`; any gh form with `--help` |
+| 3 | `git credential fill`; `git credential-<helper> get` (`credential-osxkeychain`, `credential-store`, `credential-manager`, ...); git global options (`-C`, `-c`, `--git-dir`, ...) may come first | `git credential approve`, `git credential reject`, `git credential-cache exit`, `--help` |
+| 4 | `git config` reading a credential key: `credential` or `credential.*` (URL-scoped ones such as `credential.https://example.org.username` included) or any key ending in `.extraheader` (where CI keeps an `Authorization` header), by `--get`, `--get-all`, `--get-urlmatch`, `get` (with `--all`, `--url`), or the one-argument form `git config <key>`; `--get-urlmatch http <url>`; `--get-regexp` / `get --regexp` whose pattern matches a credential or extraheader key, is missing, or is not a valid pattern; `git config --list`, `-l` and `git config list`, which print every key | writing or unsetting those keys (`git config credential.helper store`, `--unset`, `set`, `unset`); reading other keys (`user.name`, `remote.origin.url`); `--get-regexp '^user\.'`; `--help` |
+| 5 | `printenv` naming a secret variable; bare `printenv` and bare `env` (options and `VAR=value` only, no command), which print every variable | `printenv HOME`, `printenv TOKENIZER_PATH`, `env FOO=bar npm test` and `env -u GH_TOKEN npm test` (the command after `env` is checked itself), `--help`, `--version` |
+
+**Secret variable names.** A name is secret when one of its `_`-separated parts, in any
+letter case, is one of `TOKEN`, `TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWORDS`,
+`PASSWD`, `PASS`, `PASSPHRASE`, `CREDENTIAL`, `CREDENTIALS`, `CREDS`, `KEY`, `KEYS`,
+`APIKEY`, `PAT`, `DSN` (`SECRET_NAME_PARTS` in `credential-print.mjs`). So `GH_TOKEN`,
+`AWS_SECRET_ACCESS_KEY` and `DB_PASSWORD` are secret; `TOKENIZER_PATH`, `KEYBOARD_LAYOUT`
+and `SECRETARY` are not. The domain settings have no list of secret variable names yet,
+so this built-in rule applies in every domain.
+
+**Limits.** Not on the list, so not caught: `echo $GH_TOKEN` and other shell expansions
+of a secret variable; `export -p`, `set`, `declare -x`; `git remote -v`,
+`git remote get-url` and `git config --get remote.<name>.url` (a token embedded in a
+remote URL is printed; keep tokens out of remote URLs and use a credential helper);
+reading a credential helper's store file directly (list it in `never_read`); `gh api`
+calls that echo a token; scripts that print a credential. The real boundary is a scoped
+credential per domain (decision 2026-11-11, T14).
 
 ## no-ai-attribution
 
