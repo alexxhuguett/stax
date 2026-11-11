@@ -102,9 +102,11 @@ The script applies these; they are here so you can explain a line if asked.
   future (clock skew up to 2 minutes is allowed; beyond it, it is not a real heartbeat).
   Flagged under Needs you with the reason. The coordinator decides whether to restart or
   release it.
-- **Unreadable:** a ticket whose `get` failed for a reason other than "not found". A
-  parent's roll-up reads every child its Children section names and counts and lists an
-  unreadable one, never drops it.
+- **Unreadable:** a ticket whose `get` failed. A parent's roll-up counts every child its
+  `## Children` section names (ids and same-prefix en-dash ranges, the grammar `/ax:ship`
+  uses), whatever the child's own `parent` field says. A mismatched parent field, a
+  child with no ticket, an unreadable child and a Children line outside the grammar are
+  each flagged under Needs you, never dropped.
 - **In progress with no claim:** set by hand outside the tickets script; nobody holds it.
   Flagged under Needs you.
 - **Verifying:** the verifier's launch time is the last `verifying` run-log line for that

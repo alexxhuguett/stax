@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  parseScope, parseRunLog, dfyRule, decidedForYou, liveness, childrenIds, digestFiles, show, waitsFor, readBudget,
+  parseScope, parseRunLog, dfyRule, decidedForYou, liveness, parseChildren, digestFiles, show, waitsFor, readBudget,
   NOT_RUNNING_MS, USAGE,
 } from './status.mjs';
 
@@ -194,8 +194,28 @@ test('a claimed ticket with no heartbeat for over 10 minutes is claimed, not run
 // ---------------------------------------------------------------------------
 // Helpers
 
-test('children: ids and en-dash ranges, other words ignored', () => {
-  assert.deepEqual(childrenIds('## Goal\nx\n## Children\nWave 0: T00, T01. Wave 1: T10–T12.\n## Done when\nT99'), ['0', 'T00', 'T01', '1', 'T10', 'T11', 'T12']);
+test('children: the accepted grammar, ids and same-prefix en-dash ranges only', () => {
+  assert.deepEqual(parseChildren('## Goal\nx\n## Children\nWave 0: T00, T01. Wave 1: T10–T12.\n## Done when\nT99'),
+    { ids: ['T00', 'T01', 'T10', 'T11', 'T12'], errors: [] });
+  assert.deepEqual(parseChildren('## Children\nACME-11, ACME-12.\n\nWave 2: ACME-1–ACME-3\n').ids, ['ACME-11', 'ACME-12', 'ACME-1', 'ACME-2', 'ACME-3']);
+});
+
+test('children: anything outside the grammar is an error, never skipped', () => {
+  const r = parseChildren([
+    '## Children', 'Wave 1: C1, C2.', 'Wave 2: C10—C12.', 'C10 to C12', '- C13', 'Some prose here.', 'Wave 3: C5–D7.', 'Wave 4: C9–C8.',
+    '## Children', 'C20',
+  ].join('\n'));
+  assert.deepEqual(r.ids, ['C1', 'C2']);
+  assert.deepEqual(r.errors, [
+    '## Children line 2: "Wave 2: C10\\u{2014}C12." is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children line 3: "C10 to C12" is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children line 4: "- C13" is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children line 5: "Some prose here." is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children line 6: "C5\\u{2013}D7" is not a range: the ends have different prefixes',
+    '## Children line 7: "C9\\u{2013}C8" is not a range: it runs backwards',
+    'a second "## Children" heading; a parent has exactly one',
+  ]);
+  assert.deepEqual(parseChildren('## Goal\nx\n'), { ids: [], errors: ['no "## Children" section'] });
 });
 
 test('waits for: open blockers grouped by state', () => {
@@ -387,4 +407,50 @@ test('decided-for-you near misses in spacing or separators are malformed, never 
     '2026-11-11T09:22Z started A9 round 3 (decided for you)',
   ].join('\n');
   assert.deepEqual(decidedForYou(text), [1, 2, 3, 4].map((n) => `- Malformed run-log line ${n}: does not match the decided-for-you pattern.`));
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 2: cases from the round-2 verifier's fixtures (evidence T37, f6d5b3d)
+
+test('every child the Children section names appears: a mismatched parent and a missing ticket are flagged', async () => {
+  const { opts, dir } = fixture();
+  fs.writeFileSync(path.join(dir, 'P2.md'), ticket('P2', { title: '"Parent two"', state: 'in progress', wave: 0, owns: [], blocked_by: [], size: 'M', risk: 'normal', taste: 'false' },
+    { body: '## Children\nWave 1: B1, B4, B5.\n' }));
+  fs.writeFileSync(path.join(dir, 'P9.md'), ticket('P9', { title: '"Parent nine"', state: 'in progress', wave: 0, owns: [], blocked_by: [], size: 'M', risk: 'normal', taste: 'false' },
+    { body: '## Children\nB5.\n' }));
+  fs.writeFileSync(path.join(dir, 'B1.md'), ticket('B1', child('Fine child', 'merged', { parent: 'P2' })));
+  fs.writeFileSync(path.join(dir, 'B5.md'), ticket('B5', child('Mismatched', 'blocked', { parent: 'P9', blocked_reason: '"parent field mismatch"' })));
+  const out = await show('P2', opts);
+  assert.match(out, /^P2 Parent two \(in progress\): 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+  assert.ok(out.includes('- B5 Mismatched: blocked. parent field mismatch.'));
+  assert.ok(out.includes('- B5 Mismatched: named in P2\'s Children, but its parent field is P9.'));
+  assert.ok(out.includes('- B4: named in P2\'s Children, but no such ticket.'));
+  assert.ok(!out.includes('Needs you: nothing'));
+});
+
+test('a Children line outside the grammar is flagged in the roll-up, and the valid lines still count', async () => {
+  const records = {
+    JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nWave 1: JA1.\nJA2 to JA4\n'),
+    JA1: rec('JA1', { state: 'approved' }),
+  };
+  const out = await show('JP2', fakeOpts(records));
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 1 done, 0 in flight, 1 left\./);
+  assert.ok(out.includes('- JP2 J JP2: ## Children line 2: "JA2 to JA4" is outside the accepted grammar (Wave N: id, id–id.); its children may be missing here.'));
+});
+
+test('an id is fetched once, so an unreadable child is listed and counted once', async () => {
+  const calls = [];
+  const records = {
+    JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nJA1, JA2, JX3.\n'),
+    JA1: rec('JA1', { state: 'approved', blocked_by: ['JX3', 'JA2'] }),
+    JA2: rec('JA2', { state: 'approved', blocked_by: ['JX3'] }),
+  };
+  const opts = fakeOpts(records, { JX3: 'permission denied reading JX3' });
+  const run = opts.run;
+  opts.run = (cmd) => { calls.push(cmd); return run(cmd); };
+  const out = await show('JP2', opts);
+  const gets = calls.filter((c) => c.startsWith('GET '));
+  assert.deepEqual(gets.toSorted(), [...new Set(gets)].toSorted());
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 3 done, 0 in flight, 2 left, 1 unreadable\./);
+  assert.equal(out.split('\n').filter((l) => l.startsWith('- JX3:')).length, 1);
 });
