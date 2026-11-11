@@ -695,3 +695,17 @@ pattern; a fail-safe failure can wait for a follow-up, a fail-open one cannot.
   worker's branch).
 **Why:** T20's verification found that a guard which claims lets a misfire with only a
 ticket id take work (fails open); keeping atomic claims in one place closes that.
+
+## 2026-11-11: Nobody pushes without a passing check (W8/W9 fix)
+1. **Nobody pushes any branch, the coordinator included, unless `node scripts/check.mjs`
+   passes locally first.**
+2. Made mechanical by a pre-push git hook that runs the check, installed by a setup
+   script, with a test (ticket T09). Until it lands, the check is run by hand before
+   every push.
+3. The parallel-safety check runs whenever tickets are added or changed; overlaps are
+   fixed before committing.
+4. CI runs only on `dev`, `main` and pull requests; ticket branches are already checked by
+   their verifier.
+**Why:** CI on `dev` failed 7 times, always from the coordinator's own ticket and docs
+commits ("the real work/tickets plan has no overlap inside any wave"), because `dev` was
+pushed without running the check.
