@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide } from './plan.mjs';
+import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide, conflictRounds } from './plan.mjs';
 
 const slots = (list, o) => rawSlots(readJson(JSON.stringify(list), 'test'), o);
 
@@ -212,6 +212,67 @@ test('a pass after a paused line starts nothing (command line, plain files)', ()
     assert.equal(run(['run', '--run-log', log]).stdout, 'run: paused\n');
     // A missing run log never reads as an active run.
     assert.equal(run([...args.slice(0, -1), path.join(dir, 'nope.md')]).status, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Merge-conflict rounds (merge-ticket "Conflicts", routes 2 and 4) relaunch through the same recount.
+test('a merge-conflict round is due until its worker is relaunched, and recounts like any relaunch', () => {
+  const log = [
+    '2026-11-11T10:00Z run-start P /ax:build P, limit 2',
+    '2026-11-11T11:00Z failed X merge conflict rebasing 1234567 onto 89abcde: src/x.ts',
+    '2026-11-11T11:01Z failed Y merge check fails rebasing 1234567 onto 89abcde: npm test',
+    '2026-11-11T11:02Z failed Z merge conflict rebasing 1234567 onto 89abcde: z.ts',
+    '2026-11-11T11:03Z started Z worker launched, merge-conflict round',
+    '2026-11-11T11:04Z failed W round 1: item 2',
+  ].join('\n') + '\n';
+  assert.deepEqual(conflictRounds(log), ['X', 'Y']);
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:58Z', owns: ['a/'] }),
+    T({ id: 'F', state: 'in progress', claimed_by: 't/F-f', heartbeat_at: '2026-11-11T11:58Z', owns: ['f/'] }),
+    T({ id: 'X', state: 'verifying', claimed_by: 't/X-x', heartbeat_at: '2026-11-11T11:00Z', owns: ['x/'] }),
+  ];
+  const tickets = readJson(JSON.stringify(list), 'test');
+  // At the limit the conflict round waits; the ticket stays verifying.
+  const full = decide(rawSlots(tickets, { parent: 'P', limit: 2, nowMs: NOW }), tickets, { run: runState(log), forId: 'X', runText: log });
+  assert.deepEqual(full.conflict_rounds, ['X']);
+  assert.equal(full.launch.ok, false);
+  assert.match(full.launch.why, /no free slot \(2 of 2 in use\)/);
+  // With a slot free it may relaunch.
+  const one = decide(rawSlots(tickets, { parent: 'P', limit: 3, nowMs: NOW }), tickets, { run: runState(log), forId: 'X', runText: log });
+  assert.equal(one.launch.ok, true);
+  // After a pause it waits, slot or not.
+  const paused = log + '2026-11-11T11:30Z paused - owner leaving\n';
+  const p = decide(rawSlots(tickets, { parent: 'P', limit: 3, nowMs: NOW }), tickets, { run: runState(paused), forId: 'X', runText: paused });
+  assert.equal(p.launch.ok, false);
+  assert.match(p.launch.why, /run is paused/);
+});
+
+test('the conflict round shows on the command line and two of them at the limit start one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-plan-'));
+  try {
+    const tickets = path.join(dir, 'tickets');
+    fs.mkdirSync(tickets);
+    const t = (id, extra) => `---\nid: ${id}\ntitle: ${id}\n${extra}wave: 1\nparent: P\nowns:\n  - ${id.toLowerCase()}/\nblocked_by: []\nsize: S\nrisk: normal\ntaste: false\n---\n# ${id}: ${id}\n`;
+    fs.writeFileSync(path.join(tickets, 'P.md'), '---\nid: P\ntitle: Parent\nstate: in progress\nwave: 0\nowns: []\nblocked_by: []\nsize: S\nrisk: normal\ntaste: false\n---\n# P: Parent\n');
+    fs.writeFileSync(path.join(tickets, 'A.md'), t('A', 'state: in progress\nclaimed_by: t/A-a\nclaimed_at: "2026-11-11T11:00Z"\nheartbeat_at: "2026-11-11T11:58Z"\nlease_until: "2026-11-11T12:58Z"\n'));
+    fs.writeFileSync(path.join(tickets, 'X.md'), t('X', 'state: verifying\n'));
+    fs.writeFileSync(path.join(tickets, 'K.md'), t('K', 'state: verifying\n'));
+    const log = path.join(dir, 'run-log.md');
+    fs.writeFileSync(log, '2026-11-11T10:00Z run-start P x\n2026-11-11T11:00Z failed X merge conflict rebasing 1234567 onto 89abcde: x/a.ts\n2026-11-11T11:01Z failed K merge conflict rebasing 1234567 onto 89abcde: k/a.ts\n');
+    const args = ['slots', '--parent', 'P', '--tickets', tickets, '--limit', '2', '--now', '2026-11-11T12:00Z', '--run-log', log];
+    let r = run(args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^conflict rounds due: K, X$/m);
+    r = run([...args, '--for', 'X']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    // The coordinator takes X's slot, then recounts for K.
+    fs.writeFileSync(path.join(tickets, 'X.md'), t('X', 'state: in progress\nclaimed_by: t/X-x\nclaimed_at: "2026-11-11T12:00Z"\nheartbeat_at: "2026-11-11T12:00Z"\nlease_until: "2026-11-11T13:00Z"\n'));
+    r = run([...args, '--for', 'K']);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /^launch: wait K: no free slot \(2 of 2 in use\)$/m);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

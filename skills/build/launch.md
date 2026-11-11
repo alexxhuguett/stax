@@ -52,13 +52,15 @@ Round lines:
 - **Extra grammar round** (failures.md): `Extra grammar round (decided for you): state
   the accepted grammar for <items> and make the code match it; change no decision or
   contract.`
-- **Merge conflict** (from `merge-ticket`): `Rebase <BRANCH> onto origin/<INT>; the
-  conflict is in <file path>.`
+- **Merge conflict** (a ticket on `SLOTS`' `conflict rounds due:` line, left there by
+  `merge-ticket`): `Merge-conflict round: rebase <BRANCH> onto origin/<INT>, re-run the
+  checks, push, hand off again; the conflict (or failing check) is in <file path>.`
 - **Restart**: `Restart from <BRANCH>: an earlier session stopped without handing off;
   read the milestone log and the branch before continuing.`
 
-A fix round, an extra round, a restart or a follow-up's waiting ticket goes through
-SKILL.md "Recount, then launch" like a new ticket: `SLOTS --for ID` right before it,
+A fix round, an extra round, a merge-conflict round, a restart or a follow-up's waiting
+ticket goes through SKILL.md "Recount, then launch" like a new ticket: the pause guard
+and `SLOTS --for ID` right before it,
 never a free count from earlier in the pass, since each launch takes a slot. On
 `launch: ok`, make the ticket `in progress` and held by `BRANCH` (`set state ID "in
 progress"` from `verifying` or `blocked`, which renews the lease, or `claim ID BRANCH`

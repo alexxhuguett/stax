@@ -15,6 +15,9 @@
 //       nothing starts and a "run:" line says why (the pause guard).
 //       --for <id>: "recount, then launch" for one launch or relaunch; adds a last line
 //       "launch: ok <id>: <why>" (exit 0) or "launch: wait <id>: <why>" (exit 1).
+//       With --run-log it also lists "conflict rounds due": verifying children whose
+//       merge hit a conflict (or a failing check on the new base) and whose worker has
+//       not been relaunched yet; each relaunches only through --for like any other.
 //   node plan.mjs run --run-log <file>
 //       Prints "run: <active|paused|stopped|ended|none>" from the last run-level line.
 //       Exit 0 (any state), 2 when the log is missing or a line is malformed.
@@ -217,25 +220,54 @@ export function slots(tickets, { parent, limit, nowMs }) {
 const LOG_LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
 const RUN_EVENTS = new Set(['run-start', 'run-end', 'paused', 'resumed', 'stopped']);
 
-/** The run state from a run log's text: { state, line } of the last run-level line. */
-export function runState(text) {
-  let last = null;
+/** A run log's event lines: { line, event, ticket, detail }; continuation lines skipped. */
+function logEvents(text) {
+  const out = [];
   text.split('\n').forEach((raw, i) => {
     const line = raw.replace(/\r$/, '');
     if (line.trim() === '' || line.startsWith('#') || line.startsWith('  ')) return;
     const m = LOG_LINE_RE.exec(line);
     if (!m || parseTs(m[1]) === null) throw new InputError(`run log line ${i + 1}: not "<timestamp> <event> <ticket> <detail>"; fix or remove that line, then retry`);
-    const [, , event, ticket] = m;
-    if (RUN_EVENTS.has(event) && (event.startsWith('run-') || ticket === '-')) last = { event, line: i + 1 };
+    out.push({ line: i + 1, event: m[2], ticket: m[3], detail: m[4] ?? '' });
   });
+  return out;
+}
+
+const CONFLICT_RE = /^merge (?:conflict|check fails) /;
+const CONFLICT_DONE = new Set(['started', 'verifying', 'merged', 'blocked', 'dropped', 'paused', 'stopped']);
+
+/**
+ * Tickets with a merge-conflict round due (merge-ticket "Conflicts", routes 2 and 4): a
+ * "failed <id> merge conflict ..." or "failed <id> merge check fails ..." line with no
+ * later started, verifying, merged, blocked, dropped, paused or stopped line for <id>.
+ */
+export function conflictRounds(text) {
+  const due = new Set();
+  for (const e of logEvents(text)) {
+    if (e.event === 'failed' && CONFLICT_RE.test(e.detail)) due.add(e.ticket);
+    else if (CONFLICT_DONE.has(e.event)) due.delete(e.ticket);
+  }
+  return [...due].sort(compareIds);
+}
+
+/** The run state from a run log's text: { state, line } of the last run-level line. */
+export function runState(text) {
+  let last = null;
+  for (const { event, ticket, line } of logEvents(text)) {
+    if (RUN_EVENTS.has(event) && (event.startsWith('run-') || ticket === '-')) last = { event, line };
+  }
   if (!last) return { state: 'none', line: null };
   const state = last.event === 'run-start' || last.event === 'resumed' ? 'active' : last.event === 'run-end' ? 'ended' : last.event;
   return { state, line: last.line };
 }
 
 /** Applies the pause guard and the launch check to a slot report. */
-export function decide(r, tickets, { run = null, forId = null } = {}) {
+export function decide(r, tickets, { run = null, forId = null, runText = null } = {}) {
   const out = { ...r, run, paused: tickets.filter((t) => t.parent === r.parent && t.state === 'paused').map((t) => t.id).sort(compareIds) };
+  if (runText !== null) {
+    const due = new Set(conflictRounds(runText));
+    out.conflict_rounds = tickets.filter((t) => t.parent === r.parent && t.state === 'verifying' && due.has(t.id)).map((t) => t.id).sort(compareIds);
+  }
   const hold = run !== null && run.state !== 'active';
   if (hold) {
     out.skipped = [...r.skipped, ...r.start.map((id) => ({ id, reason: `run is ${run.state}` }))];
@@ -275,6 +307,7 @@ export function format(r) {
   lines.push(`start: ${r.start.length ? r.start.join(', ') : 'none'}`);
   for (const s of r.skipped) lines.push(`not now: ${s.id}: ${s.reason}`);
   lines.push(`open children: ${r.open_children.length ? r.open_children.join(', ') : 'none'}`);
+  if (r.conflict_rounds && r.conflict_rounds.length) lines.push(`conflict rounds due: ${r.conflict_rounds.join(', ')}`);
   if (r.paused && r.paused.length) lines.push(`paused: ${r.paused.join(', ')} (continue only through /ax:resume)`);
   if (r.run && r.run.state !== 'active') lines.push(`run: ${r.run.state}; start nothing`);
   if (r.launch) lines.push(`launch: ${r.launch.ok ? 'ok' : 'wait'} ${r.launch.id}: ${r.launch.why}`);
@@ -348,8 +381,9 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
         ? readJson(o.from === '-' ? stdin() : fs.readFileSync(o.from, 'utf8'), o.from === '-' ? 'stdin' : o.from)
         : readFolder(o.tickets);
       const limit = o.limit ?? (o.config ? limitFromConfig(o.config) : null) ?? 4;
-      const run = o.runLog !== null ? runState(readRunLog(o.runLog)) : null;
-      const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId });
+      const runText = o.runLog !== null ? readRunLog(o.runLog) : null;
+      const run = runText !== null ? runState(runText) : null;
+      const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId, runText });
       stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${format(r)}\n`);
       return r.launch && !r.launch.ok ? 1 : 0;
     } catch (e) {

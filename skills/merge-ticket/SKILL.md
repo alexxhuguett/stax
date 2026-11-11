@@ -111,9 +111,8 @@ directly for the local steps, with the exact commands in [commands.md](commands.
       worktree locked by a running agent is left alone and reported.
 14. **Report** in at most 5 lines: `ID merged as <R short>` (or taste pending, with the
     taste items to try), docs written, tickets proposed, anything skipped and why.
-    **Free worker slots** = `parallel_limit` minus the tickets whose worker is running
-    right now. A merge frees no slot: the worker stopped when it handed off to
-    verification. Counting merge events double-counts slots and starts too many workers.
+    A merge frees no worker slot (the worker stopped when it handed off); free slots
+    come only from `/ax:build`'s `SLOTS`, never from merge events.
 
 ## Conflicts
 
@@ -122,20 +121,21 @@ The coordinator never resolves a conflict, because it never writes code (P3).
 1. Before aborting, save the list of conflicting files and the conflict hunks to a file
    in a temporary folder outside the repo; then abort the rebase and remove the scratch
    worktree. Aborting first loses the conflict the worker needs to see.
-2. **Every conflicting file is inside the ticket's `owns`:** `set state ID "in progress"`
-   (actor `coordinator`, reason `rebase conflict on INT <BASE short>: <files>`), and
-   append `failed ID merge conflict rebasing <C short> onto <BASE short>: <files>`
-   (the run log has no conflict event; `failed` is the closest).
-   Restart the ticket's worker from `BR` with the saved conflict attached and this
-   instruction: rebase `BR` onto the latest `INT`, re-run the checks, push, hand off
-   again. A new verifier then runs on the new commit; the conflict itself does not
-   count as a failed verification round.
+2. **Every conflicting file is inside the ticket's `owns`:** leave `ID` in `verifying`
+   (it holds no worker slot), append `failed ID merge conflict rebasing <C short> onto
+   <BASE short>: <files>` (no conflict event exists; `failed` is the closest) and report
+   the saved file's path. Never set state or restart the worker here: `/ax:build`
+   relaunches it through its "Recount, then launch" (pause guard and `SLOTS --for ID`
+   first, then `set state ID "in progress"`, reason `rebase conflict: <files>`), so a
+   conflict never starts a worker over the limit or after a pause. A new verifier then
+   runs on the new commit; the conflict does not count as a failed verification round.
 3. **Any conflicting file is outside `owns`:** another ticket's change meets this one,
    and only the owner or a re-plan settles who owns it. `set state ID blocked` (reason
    `conflict with <other ticket> in <files>`) and append `needs-decision ID <files>
    conflict with <other ticket> - recommended: <which ticket should own the file>`.
 4. A failing check from step 8 that passes on `BASE` takes route 2 with the failing
-   check's output attached instead of the hunks.
+   check's output attached instead of the hunks, logged as `failed ID merge check fails
+   rebasing <C short> onto <BASE short>: <check>`.
 
 ## Example
 

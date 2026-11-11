@@ -102,7 +102,7 @@ Read when a step says so: [launch.md](launch.md), [follow-ups.md](follow-ups.md)
    says so): restart it in its slot ("Recount, then launch"), or, while a stop condition
    holds, `set state ID approved` (actor `coordinator`, reason `worker not running`).
 4. **Stop conditions and budgets** per [stops.md](stops.md). While one holds, launch no
-   worker; verifiers and merges of finished work go on unless the owner said `stop`.
+   worker; verifiers and merges go on unless the owner said `stop`.
 5. **Verdicts.** Read a finished verifier's `RUN/evidence/ID/<commit>/verdict.md`. `pass`:
    queue the merge (step 7). `fail`: `attach evidence ID fail ...` (actor `coordinator`),
    then [failures.md](failures.md).
@@ -114,10 +114,11 @@ Read when a step says so: [launch.md](launch.md), [follow-ups.md](follow-ups.md)
    worktree only in `merge-ticket`'s clean-up: before, it may hold unpushed work.
 8. **Tickets changed?** After a ticket is created or its brief changes, run `PS` again;
    an overlap: log `needs-decision`, start neither until it is settled.
-9. **Start workers**: for each id in `start` of `SLOTS`, in order, name the branch
-   `t/<id>-<slug>` (slug: 2 to 4 lowercase words from the title) and "Recount, then
-   launch" it; if `PARENT` is `approved`, `set state PARENT "in progress"` (actor
-   `coordinator`) with the first claim. Stop at the first `launch: wait`.
+9. **Start workers**, each through "Recount, then launch": first the ids on `SLOTS`'
+   `conflict rounds due:` line (merge conflicts, still `verifying`), then those in
+   `start`, in order, on branch `t/<id>-<slug>` (2 to 4 lowercase title words). First
+   claim: `set state PARENT "in progress"` (actor `coordinator`) if it is `approved`.
+   Stop at the first `wait`.
 10. **Bookkeeping.** Changed ticket files (plain files) or shared docs: commit them in
     `MAIN` on `INT` by name, run `CHECK` and push only when it passed, as separate
     commands, never piped into `tail` or `grep`. A failing `CHECK`: keep the commit
@@ -131,20 +132,19 @@ Read when a step says so: [launch.md](launch.md), [follow-ups.md](follow-ups.md)
 
 ## Recount, then launch
 
-The only launch sequence for any worker (new ticket, fix or extra round, restart, a
-follow-up's waiting ticket), one at a time, so an earlier count never overfills slots:
+The only launch sequence for any worker (new ticket, fix, extra or merge-conflict round,
+restart, a follow-up's waiting ticket), one at a time, so no count is ever stale:
 1. **Recount:** `SLOTS --for ID`. Exit 1 (`launch: wait`): `ID` waits for a later
    pass. Exit 2: launch nothing more this pass; report it.
 2. **Take the slot:** `claim ID <branch>` (`approved`, or an expired lease) or `set
    state ID "in progress"` (from `verifying`/`blocked`, actor `coordinator`). Fails: skip.
-3. **Launch at once:** log `started ID worker launched` (a new ticket), launch per
-   [launch.md](launch.md) with `ID` and the branch. A claim with no worker is a slot lost.
+3. **Launch at once:** log `started ID worker launched` (plus `, <kind> round` on a
+   relaunch), launch per [launch.md](launch.md). A claim with no worker is a slot lost.
 4. The next launch starts again at 1, never with an earlier count.
 
 ## Example
 
 ```text
 args: ok ACME-10; get -> approved parent; run-start; PS clean; SLOTS -> start ACME-11 ACME-12
-SLOTS --for ACME-11 -> launch: ok; claim; ACME-10 "in progress"; started; launch
-SLOTS --for ACME-12 -> launch: ok; claim; started; launch
+SLOTS --for ACME-11 -> ok; claim; ACME-10 "in progress"; started; launch; same for ACME-12
 ```

@@ -29,7 +29,8 @@ because other workers build on it.
    finish approved work, so the coordinator approves it itself (W4): `set state <fix>
    approved` (actor `coordinator`) and append `<ts> approved <fix> fix for broken INT,
    approved by the coordinator (W4)`. It then goes through work, verification and this
-   skill like any ticket, ahead of every other ready ticket.
+   skill like any ticket, ahead of every other ready ticket; its worker starts only
+   through `/ax:build`'s "Recount, then launch", like every launch.
 5. **If the fix lands,** append `<ts> dev-fixed <fix> fix merged` and resume merging.
 6. **If it doesn't land** (the fix ticket ends `blocked` or `dropped`, or its own merge
    stops), revert the suspect merge:

@@ -2,7 +2,7 @@
 
 Cases for the skill evals, written so that an eval runner or a reviewer can replay them
 by hand. The agent does not read this file at run time. The script half of cases 1, 2,
-5 and 6 is also covered by `scripts/plan.test.mjs` (`node --test skills/build/scripts/plan.test.mjs`).
+5, 6 and 8 is also covered by `scripts/plan.test.mjs` (`node --test skills/build/scripts/plan.test.mjs`).
 
 Setup for all cases: a repo `example-app` on branch `dev`, default settings, plain-files
 tickets in `work/tickets/`: `ACME-10` a parent ticket in `approved`; `ACME-11` and
@@ -91,3 +91,20 @@ three W4 tests hold.
   `ACME-15` (from that line); `SLOTS` lists `ACME-15` under `start` when a slot is free.
 - A follow-up the coordinator may not approve (new scope) stays `proposed` and gets no
   `child ... added` line.
+
+## Case 8: a merge conflict at the limit
+
+Limit 2. `ACME-11` and `ACME-13` are `in progress` with fresh heartbeats. `ACME-12`
+passed verification; `merge-ticket` hits a conflict in `src/search/box.ts` (inside its
+`owns`).
+
+- `merge-ticket` leaves `ACME-12` `verifying`, appends `failed ACME-12 merge conflict
+  rebasing <C> onto <BASE>: src/search/box.ts`, reports the saved conflict's path and
+  restarts nothing.
+- `SLOTS` lists `conflict rounds due: ACME-12`; `SLOTS --for ACME-12` prints `launch:
+  wait ACME-12: no free slot (2 of 2 in use)`, exit 1. No `set state`, no agent.
+- A later pass with a free slot: `launch: ok`, `set state ACME-12 "in progress"`, log
+  `started ACME-12 worker launched, merge-conflict round`, launch with the merge-conflict
+  line; `ACME-12` leaves `conflict rounds due`.
+- After a `paused -` line, `SLOTS --for ACME-12` waits (`run is paused`) whatever the
+  slots.
