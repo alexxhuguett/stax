@@ -1,0 +1,8 @@
+#!/bin/sh
+# Git pre-push hook for this repo: runs `node scripts/check.mjs` and refuses the push if it
+# fails. Installed by `node scripts/setup.mjs`, which sets core.hooksPath to scripts/git-hooks.
+# The work is in pre-push.mjs next to this file. This shim only starts Node, so the hook does
+# not depend on how a Node version treats a file without an extension.
+# Never bypass it with `git push --no-verify` (decision 2026-11-11, "Nobody pushes without a
+# passing check"). If Node is missing, `exec` fails and the push is refused.
+exec node "$(dirname "$0")/pre-push.mjs" "$@"
