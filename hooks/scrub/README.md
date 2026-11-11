@@ -104,7 +104,28 @@ the header name, the URL scheme) is kept.
 | `authorization-header` | The value of an `Authorization:` or `Proxy-Authorization:` header (any letter case, also as a quoted JSON key), to the end of the line or the closing quote. |
 | `url-credentials` | The `user:password` in `scheme://user:password@host`. |
 | `secret-assignment` | The value in `NAME=value` where NAME contains KEY, SECRET, TOKEN or PASSWORD in any letter case: environment lines, URL query strings, command options. |
-| `email` | An email address: local part, `@`, a domain with at least one dot and a letters-only last part (not the user part of a URL). |
+| `email` | An email address in the accepted grammar below: `local@domain`, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path and not the user part of a URL. |
+
+**The accepted email grammar** (the comment on `email` in `scripts/scrub.mjs` states the
+same rules):
+
+- `local@domain`, where `local` is letters, digits and `. _ % + -`.
+- The domain is **two or more dot-separated labels, each starting with a letter**, then
+  letters, digits and hyphens. The last label, the TLD, is **two or more letters only**.
+- The domain is matched whole. It is not followed by a letter, digit, hyphen or another
+  `.label`, so a domain that fails is never redacted in part. Sentence punctuation after
+  an address (`jane@example.org.`) is not part of it.
+- **Not part of a path:** not preceded by `/` and not followed by `/`.
+- Not the user part of a URL (`scheme://user@host`); `url-credentials` covers URLs.
+
+So `logo@2x.png`, `pkg@1.2.3.tgz`, `react@18.3.1` and `assets/icons/logo@2x.png` are not
+addresses, while `jane.doe+test@mail.example.org` is. **Known gaps, accepted as
+behaviour (tested):**
+
+- A bare file name shaped like an address, such as `Button@v2.tsx`, is still redacted.
+  The same name inside a path (`src/components/Button@v2.tsx`) is not.
+- An address whose domain label starts with a digit, such as `name@163.com`, is **not**
+  redacted.
 
 Token prefixes count only at the start of a word, so `desk-lamp` is not an `sk-` key.
 Overlapping matches merge into one redaction, so no part of a secret survives.
@@ -112,8 +133,11 @@ Overlapping matches merge into one redaction, so no part of a secret survives.
 Every pattern runs in linear time. `secret-assignment` is a scan in code from each `=`,
 because a single regular expression for it backtracked super-linearly on long runs of name
 characters. `email` skips the user part of a URL by looking back at most 256 characters
-for `://`. A longer user part is treated as an address, which only redacts more. Tests
-compare both rewrites with the original expressions on 20,000 random short inputs.
+for `://`. A longer user part is treated as an address, which only redacts more. On
+20,000 random short inputs, tests compare each rewrite with a reference expression: the
+original one for `secret-assignment`, and for `email` the grammar above with an unbounded
+look-behind. Timing tests limit CPU time, so a busy machine doesn't fail them;
+`STAX_STRICT_TIMING=1` adds the strict wall-time limits.
 
 **Never redacted** (tested): commit SHAs of 7 to 40 hex characters, UUIDs, dates and
 timestamps, versions, file paths and test names, unless they contain one of the shapes

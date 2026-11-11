@@ -113,8 +113,16 @@ export const BUILT_IN_PATTERNS = [
   },
   {
     id: 'email',
-    text: 'email addresses: local part, @, a domain with at least one dot and a letters-only top-level part (not the user part of a URL, which url-credentials covers)',
-    re: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g,
+    // The accepted grammar, in the same terms as hooks/scrub/README.md:
+    //   local@domain; local is letters, digits and . _ % + -;
+    //   domain is two or more dot-separated labels, each starting with a letter (then
+    //   letters, digits, hyphens), and the last label (TLD) is two or more letters only;
+    //   the domain is matched whole: it is not followed by a letter, digit, hyphen or
+    //   another ".label", so a failing domain is never redacted in part;
+    //   not part of a path: not preceded by "/" and not followed by "/";
+    //   not the user part of a URL (scheme://user@host), which url-credentials covers.
+    text: 'email addresses: local@domain, the domain two or more dot-separated labels each starting with a letter, ending in a TLD of two or more letters; not part of a path (no "/" before or after) and not the user part of a URL',
+    re: /(?<![A-Za-z0-9._%+\/-])[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*\.[A-Za-z]{2,}(?![A-Za-z0-9\/-]|\.[A-Za-z0-9-])/g,
     group: 0,
     reject: inUrlUserPart,
   },

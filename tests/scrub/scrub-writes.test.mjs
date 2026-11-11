@@ -180,15 +180,29 @@ test('end to end: rewrite prints updatedInput JSON with exit 0; clean prints not
   assert.match(blocked.stderr, /scrub-writes: blocked: .*github-token/);
 });
 
+// Timing that holds up on a busy machine: the hook's own work is limited on CPU time
+// (process.cpuUsage), which waiting for a core barely inflates; a whole process run is
+// limited on wall time with a generous margin. STAX_STRICT_TIMING=1 makes the wall-time
+// limit the strict one (1 s per process run, the "well under a second" target).
+const STRICT_TIMING = process.env.STAX_STRICT_TIMING === '1';
+const PROCESS_WALL_MS = STRICT_TIMING ? 1000 : 5000;
+function timed(fn) {
+  const c0 = process.cpuUsage();
+  const t0 = performance.now();
+  const value = fn();
+  const c = process.cpuUsage(c0);
+  return { value, cpu: (c.user + c.system) / 1000, wall: performance.now() - t0 };
+}
+
 test('runtime: well under a second per call', () => {
   const big = `${'line of ordinary log text with a path src/a/b.ts and sha 8be41d0\n'.repeat(5000)}${TOKEN}\n`;
-  const t0 = performance.now();
-  const r = handle(payload('Write', { file_path: path.join(BUNDLE, 'logs', 'big.txt'), content: big }), deps());
-  assert.equal(r.decision, 'rewrite');
-  assert.ok(performance.now() - t0 < 500, 'handle on a 330 KB write');
-  const s0 = Date.now();
-  spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: TOKEN })), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: CONFIG } });
-  assert.ok(Date.now() - s0 < 1000, 'a whole process run takes under a second');
+  const t = timed(() => handle(payload('Write', { file_path: path.join(BUNDLE, 'logs', 'big.txt'), content: big }), deps()));
+  assert.equal(t.value.decision, 'rewrite');
+  assert.ok(t.cpu < 500, `handle on a 330 KB write: ${t.cpu.toFixed(0)} ms CPU`);
+  if (STRICT_TIMING) assert.ok(t.wall < 500, `handle on a 330 KB write: ${t.wall.toFixed(0)} ms wall`);
+  const s = timed(() => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'a.txt'), content: TOKEN })), encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: CONFIG } }));
+  assert.equal(s.value.status, EXIT_ALLOW);
+  assert.ok(s.wall < PROCESS_WALL_MS, `a whole process run: ${s.wall.toFixed(0)} ms`);
 });
 
 // ---- The wrapper fails closed even when the hook can't load ----
@@ -316,14 +330,20 @@ test('runtime: a 300 KB line of each pathological shape runs well under a second
     '-----BEGIN + A': `-----BEGIN ${fill('A')}`,
     'KEY="': fill('KEY="'),
     'a=': fill('a='),
+    'a@b.': fill('a@b.'),
+    'a@2x.': fill('a@2x.'),
+    'x@a.b/': fill('x@a.b/'),
   };
   for (const [name, content] of Object.entries(shapes)) {
-    const input = JSON.stringify(payload('Write', { file_path: path.join(BUNDLE, 'logs', 'big.txt'), content }));
-    const t0 = Date.now();
-    const r = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env, timeout: 10000 });
-    const ms = Date.now() - t0;
-    assert.equal(r.status, EXIT_ALLOW, `${name}: ${r.stderr}`);
-    assert.ok(ms < 1000, `${name}: ${ms} ms`);
+    const file_path = path.join(BUNDLE, 'logs', 'big.txt');
+    // The hook's own work, on CPU time.
+    const h = timed(() => handle(payload('Write', { file_path, content }), deps()));
+    assert.ok(h.cpu < 250, `${name}: handle took ${h.cpu.toFixed(0)} ms CPU`);
+    // The whole process, on wall time.
+    const input = JSON.stringify(payload('Write', { file_path, content }));
+    const s = timed(() => spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', env, timeout: 10000 }));
+    assert.equal(s.value.status, EXIT_ALLOW, `${name}: ${s.value.stderr}`);
+    assert.ok(s.wall < PROCESS_WALL_MS, `${name}: ${s.wall.toFixed(0)} ms`);
   }
 });
 

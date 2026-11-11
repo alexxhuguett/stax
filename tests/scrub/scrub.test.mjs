@@ -169,6 +169,54 @@ test('email: addresses are redacted', () => {
   for (const keep of ['react@18.3.1', '@types/node', 'npm i @example/pkg@latest']) assert.equal(scrub(keep).text, keep);
 });
 
+// The accepted email grammar (hooks/scrub/README.md, email row), one test per boundary.
+const isEmail = (t) => scrub(t).report.some((r) => r.id === 'email');
+
+test('email grammar: the domain has two or more dot-separated labels', () => {
+  assert.ok(isEmail('jane@example.org'));
+  assert.ok(isEmail('jane@mail.example.co.uk'));
+  assert.ok(!isEmail('jane@localhost'));
+  assert.ok(!isEmail('jane@org'));
+});
+
+test('email grammar: every domain label starts with a letter', () => {
+  assert.ok(isEmail('jane@mail2.example.org'));
+  assert.ok(isEmail('jane@my-mail.example.org'));
+  for (const t of ['logo@2x.png', 'jane@2x.example.org', 'jane@mail.2x.org', 'jane@-x.example.org', 'pkg@1.2.3.tgz']) assert.ok(!isEmail(t), t);
+});
+
+test('email grammar: the last label (TLD) is two or more letters only', () => {
+  assert.ok(isEmail('jane@example.io'));
+  for (const t of ['jane@example.c0m', 'jane@example.o', 'jane@example.org1', 'jane@example.org-x']) assert.ok(!isEmail(t), t);
+});
+
+test('email grammar: the domain is matched whole, never a shorter prefix of it', () => {
+  // A domain that fails as a whole is not redacted in part.
+  assert.equal(scrub('jane@mail.example.org1').text, 'jane@mail.example.org1');
+  assert.equal(scrub('jane@mail.example.org/x').text, 'jane@mail.example.org/x');
+  // Sentence punctuation after an address is not part of the domain.
+  assert.equal(scrub('Write to jane@example.org.').text, `Write to ${marker('email')}.`);
+  assert.equal(scrub('(jane@example.org), next').text, `(${marker('email')}), next`);
+});
+
+test('email grammar: not part of a path, so not preceded or followed by "/"', () => {
+  for (const t of ['docs/jane@example.org', 'jane@example.org/inbox', 'assets/icons/logo@2x.png', 'src/components/Button@v2.tsx', '/srv/mail/jane@example.org/cur']) {
+    assert.equal(scrub(t).text, t, t);
+  }
+});
+
+test('email grammar: the user part of a URL is not an address', () => {
+  for (const t of ['ssh://git@example.org:22', 'https://jane@example.org']) assert.equal(scrub(t).text, t, t);
+});
+
+test('email known gap (accepted): a bare file name shaped like an address is redacted', () => {
+  assert.equal(scrub('Button@v2.tsx').text, marker('email'));
+});
+
+test('email known gap (accepted): a domain label starting with a digit is not redacted', () => {
+  assert.equal(scrub('mail name@163.com').text, 'mail name@163.com');
+});
+
 test('every built-in pattern has a test above', () => {
   const src = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
   for (const p of BUILT_IN_PATTERNS) assert.ok(src.includes(`test('${p.id}:`), `no test for ${p.id}`);
@@ -203,6 +251,13 @@ test('must not touch: file paths', () => {
     'src/tokens/refresh-token.test.mjs',
     'C:\\work\\secrets-manager\\README.md',
     'tests/scrub/fixtures/domain-extra/stax/domain.yml',
+    'assets/icons/logo@2x.png',
+    'logo@2x.png',
+    'dist/pkg@1.2.3.tgz',
+    'pkg@1.2.3.tgz',
+    'node_modules/@example/pkg@1.2.3/index.js',
+    'src/components/Button@v2.tsx',
+    'img/hero@3x.webp and icon@1.5x.svg',
   ].join('\n');
   assert.equal(scrub(t).text, t);
 });
@@ -318,14 +373,16 @@ test('CLI: --help prints the usage and exits 0', () => {
   assert.match(r.stdout, /usage: node scripts\/scrub.mjs/);
 });
 
-// ---- Linear-time rewrites match the original regular expressions ----
-// secret-assignment and email were single regular expressions that backtracked
-// super-linearly on long lines. They are now a code scan and a bounded check; on short
-// inputs, where the old expressions are fast, both must find exactly the same spans.
+// ---- Linear-time rewrites match their reference expressions ----
+// secret-assignment was a single regular expression that backtracked super-linearly on
+// long lines; it is now a code scan. email skipped URL user parts with an unbounded
+// look-behind; it now looks back at most 256 characters. On short inputs, where the
+// reference expressions are fast, both must find exactly the same spans.
 
 const OLD_ASSIGNMENT = /(?<![A-Za-z0-9_])([A-Za-z0-9_.-]*(?:[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z0-9_.-]*=)(?!\[REDACTED:)("[^"\r\n]+"|'[^'\r\n]+'|[^\s&"'#;,)]+)/dg;
-const OLD_EMAIL = /(?<![A-Za-z0-9._%+-])(?<!:\/\/[^\s\/@"'<>]*)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])/g;
-const PIECES = ['KEY', 'key', 'Token', 'PASSWORD', 'secret', '=', '"', "'", 'a', 'b1', '.', '-', '_', ' ', '\n', '&', '#', ';', ',', ')', '[REDACTED:x]', ':', '//', '://', '@', 'example.org', 'x.io', '/', '<', '%', '+'];
+// The accepted email grammar (README) with the URL user-part rule as an unbounded look-behind.
+const REFERENCE_EMAIL = /(?<![A-Za-z0-9._%+\/-])(?<!:\/\/[^\s\/@"'<>]*)[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*)*\.[A-Za-z]{2,}(?![A-Za-z0-9\/-]|\.[A-Za-z0-9-])/g;
+const PIECES = ['KEY', 'key', 'Token', 'PASSWORD', 'secret', '=', '"', "'", 'a', 'b1', '.', '-', '_', ' ', '\n', '&', '#', ';', ',', ')', '[REDACTED:x]', ':', '//', '://', '@', 'example.org', 'x.io', '/', '<', '%', '+', '2x', '1.', 'v2', 'com', 'Ab'];
 
 function randomTexts(count, seed) {
   let x = seed;
@@ -365,16 +422,36 @@ test('secret-assignment scan finds the same values as the original expression', 
   for (const t of randomTexts(20000, 11)) assert.deepEqual(newSpans('secret-assignment', t), oldSpans(OLD_ASSIGNMENT, 2, t), JSON.stringify(t));
 });
 
-test('email check finds the same addresses as the original expression', () => {
-  for (const t of randomTexts(20000, 23)) assert.deepEqual(newSpans('email', t), oldSpans(OLD_EMAIL, 0, t), JSON.stringify(t));
+test('email check finds the same addresses as the reference expression', () => {
+  for (const t of randomTexts(20000, 23)) assert.deepEqual(newSpans('email', t), oldSpans(REFERENCE_EMAIL, 0, t), JSON.stringify(t));
 });
+
+// Timing: the limit is on CPU time, which a busy machine barely inflates. Linear runs
+// take a few milliseconds here; a super-linear pattern takes seconds, so 250 ms of CPU
+// keeps a wide margin both ways. STAX_STRICT_TIMING=1 also checks wall time.
+const STRICT_TIMING = process.env.STAX_STRICT_TIMING === '1';
+function timed(fn) {
+  const c0 = process.cpuUsage();
+  const t0 = performance.now();
+  fn();
+  const c = process.cpuUsage(c0);
+  return { cpu: (c.user + c.system) / 1000, wall: performance.now() - t0 };
+}
 
 test('every pattern runs in linear time on 300 KB pathological lines', () => {
   const fill = (s) => s.repeat(Math.ceil(307200 / s.length)).slice(0, 307200);
-  for (const shape of ['my-token-value-', 'key.', 'TOKEN-', 'a:', 'eyJa.', 'a.b@', '@a.', 'b.', 'KEY="', "KEY='", 'a=', 'x://a:b@', 'ghp_', 'xoxb-', 'sk-', 'AIza', '-----BEGIN ', 'Authorization: ']) {
-    const t0 = performance.now();
-    scrub(fill(shape));
-    const ms = performance.now() - t0;
-    assert.ok(ms < 250, `${JSON.stringify(shape)}: ${ms.toFixed(0)} ms`);
+  const shapes = [
+    'my-token-value-', 'key.', 'TOKEN-', 'a:', 'eyJa.', 'a.b@', '@a.', 'b.', 'KEY="', "KEY='", 'a=', 'x://a:b@', 'ghp_', 'xoxb-', 'sk-', 'AIza', '-----BEGIN ', 'Authorization: ',
+    // email grammar shapes
+    'a@b.', 'a@b1.', 'a@b.c/', 'x@a', 'a@a.a.a', 'a@2x.', 'ab.', 'a-',
+  ];
+  for (const shape of shapes) {
+    const t = timed(() => scrub(fill(shape)));
+    assert.ok(t.cpu < 250, `${JSON.stringify(shape)}: ${t.cpu.toFixed(0)} ms CPU`);
+    if (STRICT_TIMING) assert.ok(t.wall < 250, `${JSON.stringify(shape)}: ${t.wall.toFixed(0)} ms wall`);
+  }
+  for (const long of [`jane@${fill('b')}`, `jane@a.${fill('b')}1`, `${fill('a')}@example.org`]) {
+    const t = timed(() => scrub(long));
+    assert.ok(t.cpu < 250, `long run: ${t.cpu.toFixed(0)} ms CPU`);
   }
 });
