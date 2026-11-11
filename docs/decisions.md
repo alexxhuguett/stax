@@ -725,3 +725,13 @@ pushed without running the check.
   `/ax:onboard` documents and helps set this up (follow-up ticket T26).
 **Why:** three rounds showed that interpreting arbitrary shell has no end; accepted
 shapes close the class for our own agents, and the server enforces what hooks can't.
+
+## 2026-11-11: Precedence: ticket-specific instructions win; fail-open gaps gate activation
+- A ticket-specific instruction from the owner beats a general rule.
+- A fail-open gap may merge before release **only** when its follow-up ticket blocks
+  activation: hook registration (T40) or Ship. Applied to T12: it merges with follow-up
+  T27 (email in a URL query or fragment; password with an empty user), and T40 does not
+  register the scrub hook until T27 is fixed and verified.
+**Why:** the owner's earlier T12 instruction and the later general fail-open rule
+conflicted; nothing reaches real use before activation, so gating activation keeps the
+safety while unblocking the build.
