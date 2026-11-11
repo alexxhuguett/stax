@@ -162,6 +162,11 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - Command hooks: `.GIT/config` (case variant) redirections on case-insensitive disks;
   `git checkout -b t/X && git push -u origin t/X` asks because "own" is read before the
   chain (fail safe); `git checkout dev -- file` read as a branch switch (fail safe).
+- Precedence rule in `/ax:build` (from T35): a run-log grammar row for a fail-open merge
+  with a gating follow-up, and a ticket field or verb that marks a follow-up as blocking
+  activation (T40-style or Ship); until then `/ax:build` asks the owner (fail safe).
+  `merge-ticket` item 2 to accept the ticket's `extra-round` line as the advance decision.
+  Move `skills/build/scripts/plan.test.mjs` into `tests/` so the check runs it.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
