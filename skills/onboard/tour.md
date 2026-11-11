@@ -60,8 +60,9 @@ waiting for you to try it), blocked (with a question for you), paused, dropped.
 **8. What the safety hooks are**
 They catch our own agents' mistakes (a push to production, a secret file read, a repo
 outside the domain). They read commands as text, so they are guardrails, not a sandbox.
-The real boundary is on the server: branch protection on production and credentials
-limited to the allowed repos.
+The real boundary is on the server: branch protection or a ruleset on production, and a
+fine-grained token limited to the allowed repos. `/ax:onboard` shows how to check both
+and asks whether they are in place; it never changes them, you do.
 
 **9. Commands**
 `/ax:help` lists all of them with one line each. To set up this project, run
