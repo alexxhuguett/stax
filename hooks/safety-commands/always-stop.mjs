@@ -50,7 +50,7 @@ function decide(payload, deps) {
   // shape, so an always-stop action can never hide behind a prefix or wrapper.
   const shape = checkShape(input.command);
   if (shape) {
-    return block(`${NAME}: this command contains git or gh but is not one of the accepted shapes: ${shape}. Blocked. ${SHAPE_HELP}.`);
+    return block(`${NAME}: this command is not one of the accepted shapes: ${shape}. Blocked. ${SHAPE_HELP}.`);
   }
 
   const settings = loadProjectSettings(payload.cwd, deps);

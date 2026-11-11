@@ -78,7 +78,7 @@ function decide(payload, deps) {
     const outside = unchecked ? null : findOutside(targets, makeResolver(deps), allowed);
     const also = unchecked ? ` Also, ${unchecked.reason}.`
       : outside ? ` It also touches ${outside}, which is outside this domain's allowed orgs and repos (${allowed.source}).` : '';
-    return block(`${NAME}: this command contains git or gh but is not one of the accepted shapes: ${shape}.${also} Blocked (fail closed). To continue, ${advice}. ${SHAPE_HELP}.`);
+    return block(`${NAME}: this command is not one of the accepted shapes: ${shape}.${also} Blocked (fail closed). To continue, ${advice}. ${SHAPE_HELP}.`);
   }
 
   // Anything unproven blocks first; then every target must resolve inside the list.
