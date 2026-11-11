@@ -190,6 +190,9 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   `decision: child <F> added` milestone lines on the parent instead of in `## Children`.
 - GitHub adapter (from T45): three simultaneous label writers can wedge a ticket on "lock busy";
   closing it needs an automatic repair the T06 lock-busy tests forbid (fails safe).
+- Run control (from T38): after a full stop, `verifying` and `blocked` tickets keep their claim and
+  lease (by contract; they hold no slot); stop's id pattern is narrower than the contract's;
+  a `SLOTS --for ID --resume` mode would let `runctl fit` go (all fail safe).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
