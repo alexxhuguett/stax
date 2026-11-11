@@ -16,13 +16,15 @@ listed here may not be installed yet.
 
 The arguments are `$ARGUMENTS`, with surrounding spaces ignored. <!-- cc -->
 
+<!-- cc:begin -->
 | Arguments | Does |
 |---|---|
 | none | prints the listing below |
-| anything else | prints `usage: /ax:help`, then the listing, and does nothing else <!-- cc --> |
+| anything else | prints `usage: /ax:help`, then the listing, and does nothing else |
 
 `/ax:help build` is "anything else": help has no per-command pages, so it never guesses
 which command was meant or starts explaining one at length.
+<!-- cc:end -->
 
 ## Steps
 
@@ -61,7 +63,7 @@ Ship: release
   /ax:ship                  dev to main to production, with your OK at each step.
 
 Control
-  /ax:status [scope]        Where things stand: overview, ticket, agents, wave or digest.
+  /ax:status [scope]        Where things stand: a ticket, a goal, agents, a wave, digest.
   /ax:pause                 No new work; running workers save and wait.
   /ax:resume                Carry on from where the pause left off.
   /ax:stop [ticket]         Stop now, everything or one ticket; nothing merged or deleted.
