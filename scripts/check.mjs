@@ -8,6 +8,12 @@
 // Exit 0: no errors (warnings allowed). Exit 1: any error or failing test.
 // Exit 2: bad usage.
 //
+// It also prints one "check: warning:" line on stderr when the pre-push hook is not
+// installed in the clone that contains this script (the definition in
+// scripts/git-hooks/install-state.mjs), so that a drifted install, which lets pushes go
+// through unchecked, is seen by whoever runs the check. The warning never changes the exit
+// code and is not printed when CI is set (CI runs the check itself and has no hook).
+//
 // Usage: node scripts/check.mjs [--root <dir>] [--lint-only | --tests-only]
 
 import fs from 'node:fs';
@@ -71,7 +77,29 @@ function runTests(root) {
   return ok;
 }
 
-function main() {
+const HOOK_FIX = 'Run: node scripts/setup.mjs';
+
+/**
+ * The drift warning line, or null when the hook is installed, CI is set, or this script is
+ * not in a git working tree (nothing to install into). Never throws: a broken state read is
+ * itself reported as a warning, so drift cannot hide behind an error.
+ */
+export async function hookWarning(env = process.env) {
+  if (env.CI !== undefined) return null;
+  let state;
+  try {
+    const { installState } = await import('./git-hooks/install-state.mjs');
+    state = installState();
+  } catch (err) {
+    if (err && err.code === 'NOT_A_GIT_TREE') return null;
+    const why = err && err.message ? err.message.split('\n')[0] : String(err);
+    return `check: warning: could not tell whether the pre-push hook is installed (${why}), so pushes may not be checked. ${HOOK_FIX}`;
+  }
+  if (state.problems.length === 0) return null;
+  return `check: warning: the pre-push hook is not installed in this clone, so pushes are not checked (${state.problems.join('; ')}). ${HOOK_FIX}`;
+}
+
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   let failed = false;
 
@@ -86,8 +114,12 @@ function main() {
     if (errors > 0) failed = true;
   }
 
+  // Printed last before the summary, so it is not scrolled away by the test output.
+  const warning = await hookWarning();
+  if (warning) fs.writeSync(2, `${warning}\n`);
+
   console.log(failed ? 'check: FAILED' : 'check: OK');
   process.exit(failed ? 1 : 0);
 }
 
-main();
+await main();

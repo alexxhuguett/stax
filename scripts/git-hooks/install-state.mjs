@@ -65,12 +65,20 @@ function isExecutable(p) {
 
 /**
  * Reads the install state of the clone that contains this file.
- * Returns { root, common, target, source, local, effective, problems }; problems is empty
- * exactly when the clone is installed. Throws when this file is not in a git working tree.
+ * Returns { root, common, target, source, local, localAll, effective, problems }; problems
+ * is empty exactly when the clone is installed. `local` is the value git uses from the
+ * local config (the last one), `localAll` every local value in order ([] when unset), so
+ * that setup can see a core.hooksPath given several times with `git config --add`.
+ * Throws when this file is not in a git working tree (err.code NOT_A_GIT_TREE), so a
+ * caller can tell "no clone to install into" from a broken install.
  */
 export function installState() {
   const root = git(HOOKS_SOURCE, ['rev-parse', '--show-toplevel'], { allowFail: true });
-  if (!root) throw new Error(`${HOOKS_SOURCE} is not inside a git working tree`);
+  if (!root) {
+    const err = new Error(`${HOOKS_SOURCE} is not inside a git working tree`);
+    err.code = 'NOT_A_GIT_TREE';
+    throw err;
+  }
   const common = fs.realpathSync(path.resolve(root, git(root, ['rev-parse', '--git-common-dir'])));
   const target = path.join(common, INSTALL_DIR);
   const source = {};
@@ -82,6 +90,9 @@ export function installState() {
   // `--get` gives the value git uses here (a worktree config, if any, wins over local).
   const effective = git(root, ['config', '--get', 'core.hooksPath'], { allowFail: true });
   const local = git(root, ['config', '--local', '--get', 'core.hooksPath'], { allowFail: true });
+  // NUL-separated, so an empty value or one with trailing spaces is kept as it is.
+  const all = git(root, ['config', '--local', '-z', '--get-all', 'core.hooksPath'], { allowFail: true });
+  const localAll = all === null ? [] : all.split('\0').slice(0, -1);
 
   const problems = [];
   if (effective !== target) problems.push(`core.hooksPath is ${effective === null ? 'not set' : `"${effective}"`}, expected "${target}"`);
@@ -91,5 +102,5 @@ export function installState() {
     else if (!fs.readFileSync(p).equals(source[f])) problems.push(`${p} is out of date`);
     else if (!isExecutable(p)) problems.push(`${p} is not executable`);
   }
-  return { root, common, target, source, local, effective, problems };
+  return { root, common, target, source, local, localAll, effective, problems };
 }
