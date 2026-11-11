@@ -112,9 +112,35 @@ Notes:
 |---|---|---|---|
 | `open PR` | branch, base (default: integration branch), title, body (≤15-line summary) | PR URL or number | branch not pushed; base is the production branch outside `/ax:ship` |
 | `CI status` | branch, commit or PR | `pending`, `pass`, `fail` or `none`, plus failing check names | host unreachable |
-| `merge` | branch or PR, target (default: integration branch) | merge commit SHA on the target | not rebased on the latest target; CI not green; conflicts (reported to the worker with the conflict) |
+| `merge` | ticket id; commit: the full 40-hex SHA of the verified commit, already rebased onto the target's head; target (default: integration branch) | the target's new head, equal to the given commit | input outside the grammar below (usage error, nothing done); ticket not `verifying` or a parent; the target's head is not an ancestor of the commit (not rebased on the latest target); the target moved during the merge; the host refuses the update; the commit is not in the local clone; target is the production branch outside `/ax:ship` |
 
 Notes:
+- **What `merge` is** (W8, P5): the last step of the coordinator's merge, not the whole
+  of it. Before calling it, the coordinator has rebased the verified commit onto the
+  target's current head in a detached scratch worktree and re-run the checks there (the
+  merge procedure, internal skill `merge-ticket`). `merge` then moves the target to
+  exactly that commit as a **fast-forward**: a plain, never forced, update of the target
+  branch. It never rebases, merges, commits to, pushes or force-pushes the worker's
+  branch, never makes a merge commit and never resolves a conflict. A conflict or a
+  failing check is found before `merge`, in the scratch worktree, and goes back to the
+  worker (W8).
+- **Accepted input grammar** (W9): `merge <ticket id> <commit>` plus the target, where
+  `<commit>` is exactly 40 lowercase hex characters (`[0-9a-f]{40}`) and `<ticket id>` is
+  the backend's id format. Any other input (a short SHA, a branch or PR name in place of
+  the commit, a missing or extra argument) is refused with a one-line usage message and
+  no call to the host.
+- **Not a fast-forward:** the adapter checks that the target's head is an ancestor of the
+  commit before updating it, and that the target still points at the new commit after.
+  If the target moved in between, the coordinator syncs it and rebases again; the target
+  is never overwritten.
+- **Hosts that require pull requests:** where the target refuses direct updates, an
+  adapter may merge a PR whose head is exactly the commit (from a branch the
+  coordinator owns, never the worker's), checking the head commit at merge time; the
+  output is then the commit the host records on the target. An adapter without that path
+  fails with "the host refused a direct push" and the coordinator stops and reports.
+  Whether a project on a code host uses PRs at all is meant to be a project setting: a
+  `code_host` key is proposed for `config.md` (`github` or `none`, "none" meaning local
+  merge and no PRs even when the repo is on a host) and is not in that contract yet.
 - Merges go one at a time, through the coordinator (W8).
 - `merge` into the production branch only happens inside `/ax:ship`, after the owner's
   explicit approval; the always-stop hook asks for it anyway.

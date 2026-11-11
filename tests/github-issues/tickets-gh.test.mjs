@@ -324,23 +324,122 @@ test('link PR stores the link; close merges or drops and closes the issue', (t) 
   assert.equal(parentClose.status, 0, 'a parent goes in progress -> merged');
 });
 
-test('attach evidence posts the summary and pointer, and checks the bundle', (t) => {
-  const w = world([issue(1, { parent: null, state: 'in progress' }), issue(5, { state: 'verifying' })]);
-  t.after(w.cleanup);
+// A fake verdict validator (scripts/evidence.mjs): `validate <verdict.md>` prints the
+// fake-summary.txt next to it (exit 0), or "invalid" when there is none (exit 1).
+const FAKE_VALIDATOR = `import fs from 'node:fs';
+import path from 'node:path';
+const [cmd, file] = process.argv.slice(2);
+if (cmd !== 'validate') process.exit(2);
+const s = path.join(path.dirname(file), 'fake-summary.txt');
+if (!fs.existsSync(s)) { process.stdout.write(file + ':1: error: invalid\\n'); process.exit(1); }
+process.stdout.write(fs.readFileSync(s, 'utf8'));
+`;
+
+function evidenceWorld(validator = FAKE_VALIDATOR) {
+  const w = setup({ issues: {
+    1: issue(1, { parent: null, state: 'in progress' }),
+    5: issue(5, { state: 'verifying' }),
+    6: issue(6, { state: 'in progress', comments: [claimEv(1, '2026-11-10T08:30:00Z', 't/A')] }),
+  } }, { tree: { validator } });
   const sha = '3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
-  const bundle = path.join(w.dir, 'evidence', '5', sha);
+  const bundle = path.join(w.dir, 'run', 'evidence', '5', sha);
   fs.mkdirSync(bundle, { recursive: true });
-  const summary = path.join(w.dir, 'summary.txt');
-  fs.writeFileSync(summary, '#5 pass on 3f2a9c1 (round 1, 48 min)\nDone when: 1 pass, 0 fail\n');
-  assert.match(w.run(['attach-evidence', '5', bundle, summary]).stderr, /verdict\.md does not exist/);
-  fs.writeFileSync(path.join(bundle, 'verdict.md'), `---\nticket: "5"\ncommit: "${sha}"\nround: 1\nverdict: pass\n---\n\n## Header\n`);
-  const r = w.run(['attach-evidence', '5', bundle, summary]);
+  const verdict = path.join(bundle, 'verdict.md');
+  fs.writeFileSync(verdict, `---\nticket: "5"\ncommit: "${sha}"\nround: 1\nverdict: pass\n---\n\n## Header\n`);
+  const summary = (text) => fs.writeFileSync(path.join(bundle, 'fake-summary.txt'), text);
+  return { w, sha, bundle, verdict, summary, pointer: `evidence/5/${sha}/` };
+}
+
+test('attach evidence validates verdict.md, then posts the verdict line and summary', (t) => {
+  const { w, verdict, summary, pointer } = evidenceWorld();
+  t.after(w.cleanup);
+  assert.match(w.run(['attach-evidence', '5', 'pass', verdict, pointer, 'coordinator']).stderr, /verdict\.md is not valid/);
+  summary(`5 pass on 3f2a9c1 (round 1, 48 min)\nDone when: 1 pass, 0 fail\nBundle: ${pointer}\n`);
+  const r = w.run(['attach-evidence', '5', 'pass', verdict, pointer, 'coordinator']);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.json.pointer, `evidence/5/${sha}/`);
+  assert.deepEqual(r.json, { id: '5', verdict: 'pass', pointer, summary_lines: 3 });
   const line = w.run(['get', '5']).json.milestones.at(-1);
-  assert.equal(line, `- 2026-11-10T09:00:00Z verdict: pass, round 1; bundle evidence/5/${sha}/\n  #5 pass on 3f2a9c1 (round 1, 48 min)\n  Done when: 1 pass, 0 fail`);
-  fs.writeFileSync(summary, Array.from({ length: 16 }, (_, i) => `line ${i}`).join('\n'));
-  assert.match(w.run(['attach-evidence', '5', bundle, summary]).stderr, /1 to 15 lines, it has 16/);
+  assert.equal(line, `- 2026-11-10T09:00:00Z verdict: pass, round 1; bundle ${pointer} (by coordinator)\n  5 pass on 3f2a9c1 (round 1, 48 min)\n  Done when: 1 pass, 0 fail\n  Bundle: ${pointer}`);
+});
+
+test('attach evidence refuses a verdict, ticket, commit or state that disagrees', (t) => {
+  const { w, verdict, summary, pointer } = evidenceWorld();
+  t.after(w.cleanup);
+  summary(`5 pass on 3f2a9c1 (round 1, 48 min)\nBundle: ${pointer}\n`);
+  const posted = () => w.read().issues['5'].comments.length;
+  assert.match(w.run(['attach-evidence', '5', 'fail', verdict, pointer, 'coordinator']).stderr, /verdict "fail" does not match verdict\.md \(pass\)/);
+  assert.match(w.run(['attach-evidence', '5', 'pass', verdict, 'evidence/5/0000000000000000000000000000000000000000/', 'coordinator']).stderr, /bundle pointer .* must be "evidence\/5\/3f2a9c1e/);
+  assert.match(w.run(['attach-evidence', '6', 'pass', verdict, pointer, 'coordinator']).stderr, /names ticket "5", not "6"/);
+  assert.match(w.run(['attach-evidence', '5', 'pass', verdict, pointer, 'has space']).stderr, /actor "has space" is missing or malformed/);
+  assert.equal(w.run(['attach-evidence', '5', 'maybe', verdict, pointer, 'coordinator']).status, 2);
+  summary(Array.from({ length: 16 }, (_, i) => `5 pass line ${i}`).join('\n'));
+  assert.match(w.run(['attach-evidence', '5', 'pass', verdict, pointer, 'coordinator']).stderr, /summary has 16 lines; at most 15/);
+  summary(`6 pass on 3f2a9c1\nBundle: ${pointer}\n`);
+  assert.match(w.run(['attach-evidence', '5', 'pass', verdict, pointer, 'coordinator']).stderr, /first line does not start with "5 pass"/);
+  assert.equal(posted(), 0, 'nothing was posted');
+});
+
+test('attach evidence needs a verifying child ticket and the validator', (t) => {
+  const { w, sha } = evidenceWorld();
+  t.after(w.cleanup);
+  const bundle6 = path.join(w.dir, 'run', 'evidence', '6', sha);
+  fs.mkdirSync(bundle6, { recursive: true });
+  const verdict6 = path.join(bundle6, 'verdict.md');
+  fs.writeFileSync(verdict6, `---\nticket: "6"\ncommit: "${sha}"\nround: 1\nverdict: pass\n---\n`);
+  fs.writeFileSync(path.join(bundle6, 'fake-summary.txt'), `6 pass on 3f2a9c1\n`);
+  const r = w.run(['attach-evidence', '6', 'pass', verdict6, `evidence/6/${sha}/`, 'coordinator']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /needs state "verifying", the ticket is "in progress"/);
+
+  const none = evidenceWorld(null);
+  t.after(none.w.cleanup);
+  none.summary(`5 pass on 3f2a9c1\n`);
+  const m = none.w.run(['attach-evidence', '5', 'pass', none.verdict, none.pointer, 'coordinator']);
+  assert.equal(m.status, 1);
+  assert.match(m.stderr, /validator missing: .*scripts\/evidence\.mjs not found/);
+  assert.equal(none.w.read().issues['5'].comments.length, 0);
+});
+
+test('create: a parent ticket needs a ## Children section', (t) => {
+  const w = setup();
+  t.after(w.cleanup);
+  const input = path.join(w.dir, 'parent.json');
+  const fields = { title: 'Orders search', wave: 0, parent: null, owns: [], blocked_by: [], size: 'L', risk: 'normal', taste: false };
+  fs.writeFileSync(input, JSON.stringify({ ...fields, body: BRIEF }));
+  const refused = w.run(['create', '--input', input], { trust: false });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /a parent ticket needs a "## Children" section/);
+  assert.equal(Object.keys(w.read().issues).length, 0, 'nothing was created');
+  fs.writeFileSync(input, JSON.stringify({ ...fields, body: `${BRIEF}\n## Children\n- wave 1: none yet\n` }));
+  const r = w.run(['create', '--input', input], { trust: false });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(w.read().issues[r.json.id].parent, null);
+});
+
+test('set state: in progress without a claim is refused; approved then claim instead', (t) => {
+  const w = world([issue(1, { parent: null, state: 'in progress' }), issue(5, { state: 'paused' }), issue(6, { state: 'blocked' })]);
+  t.after(w.cleanup);
+  for (const id of ['5', '6']) {
+    const r = w.run(['set-state', id, 'in progress', 'coordinator']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /needs an existing claim to resume; move it to approved and claim it/);
+  }
+  assert.equal(w.read().issues['5'].comments.length, 0, 'nothing was posted');
+});
+
+test('a move to approved, merged, taste pending or dropped clears the claim from any state', (t) => {
+  const c = (id) => [claimEv(id, '2026-11-10T08:30:00Z', 't/A')];
+  const w = world([
+    issue(1, { parent: null, state: 'in progress' }),
+    issue(5, { state: 'blocked', comments: c(1) }),
+    issue(6, { state: 'verifying', comments: c(2) }),
+    issue(7, { state: 'paused', comments: c(3) }),
+  ]);
+  t.after(w.cleanup);
+  assert.equal(w.run(['set-state', '5', 'approved', 'coordinator']).status, 0);
+  assert.equal(w.run(['set-state', '6', 'taste pending', 'coordinator']).status, 0);
+  assert.equal(w.run(['close', '7', 'dropped', 'owner']).status, 0);
+  for (const id of ['5', '6', '7']) assert.equal(w.run(['get', id]).json.claimed_by, undefined, `ticket ${id}`);
 });
 
 test('stale lists only in-progress children whose lease expired at the given time', (t) => {

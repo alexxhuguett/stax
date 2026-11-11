@@ -33,8 +33,28 @@ export function event(id, at, fields, text, login = BOT) {
   return { id, user: { login }, created_at: at, body: renderEvent(fields, text) };
 }
 
-export function setup(extra = {}) {
+// The plugin root holds scripts/ next to adapters/. With `tree`, the adapter and the
+// shared readers are copied into a temp plugin root, so a test can put a fake
+// scripts/evidence.mjs (the verdict validator) there, or leave it out, without touching
+// the repo: `tree: { validator: '<source of evidence.mjs>' }` or `tree: { validator: null }`.
+const REPO_ROOT = path.resolve(here, '..', '..');
+
+function copyTree(dir, { validator }) {
+  // The real path: a script runs its command line only when argv[1] is its own file.
+  const root = path.join(fs.realpathSync(dir), 'plugin');
+  const adapter = path.join(root, 'adapters', 'github-issues');
+  fs.mkdirSync(adapter, { recursive: true });
+  for (const f of fs.readdirSync(ADAPTER).filter((n) => n.endsWith('.mjs'))) {
+    fs.copyFileSync(path.join(ADAPTER, f), path.join(adapter, f));
+  }
+  fs.cpSync(path.join(REPO_ROOT, 'scripts', 'lib'), path.join(root, 'scripts', 'lib'), { recursive: true });
+  if (validator != null) fs.writeFileSync(path.join(root, 'scripts', 'evidence.mjs'), validator);
+  return adapter;
+}
+
+export function setup(extra = {}, { tree } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ax-gh-'));
+  const adapterDir = tree ? copyTree(dir, tree) : ADAPTER;
   const statePath = path.join(dir, 'state.json');
   const state = {
     repo: REPO, login: BOT, clock: '2026-11-10T09:00:00Z', tick_ms: 1000, auth_ok: true,
@@ -56,7 +76,7 @@ export function setup(extra = {}) {
     fn(s);
     fs.writeFileSync(statePath, JSON.stringify(s, null, 2));
   };
-  const args = (script, argv) => [path.join(ADAPTER, script), ...argv];
+  const args = (script, argv) => [path.join(adapterDir, script), ...argv];
   const run = (argv, { script = 'tickets-gh.mjs', trust = true } = {}) => {
     const full = [...argv, '--repo', REPO, ...(trust ? ['--trust', BOT] : [])];
     const r = spawnSync(process.execPath, args(script, full), { env, encoding: 'utf8' });
@@ -78,5 +98,5 @@ export function setup(extra = {}) {
     child.on('close', (status) => resolve({ status, stdout, stderr }));
   });
   const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
-  return { dir, statePath, env, read, write, run, runRaw, runAsync, cleanup };
+  return { dir, adapterDir, statePath, env, read, write, run, runRaw, runAsync, cleanup };
 }

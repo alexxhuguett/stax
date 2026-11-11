@@ -9,6 +9,7 @@
 // issues { "<n>": { number, title, body, labels [names], state, stateReason,
 // assignees [logins], parent (number|null), blockedBy [numbers], comments [REST] } },
 // checks { "<target>": { exit, stdout, stderr } }, check_runs { "<sha>": [runs] },
+// refs { "<branch>": "<sha>" } (branch heads, also moved by the fake git's push),
 // barrier { need, arrived } (issue comment waits until `need` callers arrived),
 // inject_before_comment [{ issue, login, body }] (posted just before the next comment
 // on that issue, as if another writer got there first).
@@ -234,6 +235,13 @@ function apiCmd(args) {
       const pages = [];
       for (let i = 0; i < comments.length; i += 2) pages.push(comments.slice(i, i + 2));
       return JSON.stringify(pages.length ? pages : [[]]);
+    }
+    m = /^repos\/([^/]+\/[^/]+)\/git\/ref\/heads\/(.+)$/.exec(endpoint);
+    if (m) {
+      if (m[1] !== s.repo) throw new Fail('HTTP 404: Not Found');
+      const sha = (s.refs || {})[m[2]];
+      if (!sha) throw new Fail('gh: Not Found (HTTP 404)');
+      return JSON.stringify({ ref: `refs/heads/${m[2]}`, object: { sha, type: 'commit' } });
     }
     m = /^repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]+)\/check-runs$/.exec(endpoint);
     if (m) {

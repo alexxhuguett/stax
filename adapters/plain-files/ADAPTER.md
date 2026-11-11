@@ -41,12 +41,12 @@ branch, `coordinator` or `owner`.
 |---|---|
 | `find ready` | `node "$TP" find-ready --dir "$DIR"`, or `node "$TP" find-ready --parent <id> --dir "$DIR"` |
 | `get` | `node "$TP" get <id> --dir "$DIR"` |
-| `create` | `node "$TP" create --actor <a> --title <t> --wave <n> --parent <id> --size <S\|M\|L> --risk <normal\|risky> --taste <true\|false> --body-file <file> --prefix <p> --owns <path> --blocked-by <id> --surface <s> --dir "$DIR"` |
+| `create` | `node "$TP" create --actor <a> --title <t> --wave <n> --parent <id> --size <S\|M\|L> --risk <normal\|risky> --taste <true\|false> --body-file <file> --prefix <p> --owns <path> --blocked-by <id> --surface <s> --dir "$DIR"`; a parent ticket: `--parent-ticket` instead of `--parent <id>` |
 | `claim` | `node "$TP" claim <id> --holder <h> --dir "$DIR"` |
 | `heartbeat` | `node "$TP" heartbeat <id> --holder <h> --dir "$DIR"` |
 | `set state` | `node "$TP" set-state <id> <state> --actor <a> --dir "$DIR"`; for `blocked`: `node "$TP" set-state <id> blocked --actor <a> --reason <text> --dir "$DIR"` |
 | `log milestone` | `node "$TP" log <id> <milestone> <detail> --actor <a> --dir "$DIR"` |
-| `attach evidence` | see "Attach evidence" below: `node "$TP" log <id> verdict <detail> --actor <a> --dir "$DIR"`, then a locked append of the summary |
+| `attach evidence` | `node "$TP" attach-evidence <id> <pass\|fail> --verdict-file "$RUN/evidence/<id>/<full sha>/verdict.md" --bundle evidence/<id>/<full sha>/ --actor coordinator --dir "$DIR"` (see "Attach evidence" below) |
 | `link PR` | `node "$TP" link-pr <id> <url-or-branch> --actor <a> --dir "$DIR"` |
 | `close` | `node "$TP" close <id> merged --actor <a> --dir "$DIR"`, or `node "$TP" close <id> dropped --actor <a> --reason <text> --dir "$DIR"` |
 | `stale` | `node "$TP" stale --dir "$DIR"`, or `node "$TP" stale --at <timestamp> --dir "$DIR"` |
@@ -59,27 +59,29 @@ Notes, per verb:
   `[]`. `--surface` only for UI tickets. `--id <id>` instead of `--prefix <p>` picks the
   id. The body file holds the brief sections (W2); the script adds the heading and the
   `proposed` milestone. `--actor` is optional here and recorded when given.
-  `create` requires `--parent`, so it makes child tickets only. A **parent ticket** (one
-  per Shape run) is a plain file action: write `<id>.md` in the main checkout's tickets
-  folder in the `tickets.md` format (no `parent` key, `state: proposed`, a `## Children`
-  section, a `proposed` milestone line), then run `node "$TP" get <id> --dir "$DIR"`,
-  which fails loudly if the file is malformed.
+  Exactly one of `--parent <id>` (a child) and `--parent-ticket` (a **parent ticket**,
+  one per Shape run: no `parent` key, and the body file needs a `## Children` section);
+  neither or both is a usage error.
 - **claim** re-run by the current holder renews the lease. A claim on an expired lease is
   a takeover and only the coordinator starts one (`tickets.md`, Staleness).
 - **heartbeat**: the worker calls it right after each push of its ticket branch, and
   about every 15 minutes during long steps (W3). Exit 1 means the claim is lost: stop.
 - **set state**: the script enforces the transition tables of `tickets.md` (child or
-  parent), not identity. "Stop <ticket>" (in progress to approved, claim cleared) can
-  also be written `node "$TP" release <id> --actor coordinator --dir "$DIR"`.
-- **log milestone**: one-line detail; renews the lease when the actor holds the claim.
+  parent), not identity. A move to `approved`, `merged`, `taste pending` or `dropped`
+  clears the claim fields from any state; a move to `in progress` with no claim fields
+  is refused (move to `approved` and `claim` instead) (`tickets.md`, Claiming, item 9).
+  "Stop <ticket>" (in progress to approved, claim cleared) can also be written `node "$TP" release <id> --actor coordinator --dir "$DIR"`.
+- **log milestone**: one-line detail; renews the lease only when the actor holds the
+  claim of an `in progress` ticket, so a coordinator's `decision` line never keeps a dead
+  worker's lease alive. Only the milestone words of `tickets.md` are accepted.
 - **link PR**: with no code host, store the ticket branch name (`t/<id>-<slug>`).
 - **close** `merged` from `verifying` with `taste: false`; with unresolved taste items
   the coordinator uses `node "$TP" set-state <id> "taste pending" --actor coordinator --dir "$DIR"`
   instead, and the owner later closes it `merged`.
 - **stale** reads only and takes no lock. Its output also has a `no_claim` list
   (`in progress` tickets without claim fields), which are not judged stale.
-- **Actor** on every write (`set state`, `log milestone`, `link PR`, `close`, and the
-  verdict line of `attach evidence`): recorded on the milestone line as `(by <actor>)`
+- **Actor** on every write (`set state`, `log milestone`, `attach evidence`, `link PR`,
+  `close`): recorded on the milestone line as `(by <actor>)`
   and in the lock file.
 
 ## Attach evidence
@@ -87,32 +89,17 @@ Plain-files rule (decision 2026-11-10, "Plain-files tickets: evidence, readiness
 location"; `tickets.md`, Milestone log): the ticket gets the ≤15-line summary from
 `docs/contracts/evidence.md` under a `verdict` milestone line, plus a pointer to the
 bundle in the run folder. **No screenshots**, and nothing from the bundle is committed.
-Run by the coordinator, in the main checkout, after the verifier writes the bundle.
+Run by the coordinator, in the main checkout, after the verifier writes the bundle; `RUN`
+is the run folder (`docs/contracts/run-folder.md`).
 
-1. **Check the bundle.** `RUN` is the run folder (`docs/contracts/run-folder.md`).
-   `test -f "$RUN/evidence/<id>/<full sha>/verdict.md"` must succeed, and `verdict.md`
-   must have the frontmatter and six sections of `evidence.md`; otherwise fail, naming
-   the path.
-2. **Check the summary.** It is derived from `verdict.md` (`evidence.md`, Summary), has
-   at most 15 lines, passes the secret scrub and the no-AI-attribution rule, and ends with
-   `Bundle: evidence/<id>/<full sha>/`. Over 15 lines: fail, never truncate by hand.
-3. **Write the verdict line** through the script (lock, actor, lease renewal):
-   `node "$TP" log <id> verdict "<pass|fail>, round <n>; bundle evidence/<id>/<full sha>/" --actor coordinator --dir "$DIR"`.
-   The pointer is relative to the run folder, so no home folder leaks into the ticket.
-4. **Append the summary lines** under it, each indented by two spaces, as a plain file
-   action inside the ticket's lock (the script has no multi-line write):
-   ```sh
-   LOCK="$DIR/<id>.lock"
-   ( set -C; printf 'coordinator %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$LOCK" ) || exit 1
-   tail -n 1 "$DIR/<id>.md" | grep -q ' verdict: ' \
-     && sed 's/^/  /' summary.txt >> "$DIR/<id>.md"
-   rm -f "$LOCK"
-   ```
-   If the lock exists, retry every 200 ms for up to 5 seconds, then fail "lock busy"
-   (`tickets.md`, Claiming). If the last line is no longer the verdict line (another
-   write came in between), stop and report; do not append.
-5. **Re-read** with `node "$TP" get <id> --json --dir "$DIR"` and check that the last
-   milestone carries the summary lines. The stored pointer is the output.
+`node "$TP" attach-evidence <id> <pass|fail> --verdict-file "$RUN/evidence/<id>/<full sha>/verdict.md" --bundle evidence/<id>/<full sha>/ --actor coordinator --dir "$DIR"`
+
+The script runs the evidence validator (`scripts/evidence.mjs validate`, next to it) and
+fails with "validator missing" when it is absent. It checks that the verdict, ticket and
+commit agree with `verdict.md`, that the summary has at most 15 lines, and that the ticket
+is a `verifying` child; then it appends the `verdict` line and the summary, indented two
+spaces, in one locked write. The pointer is relative to the run folder, so no home folder
+leaks into the ticket. The output is the stored pointer.
 
 ## Docs (`docs.location: repo`)
 
@@ -135,16 +122,30 @@ code-host section instead.
 |---|---|
 | `open PR` | no PR. Check the branch exists: `git rev-parse --verify <branch>`; refuse `base` = the production branch outside `/ax:ship`. The output is the branch name, stored with `link PR`. Title and the ≤15-line summary go in the hand-off note and the ticket's `verdict` lines. |
 | `CI status` | `none`: there is no host CI. The verifier's formal checks (`Formal:` in the summary) stand in for it. |
-| `merge` | in the main checkout, by the coordinator, one at a time (W8); see below |
+| `merge` | `merge <id> <commit>`: fast-forward the target to the verified, already rebased commit (W8, P5); see below |
 
-`merge` steps (target defaults to `branches.integration`, `dev`):
-1. `git merge-base --is-ancestor <target> <branch>`: exit 1 means not rebased on the
-   latest target; fail and send the worker back to rebase.
-2. The ticket's latest verdict is `pass` on the branch head (`git rev-parse <branch>`
-   equals the bundle's commit); otherwise fail ("checks not green").
-3. `git switch <target>` then `git merge --no-ff <branch> -m "Merge <branch>"`. On
-   conflicts: `git merge --abort` and report the conflicting files to the worker.
-4. The output is `git rev-parse HEAD` on the target.
+`merge` (`verbs.md`, Code host; decisions W8 and P5). By the time it is called, the
+coordinator has rebased the verified commit onto the target's head in a detached scratch
+worktree and re-run the checks there (internal skill `merge-ticket`). `merge` only moves
+the target; it never rebases, merges or pushes the worker's branch and never makes a merge
+commit. `C` is the commit, `T` the target (`branches.integration`, default `dev`), run by
+the coordinator, one merge at a time:
+
+1. **Grammar.** Exactly a ticket id and a commit; `C` must match `^[0-9a-f]{40}$`
+   (`printf '%s' "$C" | grep -Eq '^[0-9a-f]{40}$'`). Anything else (a short SHA, a branch
+   name, an extra argument) stops with one line,
+   `usage: merge <ticket id> <40-hex commit SHA>`, and nothing runs.
+2. **Ticket.** `node "$TP" get <id> --dir "$DIR"` shows a child in `verifying`;
+   otherwise stop.
+3. **Fast-forward check.** `git -C "$MAIN" merge-base --is-ancestor "$T" "$C"`: exit 1
+   means `C` is not on the latest `T` (or `T` moved); stop, sync `T` and rebase again in
+   a scratch worktree. `MAIN` must have `T` checked out with nothing uncommitted outside
+   the tickets folder, or the fast-forward could stop halfway.
+4. **Update.** If the repo has a remote (`git -C "$MAIN" remote` prints `origin`), first
+   `git -C "$MAIN" push origin "$C:refs/heads/$T"`, a plain push that the remote accepts
+   only as a fast-forward (never `--force`); on refusal, change nothing locally and stop.
+   Then `git -C "$MAIN" merge --ff-only "$C"`, which moves `T` without a merge commit.
+5. **Output.** `git -C "$MAIN" rev-parse "$T"`, which must equal `C`.
 
 Merging into `branches.production` happens only inside `/ax:ship`, after the owner's
 explicit approval; the always-stop hook asks anyway.

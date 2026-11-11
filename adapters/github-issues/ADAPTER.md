@@ -17,8 +17,9 @@ skeleton for any other. A verb not in this file stops and reports; it is never i
 
 ## Scripts
 All in this folder, Node built-ins only, JSON on stdout, one line on stderr and exit 1
-on failure, exit 2 on bad usage. Tests: `tests/github-issues/`, against a fake `gh`.
-- `tickets-gh.mjs`: every ticket verb, the connection test and the label setup.
+on failure, exit 2 on bad usage. Tests: `tests/github-issues/`, against a fake `gh` (and a fake `git` for `merge`).
+- `tickets-gh.mjs`: every ticket verb, the code-host `merge`, the connection test and
+  the label setup.
   Run it as `node "${CLAUDE_PLUGIN_ROOT}/adapters/github-issues/tickets-gh.mjs" <verb>
   --repo <owner/repo> --trust <login> ...` (header of the file lists every verb).
 - `ci-status.mjs`: the `CI status` verb.
@@ -90,12 +91,12 @@ Every command below is `tickets-gh.mjs <verb> --repo <space> --trust <login> ...
 |---|---|---|---|
 | `find ready` | `find-ready [--parent <id>]` | `issue list --state open --label ax:approved --json ...`, then `issue view` of each blocker | Children only, ready per `tickets.md` (merged blockers; `taste pending` counts except on the same `surface`), sorted by wave then number. Fails above 1000 approved tickets rather than return part of them. |
 | `get` | `get <id>` | `issue view --json ...`, `api repos/<space>/issues/<id>/comments --paginate --slurp` | The full record: fields above, `body`, `milestones`, `url`. |
-| `create` | `create --input <ticket.json>` | `issue create --label ax:proposed [--parent <id>] [--blocked-by <ids>] --body-file -`, then `issue view` | The JSON has `title, wave, parent (id or null), owns, blocked_by, size, risk, taste, body` and optional `surface`; the body needs `## Goal` and `## Done when`. Re-reads the links and fails if GitHub did not record them. |
+| `create` | `create --input <ticket.json>` | `issue create --label ax:proposed [--parent <id>] [--blocked-by <ids>] --body-file -`, then `issue view` | The JSON has `title, wave, parent (id or null), owns, blocked_by, size, risk, taste, body` and optional `surface`; the body needs `## Goal` and `## Done when`. `parent: null` is the contract's parent-ticket create: an issue with no parent link, whose body also needs `## Children`. Re-reads the links and fails if GitHub did not record them. |
 | `claim` | `claim <id> <holder>` | `issue comment`, comments re-read, `issue edit --add-label --remove-label --add-assignee @me` | Claims, above. |
 | `heartbeat` | `heartbeat <id> <holder>` | `issue comment`, comments re-read | Fails when the holder is not the claimant before or after the write. |
-| `set state` | `set-state <id> <state> <actor> [--reason <text>]` | `issue comment`, `issue edit --add-label --remove-label`, `issue close` for `merged`/`dropped`, `issue edit --remove-assignee @me` on release, then `issue view` | Child or parent table by whether the issue has a parent. `approved` -> `in progress` of a child only through `claim`. Reason required for `blocked`. |
+| `set state` | `set-state <id> <state> <actor> [--reason <text>]` | `issue comment`, `issue edit --add-label --remove-label`, `issue close` for `merged`/`dropped`, `issue edit --remove-assignee @me` on release, then `issue view` | Child or parent table by whether the issue has a parent. `approved` -> `in progress` of a child only through `claim`; any other move to `in progress` needs an existing claim (none: move to `approved` and `claim`). A move to `approved`, `merged`, `taste pending` or `dropped` clears the claim from any state. Reason required for `blocked`. |
 | `log milestone` | `log <id> <milestone> <actor> [--detail <text>]` | `issue comment`, comments re-read | Milestone names from `tickets.md`; renews the holder's lease. Returns the line as re-read. |
-| `attach evidence` | `attach-evidence <id> <bundle dir> <summary file>` | `issue comment` | Checks the summary (1 to 15 lines) and the bundle's `verdict.md` (ticket, full SHA, round, verdict), then posts `verdict: <pass/fail>, round <n>; bundle evidence/<id>/<sha>/` with the summary indented below. |
+| `attach evidence` | `attach-evidence <id> <pass\|fail> <verdict.md path> <bundle pointer> <actor>` | `issue comment`, comments re-read | Same rules as plain files: runs the plugin's validator `scripts/evidence.mjs validate` first ("validator missing" when it is absent), whose output is the summary (at most 15 lines, first line `<id> <verdict> ...`); checks that the verdict, ticket and commit agree with `verdict.md`, that the pointer is `evidence/<id>/<full sha>/` and the ticket a `verifying` child; then posts `verdict: <pass/fail>, round <n>; bundle <pointer> (by <actor>)` with the summary indented below, in one comment. |
 | `link PR` | `link-pr <id> <PR URL or branch> <actor>` | `issue comment`, re-read | Never put `Closes #<id>` in the PR body: GitHub would close the issue on merge without moving its label, and the ticket would then read as malformed. The ticket closes through `close`. |
 | `close` | `close <id> <merged/dropped> <actor>` | as `set state` | Final state; closes the issue. |
 | `stale` | `stale [--at <UTC timestamp>]` | `issue list --state open --label ax:in-progress`, comments of each | In-progress children whose lease expired at `--at` (default now): id, `claimed_by`, `heartbeat_at`, `lease_until`. Reads only. |
@@ -121,7 +122,25 @@ settings (`docs.location`); with the default `repo` they are plain file operatio
 |---|---|
 | `open PR` | `git ls-remote --exit-code --heads origin <branch>` (exit 2 means not pushed: fail); refuse a base equal to `branches.production` outside `/ax:ship`; then `gh pr create --repo <space> --head <branch> --base <base> --title <title> --body-file -` with the summary on stdin. Prints the PR URL. |
 | `CI status` | `node ci-status.mjs --repo <space> <PR or branch>`, or `--commit <sha>`. Uses `gh pr checks --json name,bucket` (exit 8 means pending) or `gh api repos/<space>/commits/<sha>/check-runs`. Returns `pending`, `pass`, `fail` or `none` plus failing names; an unreachable host fails, never `none`. |
-| `merge` | `gh pr view <pr> --repo <space> --json baseRefName,headRefOid,mergeStateStatus`: fail when the base is not the target, `mergeStateStatus` is `BEHIND` (not rebased) or `DIRTY` (conflicts); `CI status` must be `pass`; then `gh pr merge <pr> --repo <space> --merge --match-head-commit <headRefOid>`; then `gh pr view <pr> --repo <space> --json mergeCommit` for the merge commit SHA. |
+| `merge` | `tickets-gh.mjs merge <id> <commit> --target <branch> --repo <space> --trust <login>`, run from a checkout of the project. Steps: `get` (a child in `verifying`); `gh api repos/<space>/git/ref/heads/<target>` for the head `H` (already `<commit>`: done); `git remote get-url origin` must be `<space>`; `git cat-file -e` for both commits; `git merge-base --is-ancestor H <commit>` (exit 1: not rebased on the latest target); `git push origin <commit>:refs/heads/<target>`, never forced; re-read the head, which must equal `<commit>`. A refused push is reported as "target moved" when the head changed, else "the host refused a direct push". Output: `id`, `target`, `commit`, `previous`. |
+
+`merge` (decisions W8 and P5): the coordinator has already rebased the verified commit
+onto the target's head in a detached scratch worktree and re-run the checks there
+(internal skill `merge-ticket`); `merge` only fast-forwards the target to that exact
+commit. It never rebases, merges, pushes or force-pushes the worker's branch, never makes
+a merge commit and never uses `gh pr merge`.
+- **Accepted grammar:** exactly two arguments, the issue number and a commit of exactly
+  40 lowercase hex characters, plus `--target`, `--repo` and `--trust` once each. Any
+  other input (a short SHA, a branch or PR in place of the commit, an extra argument, an
+  unknown or repeated option) exits 2 with one line,
+  `usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>`,
+  before any `gh` or `git` call.
+- **Targets that require pull requests** (branch protection): not supported yet. The
+  push is refused, `merge` fails with "the host refused a direct push", and the
+  coordinator stops and reports. A project that wants no PRs at all on GitHub needs the
+  proposed `code_host` setting (`verbs.md`, Code host).
+- The production branch is the caller's guard: `merge` is called with it only inside
+  `/ax:ship`, after the owner's approval.
 
 Text sent to GitHub (bodies, comments, PR summaries) passes the secret scrub and the
 no-AI-attribution rule before these commands run (`verbs.md`, Common rules).
@@ -149,6 +168,11 @@ None. `gh` keeps its login in the user's own `gh` config, outside the repo, so
 `worktree.copy` needs no entry for this adapter.
 
 ## Limits
+- **Not yet aligned with the contract** (the rules live in `model.mjs`): a `milestone`
+  comment renews the holder's lease whoever its actor is, where the contract renews it
+  only for the holder; the `decision` milestone is not accepted yet; `stale` fails on an
+  in-progress issue with no claim instead of listing it under `no_claim`; a lost
+  concurrent write is not reported as "lock busy".
 - One repo per project: parents and blockers in another repo fail loudly.
 - `gh` returns at most 50 blockers and 100 sub-issues per issue; a ticket over that fails
   instead of being read partly.

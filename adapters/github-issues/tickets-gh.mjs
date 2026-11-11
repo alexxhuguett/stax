@@ -12,10 +12,11 @@
 //   heartbeat <id> <holder>
 //   set-state <id> <state> <actor> [--reason <text>]
 //   log <id> <milestone> <actor> [--detail <text>]
-//   attach-evidence <id> <bundle dir> <summary file>
+//   attach-evidence <id> <pass|fail> <verdict.md path> <bundle pointer> <actor>
 //   link-pr <id> <PR URL or branch> <actor>
 //   close <id> <merged|dropped> <actor>
 //   stale [--at <UTC timestamp>]
+//   merge <id> <40-hex commit SHA> --target <branch>    (code host; run inside a clone)
 //
 // Prints JSON on stdout. Fails loudly: one line on stderr and exit 1; exit 2 on bad usage.
 
@@ -33,6 +34,9 @@ import {
 class UsageError extends Error {}
 
 const ISSUE_FIELDS = 'number,title,body,labels,state,stateReason,assignees,parent,blockedBy,url';
+// The plugin root's verdict validator (docs/contracts/evidence.md), two folders up.
+const VALIDATOR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'evidence.mjs');
+const SUMMARY_MAX_LINES = 15;
 const LIST_LIMIT = 1000;
 
 // ---------------------------------------------------------------------------
@@ -202,6 +206,10 @@ function create(repo, inputPath) {
   if (typeof input.body !== 'string' || !/^## Goal$/m.test(input.body) || !/^## Done when$/m.test(input.body)) {
     throw new AdapterError('create: body must contain "## Goal" and "## Done when" (W2)');
   }
+  // tickets.md, Body: a parent ticket (parent null) lists its waves and child ids.
+  if (input.parent === null && !/^## Children$/m.test(input.body)) {
+    throw new AdapterError('create: a parent ticket needs a "## Children" section (its waves and child ids)');
+  }
   const meta = { wave: input.wave, owns: input.owns, size: input.size, risk: input.risk, taste: input.taste };
   if (input.surface != null) meta.surface = input.surface;
   const body = renderBody(meta, input.body);
@@ -302,6 +310,11 @@ function setState(repo, id, to, actor, reason, trusted, { verb = 'set state' } =
   if (isChild && ticket.state === 'approved' && to === 'in progress') {
     throw new AdapterError(`${verb}: ticket ${id}: approved -> in progress happens only through claim`);
   }
+  // tickets.md, Claiming item 9: a resume keeps an existing claim; with none there is no
+  // holder to resume, so the ticket goes back to approved and is claimed.
+  if (isChild && to === 'in progress' && !ticket.claimed_by) {
+    throw new AdapterError(`${verb}: ticket ${id}: "${ticket.state}" -> "in progress" needs an existing claim to resume; move it to approved and claim it`);
+  }
   const text = `${to}${reason ? `: ${reason}` : ''} (by ${actor})`;
   postEvent(repo, id, { kind: 'state', to: stateSlug(to), actor }, text);
   setIssueState(repo, id, ticket.state, to);
@@ -341,27 +354,52 @@ function close(repo, id, outcome, actor, trusted) {
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 
-function attachEvidence(repo, id, bundle, summaryPath, trusted) {
-  const summary = fs.readFileSync(summaryPath, 'utf8').replace(/\r\n/g, '\n').replace(/\n+$/, '');
-  const lines = summary.split('\n');
-  if (!summary || lines.length > 15) throw new AdapterError(`attach evidence: the summary must have 1 to 15 lines, it has ${summary ? lines.length : 0}`);
-  const verdictPath = path.join(bundle, 'verdict.md');
-  if (!fs.existsSync(verdictPath)) throw new AdapterError(`attach evidence: ${verdictPath} does not exist`);
-  let data;
-  try {
-    ({ data } = parseFrontmatter(fs.readFileSync(verdictPath, 'utf8')));
-  } catch (err) {
-    throw new AdapterError(`attach evidence: ${verdictPath} is not valid (${err.message})`);
+// tickets.md, Milestone log ("Attach evidence"); evidence.md for verdict.md and the summary.
+// Same rules as the plain-files script: validate first, check that the verdict, ticket and
+// commit agree, then one write (here, one comment).
+function attachEvidence(repo, id, verdict, verdictPath, bundle, actor, trusted, validator = VALIDATOR) {
+  checkActor('attach evidence', actor);
+  const verdictFile = path.resolve(verdictPath);
+  if (!fs.existsSync(validator)) {
+    throw new AdapterError(`validator missing: ${validator} not found, so ${verdictFile} cannot be validated; attach evidence only once scripts/evidence.mjs is installed`);
   }
-  if (String(data.ticket) !== id) throw new AdapterError(`attach evidence: ${verdictPath} is for ticket ${data.ticket}, not ${id}`);
-  if (!SHA_RE.test(String(data.commit))) throw new AdapterError(`attach evidence: ${verdictPath} has no full 40-character commit`);
-  if (data.verdict !== 'pass' && data.verdict !== 'fail') throw new AdapterError(`attach evidence: ${verdictPath} verdict must be pass or fail`);
-  if (data.round !== 1 && data.round !== 2) throw new AdapterError(`attach evidence: ${verdictPath} round must be 1 or 2`);
-  readTicket(repo, id, trusted);
-  const pointer = `evidence/${id}/${data.commit}/`;
-  const text = [`verdict: ${data.verdict}, round ${data.round}; bundle ${pointer}`, ...lines.map((l) => `  ${l}`)].join('\n');
-  postEvent(repo, id, { kind: 'evidence' }, text);
-  return { id, pointer, summary_lines: lines.length };
+  const v = spawnSync(process.execPath, [validator, 'validate', verdictFile], { encoding: 'utf8' });
+  if (v.error) throw new AdapterError(`${validator}: cannot run the validator: ${v.error.message}`);
+  if (v.status !== 0) {
+    const out = `${v.stdout}${v.stderr}`.trim().split('\n')[0];
+    if (v.status === 1) throw new AdapterError(`attach evidence: ${verdictFile}: verdict.md is not valid: ${out}`);
+    throw new AdapterError(`attach evidence: ${validator} failed with exit ${v.status}: ${out}`);
+  }
+  // The summary is what the validator prints (evidence.md, Summary).
+  const summary = v.stdout.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+  if (summary.length > SUMMARY_MAX_LINES) throw new AdapterError(`attach evidence: ${verdictFile}: summary has ${summary.length} lines; at most ${SUMMARY_MAX_LINES}`);
+  if (summary.some((l) => l.trim() === '')) throw new AdapterError(`attach evidence: ${verdictFile}: the validator printed an empty summary line`);
+  let fm;
+  try {
+    fm = parseFrontmatter(fs.readFileSync(verdictFile, 'utf8')).data;
+  } catch (err) {
+    throw new AdapterError(`attach evidence: ${verdictFile}: cannot read the verdict frontmatter: ${err.message}`);
+  }
+  if (fm.ticket !== id) throw new AdapterError(`attach evidence: ${verdictFile}: verdict.md names ticket "${fm.ticket}", not "${id}"`);
+  if (fm.verdict !== verdict) throw new AdapterError(`attach evidence: ${verdictFile}: verdict "${verdict}" does not match verdict.md (${fm.verdict})`);
+  if (typeof fm.commit !== 'string' || !SHA_RE.test(fm.commit)) throw new AdapterError(`attach evidence: ${verdictFile}: commit must be a full 40-character SHA`);
+  if (!Number.isInteger(fm.round)) throw new AdapterError(`attach evidence: ${verdictFile}: round must be an integer`);
+  if (!summary[0].startsWith(`${id} ${verdict} `)) throw new AdapterError(`attach evidence: ${verdictFile}: the summary's first line does not start with "${id} ${verdict}"`);
+  // The pointer is relative to the run folder (run-folder.md): evidence/<id>/<full sha>/.
+  const pointer = bundle.endsWith('/') ? bundle : `${bundle}/`;
+  const expected = `evidence/${id}/${fm.commit}/`;
+  if (pointer !== expected) throw new AdapterError(`attach evidence: bundle pointer "${bundle}" must be "${expected}", relative to the run folder`);
+  if (!verdictFile.split(path.sep).join('/').endsWith(`/${expected}verdict.md`)) {
+    throw new AdapterError(`attach evidence: ${verdictFile}: the verdict file is not inside the bundle ${expected}`);
+  }
+  const { ticket } = readTicket(repo, id, trusted);
+  if (ticket.parent == null) throw new AdapterError(`attach evidence: ticket ${id} is a parent ticket; evidence goes on its children`);
+  if (ticket.state !== 'verifying') throw new AdapterError(`attach evidence: ticket ${id} needs state "verifying", the ticket is "${ticket.state}"`);
+  const text = [`verdict: ${verdict}, round ${fm.round}; bundle ${pointer} (by ${actor})`, ...summary.map((l) => `  ${l}`)].join('\n');
+  const mine = postEvent(repo, id, { kind: 'evidence', actor }, text);
+  const after = replay(listComments(repo, id), { trusted, id });
+  if (!after.milestones.some((m) => m.comment === mine)) throw new AdapterError(`attach evidence: ticket ${id}: the verdict comment is missing on re-read`);
+  return { id, verdict, pointer, summary_lines: summary.length };
 }
 
 function stale(repo, at, trusted) {
@@ -379,6 +417,109 @@ function stale(repo, at, trusted) {
   }
   out.sort((a, b) => naturalCompare(a.id, b.id));
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Code host: merge (verbs.md; decisions W8, P5)
+//
+// The coordinator has already rebased the verified commit onto the target's head in a
+// scratch worktree and re-run the checks there. `merge` only moves the target to that
+// exact commit with a plain push, which git and the host accept only as a fast-forward.
+// It never rebases, merges, pushes or force-pushes the worker's branch, and never makes
+// a merge commit. Run it from any checkout of the project (the commit must be in it).
+
+export function git(args, { okCodes = [0] } = {}) {
+  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  if (r.error) throw new AdapterError(`could not run git (${r.error.code || r.error.message})`);
+  if (!okCodes.includes(r.status)) {
+    const detail = (r.stderr || r.stdout || '').split('\n').find((l) => l.trim()) || 'no output';
+    throw new AdapterError(`git ${args[0]} failed (exit ${r.status}): ${detail.trim()}`);
+  }
+  return r;
+}
+
+const short = (sha) => sha.slice(0, 7);
+
+function targetHead(repo, target) {
+  const { stdout, status, stderr } = gh(['api', `repos/${repo}/git/ref/heads/${target}`], { okCodes: [0, 1] });
+  if (status !== 0) {
+    if (/404|Not Found/.test(stderr)) throw new AdapterError(`merge: target branch ${target} not found on ${repo}`);
+    throw new AdapterError(`merge: cannot read ${target} on ${repo}: ${stderr.trim().split('\n')[0]}`);
+  }
+  let sha;
+  try {
+    sha = JSON.parse(stdout).object.sha;
+  } catch {
+    throw new AdapterError(`merge: gh api returned an unexpected shape for ${target}`);
+  }
+  if (!SHA_RE.test(String(sha))) throw new AdapterError(`merge: gh api returned "${sha}" as the head of ${target}`);
+  return sha;
+}
+
+// origin must be the tracker's repo, so the push can never land in another one.
+function remoteIsRepo(url, repo) {
+  const tail = url.trim().replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
+  return tail.endsWith(`/${repo.toLowerCase()}`) || tail.endsWith(`:${repo.toLowerCase()}`);
+}
+
+const hasCommit = (sha) => git(['cat-file', '-e', `${sha}^{commit}`], { okCodes: [0, 1, 128] }).status === 0;
+
+function merge(repo, id, sha, target, trusted) {
+  const { ticket } = readTicket(repo, id, trusted);
+  if (ticket.parent == null) throw new AdapterError(`merge: ticket ${id} is a parent ticket; only verified child tickets are merged`);
+  if (ticket.state !== 'verifying') throw new AdapterError(`merge: ticket ${id} is "${ticket.state}"; only a ticket in verifying is merged (W8)`);
+  const before = targetHead(repo, target);
+  if (before === sha) return { id, target, commit: sha, previous: before };
+  const url = git(['remote', 'get-url', 'origin']).stdout.trim();
+  if (!remoteIsRepo(url, repo)) throw new AdapterError(`merge: origin is ${url}, not ${repo}; run merge from a clone of ${repo}`);
+  if (!hasCommit(sha)) throw new AdapterError(`merge: commit ${short(sha)} is not in this clone; run merge from the checkout whose scratch worktree made it`);
+  if (!hasCommit(before)) {
+    throw new AdapterError(`merge: the head of ${target} (${short(before)}) is not in this clone; sync ${target}, rebase again in a scratch worktree and re-run the checks (W8)`);
+  }
+  if (git(['merge-base', '--is-ancestor', before, sha], { okCodes: [0, 1] }).status === 1) {
+    throw new AdapterError(`merge: ${short(sha)} is not rebased on the latest ${target} (${short(before)}); rebase it onto that head in a scratch worktree, re-run the checks and call merge again (W8). The worker's branch is not touched.`);
+  }
+  const push = git(['push', 'origin', `${sha}:refs/heads/${target}`], { okCodes: [0, 1] });
+  if (push.status !== 0) {
+    const now = targetHead(repo, target);
+    if (now !== before) throw new AdapterError(`merge: ${target} moved to ${short(now)} while merging; sync it and rebase again (W8)`);
+    const why = (push.stderr || '').split('\n').find((l) => l.trim()) || 'no output';
+    throw new AdapterError(`merge: the host refused a direct push to ${target} (${why.trim()}); merging through a pull request is not supported by this adapter: stop and report`);
+  }
+  const after = targetHead(repo, target);
+  if (after !== sha) throw new AdapterError(`merge: re-read shows ${target} at ${short(after)}, expected ${short(sha)}`);
+  return { id, target, commit: sha, previous: before };
+}
+
+// The accepted grammar of merge, and nothing else (W9): exactly two positionals, a
+// ticket id (issue number) and a full lowercase 40-hex commit SHA, plus --target, --repo
+// and --trust once each. Anything else is one usage line, before any gh or git call.
+const MERGE_USAGE = 'usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>';
+const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
+
+function parseMerge(argv) {
+  const bad = (why) => Object.assign(new UsageError(`merge: ${why}; ${MERGE_USAGE}`), { oneLine: true });
+  const o = {};
+  const p = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('-')) {
+      const key = a.slice(2);
+      if (!a.startsWith('--') || !['target', 'repo', 'trust'].includes(key)) throw bad(`unknown option "${a}"`);
+      if (Object.hasOwn(o, key)) throw bad(`${a} given twice`);
+      if (argv[i + 1] === undefined) throw bad(`${a} needs a value`);
+      o[key] = argv[++i];
+    } else p.push(a);
+  }
+  if (p.length !== 2) throw bad(`takes 2 arguments, got ${p.length}`);
+  if (!ID_RE.test(p[0])) throw bad(`"${p[0]}" is not an issue number`);
+  if (!SHA_RE.test(p[1])) throw bad(`"${p[1]}" is not a full 40-character lowercase commit SHA`);
+  if (o.target === undefined) throw bad('--target is required');
+  if (!BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) throw bad(`--target "${o.target}" is not a branch name`);
+  if (!o.repo || !REPO_RE.test(o.repo)) throw bad('--repo <owner/repo> is required (tracker.space)');
+  const trusted = o.trust ? o.trust.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  if (trusted.length === 0) throw bad('--trust <login> is required (identity.github in domain.yml)');
+  return { id: p[0], sha: p[1], target: o.target, repo: o.repo, trusted };
 }
 
 // ---------------------------------------------------------------------------
@@ -400,11 +541,15 @@ function parseArgs(argv) {
 
 const ARITY = {
   check: 0, 'setup-labels': 0, get: 1, 'find-ready': 0, create: 0, claim: 2, heartbeat: 2,
-  'set-state': 3, log: 3, 'attach-evidence': 3, 'link-pr': 3, close: 3, stale: 0,
+  'set-state': 3, log: 3, 'attach-evidence': 5, 'link-pr': 3, close: 3, stale: 0,
 };
 
 export function run(argv, { now = Date.now() } = {}) {
   const [verb, ...rest] = argv;
+  if (verb === 'merge') {
+    const m = parseMerge(rest);
+    return merge(m.repo, m.id, m.sha, m.target, m.trusted);
+  }
   if (!verb || !Object.hasOwn(ARITY, verb)) throw new UsageError(`unknown verb "${verb ?? ''}"`);
   const o = parseArgs(rest);
   const p = o.positional;
@@ -414,6 +559,7 @@ export function run(argv, { now = Date.now() } = {}) {
   if (['get', 'claim', 'heartbeat', 'set-state', 'log', 'attach-evidence', 'link-pr', 'close'].includes(verb) && !ID_RE.test(p[0])) {
     throw new UsageError(`"${p[0]}" is not an issue number`);
   }
+  if (verb === 'attach-evidence' && p[1] !== 'pass' && p[1] !== 'fail') throw new UsageError(`attach-evidence: verdict must be pass or fail, got "${p[1]}"`);
   if (o.parent !== undefined && !ID_RE.test(o.parent)) throw new UsageError(`--parent "${o.parent}" is not an issue number`);
   const needsTrust = !['check', 'setup-labels', 'create'].includes(verb);
   const trusted = o.trust ? o.trust.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -430,7 +576,7 @@ export function run(argv, { now = Date.now() } = {}) {
     case 'heartbeat': return heartbeat(repo, p[0], p[1], trusted);
     case 'set-state': return setState(repo, p[0], p[1], p[2], o.reason ?? null, trusted);
     case 'log': return logMilestone(repo, p[0], p[1], p[2], o.detail ?? null, trusted);
-    case 'attach-evidence': return attachEvidence(repo, p[0], p[1], p[2], trusted);
+    case 'attach-evidence': return attachEvidence(repo, p[0], p[1], p[2], p[3], p[4], trusted);
     case 'link-pr': return linkPr(repo, p[0], p[1], p[2], trusted);
     case 'close': return close(repo, p[0], p[1], p[2], trusted);
     case 'stale': return stale(repo, o.at === undefined ? now : parseTime(o.at, '--at'), trusted);
@@ -443,6 +589,10 @@ function main() {
     const out = run(process.argv.slice(2));
     process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
   } catch (err) {
+    if (err instanceof UsageError && err.oneLine) {
+      process.stderr.write(`tickets-gh: ${err.message}\n`);
+      process.exit(2);
+    }
     if (err instanceof UsageError) {
       process.stderr.write(`tickets-gh: ${err.message}\nusage: node tickets-gh.mjs <verb> --repo <owner/repo> [--trust <login>] [args]; see the header of this file\n`);
       process.exit(2);
