@@ -138,3 +138,25 @@ test('merge fails loudly on a wrong ticket, remote, commit or branch', (t) => {
     assert.equal(w.read().calls.filter((c) => c[0] === 'git' && c[1] === 'push').length, 0);
   }
 });
+
+test('merge echoes a bad value on one line, whatever it contains', (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const cases = [
+    ['merge', '5', `${R}\n`, '--target', 'dev'],
+    ['merge', '5\nx', R, '--target', 'dev'],
+    ['merge', '5', R, '--target', 'dev\nmain'],
+    ['merge', '5', R, '--target', 'dev', '--x\ny', 'z'],
+    ['merge', '5', `${'a'.repeat(500)}\r\n${'b'.repeat(10)}`, '--target', 'dev'],
+    ['merge', '5', `${R}\u2028`, '--target', 'dev'],
+  ];
+  for (const argv of cases) {
+    const r = w.run(argv);
+    assert.equal(r.status, 2, r.stderr);
+    assert.ok(r.stderr.endsWith('\n'), 'newline-terminated');
+    assert.equal(r.stderr.slice(0, -1).split(/\r|\n|\u2028|\u2029/).length, 1, `exactly one line: ${JSON.stringify(r.stderr)}`);
+    assert.match(r.stderr, /usage: tickets-gh\.mjs merge <ticket id> <40-hex commit SHA>/);
+    assert.ok(r.stderr.length < 400, 'a long value is truncated');
+  }
+  assert.deepEqual(w.read().calls, []);
+});

@@ -256,7 +256,12 @@ export function replay(comments, { trusted, id }) {
         claim = { holder, claimed_at: atIso, heartbeat_at: atIso, lease_until: toIso(at + LEASE_MS) };
         won = true;
       }
-      if (won) current = 'in progress';
+      if (won) {
+        current = 'in progress';
+        // A won claim is a complete transition of its own (its re-read checks it), so
+        // the state comments before it no longer say what the label should show.
+        lastStateTo = null;
+      }
       claims.push({ comment: c.id, holder, won });
       if (won) milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
       continue;
@@ -288,8 +293,10 @@ export function replay(comments, { trusted, id }) {
 // ---------------------------------------------------------------------------
 // "Lock busy" on GitHub (tickets.md, Claiming items 2 and 5). There is no lock: a write
 // is one comment, then label edits. Two checks stand in for the lock:
-// - in flight: the latest state comment names a state the label does not show yet, so
-//   another write is between its comment and its label edit; wait for it.
+// - in flight: the latest state comment after the latest won claim names a state the
+//   label does not show yet, so another write is between its comment and its label
+//   edit; wait for it. A claim moves the label without a state comment, so it resets
+//   this check; its own re-read and label check guard the claim itself.
 // - interleaved: after posting, another write's comment sits between what we read and
 //   our comment, so we decided on stale data; withdraw ours and retry.
 

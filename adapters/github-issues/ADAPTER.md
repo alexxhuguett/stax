@@ -97,8 +97,9 @@ comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim; 
 There is no lock file, and a write is a comment plus label edits. Every writing verb
 (`claim`, `heartbeat`, `set state`, `log milestone`, `attach evidence`, `link PR`,
 `close`) instead:
-1. **Waits for a write in flight.** If the latest `state` comment names a state the
-   label does not show yet, another write is between its comment and its label edit:
+1. **Waits for a write in flight.** If the latest `state` comment (since the latest won
+   claim, which moves the label without one and counts as a complete transition) names
+   a state the label does not show yet, another write is between its comment and its label edit:
    re-read every 200 ms.
 2. **Withdraws a beaten write** (all of them except `claim` and `heartbeat`, which have
    their own re-read rules above). After posting, it re-reads the comments; if another

@@ -556,6 +556,13 @@ function merge(repo, id, sha, target, trusted) {
 const MERGE_USAGE = 'usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>';
 const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
 
+// A value echoed in a usage message: JSON-escaped (so a newline or any line separator
+// stays on the one line) and cut to 60 characters.
+function show(value) {
+  const v = String(value);
+  return JSON.stringify(v.length > 60 ? `${v.slice(0, 60)}...` : v).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
 function parseMerge(argv) {
   const bad = (why) => Object.assign(new UsageError(`merge: ${why}; ${MERGE_USAGE}`), { oneLine: true });
   const o = {};
@@ -564,17 +571,17 @@ function parseMerge(argv) {
     const a = argv[i];
     if (a.startsWith('-')) {
       const key = a.slice(2);
-      if (!a.startsWith('--') || !['target', 'repo', 'trust'].includes(key)) throw bad(`unknown option "${a}"`);
-      if (Object.hasOwn(o, key)) throw bad(`${a} given twice`);
-      if (argv[i + 1] === undefined) throw bad(`${a} needs a value`);
+      if (!a.startsWith('--') || !['target', 'repo', 'trust'].includes(key)) throw bad(`unknown option ${show(a)}`);
+      if (Object.hasOwn(o, key)) throw bad(`${show(a)} given twice`);
+      if (argv[i + 1] === undefined) throw bad(`${show(a)} needs a value`);
       o[key] = argv[++i];
     } else p.push(a);
   }
   if (p.length !== 2) throw bad(`takes 2 arguments, got ${p.length}`);
-  if (!ID_RE.test(p[0])) throw bad(`"${p[0]}" is not an issue number`);
-  if (!SHA_RE.test(p[1])) throw bad(`"${p[1]}" is not a full 40-character lowercase commit SHA`);
+  if (!ID_RE.test(p[0])) throw bad(`${show(p[0])} is not an issue number`);
+  if (!SHA_RE.test(p[1])) throw bad(`${show(p[1])} is not a full 40-character lowercase commit SHA`);
   if (o.target === undefined) throw bad('--target is required');
-  if (!BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) throw bad(`--target "${o.target}" is not a branch name`);
+  if (!BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) throw bad(`--target ${show(o.target)} is not a branch name`);
   if (!o.repo || !REPO_RE.test(o.repo)) throw bad('--repo <owner/repo> is required (tracker.space)');
   const trusted = o.trust ? o.trust.split(',').map((s) => s.trim()).filter(Boolean) : [];
   if (trusted.length === 0) throw bad('--trust <login> is required (identity.github in domain.yml)');

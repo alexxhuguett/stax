@@ -116,3 +116,46 @@ test('every writing verb reports lock busy after retry and changes nothing', asy
   assert.deepEqual(s.issues['8'].labels, ['ax:verifying']);
   assert.equal(s.issues['8'].state, 'OPEN');
 });
+
+test('a claim is a complete transition: approved, claim, then the worker writes freely', (t) => {
+  const w = world([parent(), issue(5, { state: 'blocked', comments: [claimEv(1, '2026-11-10T08:30:00Z', 't/A')] })]);
+  t.after(w.cleanup);
+  // blocked -> approved leaves an "approved" state comment; the claim then moves the
+  // label to in progress with a claim comment, not a state comment.
+  const steps = [
+    ['set-state', '5', 'approved', 'coordinator'],
+    ['claim', '5', 't/B'],
+    ['heartbeat', '5', 't/B'],
+    ['log', '5', 'built', 't/B'],
+    ['set-state', '5', 'verifying', 't/B'],
+    ['set-state', '5', 'in progress', 'coordinator'],
+    ['set-state', '5', 'approved', 'coordinator'], // release
+    ['claim', '5', 't/C'], // re-claim
+    ['heartbeat', '5', 't/C'],
+    ['log', '5', 'built', 't/C'],
+    ['link-pr', '5', 't/ACME-12-x', 't/C'],
+    ['set-state', '5', 'verifying', 't/C'],
+  ];
+  for (const argv of steps) {
+    const r = w.run(argv);
+    assert.equal(r.status, 0, `${argv.join(' ')}: ${r.stderr}`);
+  }
+  const got = w.run(['get', '5']).json;
+  assert.equal(got.state, 'verifying');
+  assert.equal(got.claimed_by, 't/C');
+  assert.ok(w.read().calls.every((c) => !c.includes('DELETE')), 'no write was withdrawn');
+});
+
+test('after a claim, a real write in flight still reports lock busy', (t) => {
+  const paused = renderEvent({ kind: 'state', to: 'paused', actor: 'coordinator' }, 'paused (by coordinator)');
+  const w = world([parent(), issue(5)]);
+  t.after(w.cleanup);
+  assert.equal(w.run(['claim', '5', 't/B']).status, 0);
+  // Another writer has posted "paused" but not yet moved the label.
+  w.write((s) => {
+    s.issues['5'].comments.push({ id: 9000, user: { login: BOT }, created_at: '2026-11-10T09:30:00Z', body: paused });
+  });
+  const r = w.run(['log', '5', 'built', 't/B']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /log milestone: lock busy after retry: ticket 5: another write is in flight/);
+});
