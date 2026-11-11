@@ -29,7 +29,7 @@ import {
   AdapterError, HOLDER_RE, ID_RE, REPO_RE, MILESTONES, STATES, LABEL_SPECS, RELEASING,
   stateLabel, stateFromIssue, renderBody, parseBody, renderEvent, replay,
   transitionError, isReady, naturalCompare, linkedNumbers, stateSlug, parseTime,
-  inFlight, interleaved, lastEventAnchor, toIso, stateLabelNames, stateCommentsAfter,
+  inFlight, interleaved, lastEventAnchor, toIso, stateLabelNames, stateCommentsAfter, labelState,
 } from './model.mjs';
 
 class UsageError extends Error {}
@@ -101,51 +101,62 @@ function readTicket(repo, id, trusted) {
   return { ...buildTicket(repo, id, issue, comments, trusted), comments, repaired };
 }
 
-// The one-label invariant: a ticket issue has exactly one ax:<state> label. A race the
-// lock-busy checks miss can leave two (two writers' label edits). Every read and every
-// write's re-read repairs them to the state of the last state comment in GitHub's order,
-// the write that came last, and says so on stderr. Returns { from, to } or null.
-//
-// Each round re-reads the comments and the labels right before it edits, and the next
-// round checks the result against the comments as they are then. So a repair that a
-// newer write overtook (its labels read before that write) is corrected by its own next
-// round instead of putting back an older label for good.
+// The one-label invariant: a ticket issue has exactly one ax:<state> label, the one its
+// latest transition names. One rule for every label write (repair, settle, withdraw),
+// T45 round 3:
+// - the target is re-read immediately before each write: the state of the latest state
+//   comment in GitHub's order, or of a later valid fresh claim (`lastTransition`);
+// - the write sets exactly that label: it adds it and removes every other ax: state
+//   label, whatever an earlier read showed, so a stale edit can never leave none;
+// - it then re-reads, and repeats until the labels equal the latest target. A write that
+//   a newer one overtook (and so put back an older state) is corrected by its own next
+//   round; it never stops on an older state.
 const REPAIR_ROUNDS = 5;
+const ALL_STATE_LABELS = LABEL_SPECS.map((l) => l.name);
 
-function repairLabels(repo, id, trusted) {
+// Returns { from, to } when it changed the labels, else null. `onlyIfSeveral`: a reader
+// acts only on two or more labels (one label that lags its comment is a write in flight).
+function convergeLabels(repo, id, trusted, { onlyIfSeveral = false, fallback = null } = {}) {
   let first = null;
-  let keep = null;
   for (let round = 0; round < REPAIR_ROUNDS; round++) {
-    const target = replay(listComments(repo, id), { trusted, id }).lastStateComment;
+    const log = replay(listComments(repo, id), { trusted, id });
+    const target = log.lastTransition ?? fallback;
     const names = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
-    if (names.length < 2) {
-      if (first) process.stderr.write(`tickets-gh: repaired ticket ${id}: state labels ${first.join(', ')} -> ${names.join(', ')} (the last state comment)\n`);
-      return first ? { from: first, to: names[0] ?? keep } : null;
-    }
+    if (round === 0 && onlyIfSeveral && names.length < 2) return null;
     if (!target) {
+      if (names.length < 2) return null;
       throw new AdapterError(`ticket ${id} is malformed: several state labels (${names.join(', ')}) and no state comment says which is right; keep the right one by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
     }
+    const keep = stateLabel(target);
+    if (names.length === 1 && names[0] === keep) {
+      if (first) process.stderr.write(`tickets-gh: repaired ticket ${id}: state labels ${first.join(', ')} -> ${keep} (the last state comment)\n`);
+      return first ? { from: first, to: keep } : null;
+    }
     first ||= names;
-    keep = stateLabel(target);
-    const args = ['issue', 'edit', id, '--repo', repo];
-    if (!names.includes(keep)) args.push('--add-label', keep);
-    for (const n of names) if (n !== keep) args.push('--remove-label', n);
+    const args = ['issue', 'edit', id, '--repo', repo, '--add-label', keep];
+    for (const n of ALL_STATE_LABELS) if (n !== keep) args.push('--remove-label', n);
     gh(args);
   }
   const left = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
   throw new AdapterError(`ticket ${id}: repairing the state labels (${(first || []).join(', ')}) still left ${left.join(', ') || 'none'} after ${REPAIR_ROUNDS} rounds; fix them by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
 }
 
-// After a label edit: re-read the labels, repair two of them, and return the state.
-// Always decided on a fresh read: when another process repaired the labels first,
-// repairLabels finds nothing to do, and the earlier two-label read must not be used.
+function repairLabels(repo, id, trusted) {
+  return convergeLabels(repo, id, trusted, { onlyIfSeveral: true });
+}
+
+// After a label edit: converge on a fresh read and return the state the label names
+// (a final state on a still-open issue is a close in flight, not a failure here).
+// Another writer's label edit can land between the converge and the view, so it loops
+// until one view shows a single label.
 function settledState(repo, id, trusted) {
+  let names = [];
   for (let round = 0; round < REPAIR_ROUNDS; round++) {
-    const issue = viewIssue(repo, id, 'number,labels,state');
-    if (stateLabelNames(issue).length < 2) return stateFromIssue(issue, id);
-    repairLabels(repo, id, trusted);
+    convergeLabels(repo, id, trusted, { onlyIfSeveral: true });
+    names = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
+    if (names.length === 1) return labelState(names[0]);
   }
-  return stateFromIssue(viewIssue(repo, id, 'number,labels,state'), id);
+  throw new AdapterError(`ticket ${id}: state labels ${names.join(', ') || 'none'} after the write; expected one`);
 }
 
 // An issue from a listing: repair two state labels first, and return the issue as it
@@ -413,8 +424,9 @@ function claim(repo, id, holder, trusted, now) {
     const result = after.claims.find((c) => c.comment === mine);
     if (!result) throw new AdapterError(`claim: ticket ${id}: the claim comment ${mine} is missing on re-read`);
     if (!result.won) {
-      // Lost to another holder's earlier claim: our comment stays as a record, and
-      // replay ignores it for good, so it is not a claim.
+      // Lost to another holder's earlier claim: our comment stays as a record, marked
+      // outcome=lost so replay ignores it for good, even if the winner withdraws later.
+      markLost(repo, mine, holder, text);
       throw Object.assign(new AdapterError(`claim: ticket ${id} lost the claim to ${after.claim ? after.claim.holder : 'nobody'} (re-read after claiming)`), { keep: true });
     }
     if (ticket.state === 'approved') {
@@ -450,23 +462,20 @@ function isAfter(a, b) {
 // if a rival's came first; otherwise the state the claim read), so no claim, no stray
 // in-progress label and no write in flight is left behind.
 function withdrawClaim(repo, id, mine, moved, readState, trusted) {
-  const comments = listComments(repo, id);
-  const before = comments.filter((c) => c.id !== mine);
   try {
     deleteComment(repo, mine);
   } catch (err) {
     if (!/404|Not Found/.test(err.message)) throw err;
   }
   if (!moved) return;
-  const m = comments.find((x) => x.id === mine);
-  const sorted = before.filter((c) => !isAfter(c, m));
-  const target = stateLabel(replay(sorted, { trusted, id }).lastStateComment ?? readState);
-  const names = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
-  if (names.length === 1 && names[0] === target) return;
-  const args = ['issue', 'edit', id, '--repo', repo];
-  if (!names.includes(target)) args.push('--add-label', target);
-  for (const n of names) if (n !== target) args.push('--remove-label', n);
-  gh(args);
+  // Our claim comment is gone, so the latest transition is now what came before it, or a
+  // rival's newer state: converge to that, never to an older state (T45 round 3, N1/N5).
+  convergeLabels(repo, id, trusted, { fallback: readState });
+}
+
+function markLost(repo, commentId, holder, text) {
+  const body = renderEvent({ kind: 'claim', holder, outcome: 'lost' }, `${text} (lost)`);
+  gh(['api', '-X', 'PATCH', `repos/${repo}/issues/comments/${commentId}`, '--input', '-'], { input: JSON.stringify({ body }) });
 }
 
 function heartbeat(repo, id, holder, trusted) {
@@ -497,7 +506,7 @@ function setState(repo, id, to, actor, reason, trusted, { verb = 'set state' } =
   if (!STATES.includes(to)) throw new AdapterError(`${verb}: unknown state "${to}"`);
   if (to === 'blocked' && !reason) throw new AdapterError(`${verb}: a reason is required for blocked`);
   if (reason) oneLine(verb, 'reason', reason);
-  const { read } = lockedWrite(repo, id, trusted, verb, ({ ticket }) => {
+  const { read, mine } = lockedWrite(repo, id, trusted, verb, ({ ticket }) => {
     const isChild = ticket.parent != null;
     const err = transitionError(ticket.state, to, isChild);
     if (err) throw new AdapterError(`${verb}: ticket ${id}: ${err}`);
@@ -515,7 +524,16 @@ function setState(repo, id, to, actor, reason, trusted, { verb = 'set state' } =
   setIssueState(repo, id, ticket.state, to);
   if (RELEASING.includes(to) && ticket.claimed_by) gh(['issue', 'edit', id, '--repo', repo, '--remove-assignee', '@me']);
   const now = settledState(repo, id, trusted);
-  if (now !== to) throw new AdapterError(`${verb}: ticket ${id} re-read shows state "${now}", expected "${to}"`);
+  if (now !== to) {
+    // Decided on a fresh read: if our state comment stands and a newer state comment
+    // follows it, our write landed and was then superseded, which is a success.
+    const comments = listComments(repo, id);
+    const ours = comments.find((c) => c.id === mine);
+    const anchor = ours && { id: ours.id, at: Date.parse(ours.created_at) };
+    if (!ours || !stateCommentsAfter(comments, { trusted, after: anchor }).length) {
+      throw new AdapterError(`${verb}: ticket ${id} re-read shows state "${now}", expected "${to}"`);
+    }
+  }
   return { id, state: now };
 }
 
