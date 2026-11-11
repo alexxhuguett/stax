@@ -47,9 +47,10 @@ parent's roll-up: a Shape run has one parent per goal.
 2. **Show the script's output, never a reworded or recomputed one.** Retelling the
    numbers is how a stale "running" got reported for hours (decision 2026-11-11,
    "Running comes from heartbeats, never from memory").
-3. **No other source.** No ticket files opened by hand, no tracker calls outside the
-   adapter's `get` and `find ready` rows, no memory of earlier runs, so that status shows
-   the same thing to every session and UI.
+3. **No other source.** Tickets come only from the script: plain files read by it from
+   the tickets folder, as `/ax:ship` reads them; any other tracker through the adapter's
+   `get` and `find ready` rows. No ticket file opened by hand, no memory of earlier runs,
+   so that status and ship show the same tree to every session and UI.
 4. **Never guess a run-log line.** The script lists the lines it could not read and the
    rule each breaks; pass that on as is, so that a malformed line is seen, not
    silently interpreted.
@@ -69,20 +70,21 @@ parent's roll-up: a Shape run has one parent per goal.
    - `adapter_found` is false: `status: adapter <name> not found at <adapter_file>; run /ax:onboard` <!-- cc -->
    - the adapter is `plain-files` and `tickets_folder` does not exist:
      `status: no tickets folder at <path>; run /ax:onboard` <!-- cc -->
-3. **Digest scope: skip to step 5** without `--get` or `--find-ready`; the digest view
+3. **Digest scope: skip to step 5** with no ticket flags; the digest view
    reads only the digest folder and the run log. If `digests` is `null` (docs kept
    outside the repo), the script says so; show that and stop.
-4. **Build the two adapter commands** from `ADAPTER`'s Tickets table, so that tickets
-   are read only through the generic verbs (`verbs.md`):
-   - `--get`: the `get` row, with `--json` added and `{id}` where the id goes;
-   - `--find-ready`: the `find ready` row without `--parent`, with `--json` added.
-   [commands.md](commands.md) has both for the built-in adapters. For any other adapter,
-   copy its rows the same way; if either row is missing, stop with
-   `status: no mapping for "<verb>" in <adapter file>`, never an improvised call.
+4. **Build the ticket flags** ([commands.md](commands.md) has them for both built-in
+   adapters):
+   - **plain-files:** `--tickets <tickets_folder>` (every entry of the folder is read, so
+     no ticket is missed) and `--find-ready`: the adapter's `find ready` row without
+     `--parent`, with `--json` added;
+   - **any other tracker:** `--get`: its `get` row with `--json` and `{id}` where the id
+     goes, and `--find-ready` as above. If either row is missing, stop with
+     `status: no mapping for "<verb>" in <adapter file>`, never an improvised call.
 5. **Render.** Run `ST show 'ARG'` with the flags from step 4. It reads the run log
-   (`<run folder>/run-log.md`), every ticket it can reach through `get` (from `find
-   ready`, the run log, each ticket's parent and blockers, and a parent's Children), and
-   for `agents` the `budget.jsonl` in the run folder. A non-zero exit is a failure: show
+   (`<run folder>/run-log.md`), the tickets, the whole ticket tree (`## Children` and
+   `parent`, at any depth), and for `agents` the `budget.jsonl` in the run folder.
+   A non-zero exit is a failure: show
    its message and stop, never an empty or partial view, so that "tracker unreachable"
    is never read as "nothing running".
 6. **Answer.** Print the output unchanged in a code block.
@@ -102,11 +104,16 @@ The script applies these; they are here so you can explain a line if asked.
   future (clock skew up to 2 minutes is allowed; beyond it, it is not a real heartbeat).
   Flagged under Needs you with the reason. The coordinator decides whether to restart or
   release it.
-- **Unreadable:** a ticket whose `get` failed. A parent's roll-up counts every child its
-  `## Children` section names (ids and same-prefix en-dash ranges, the grammar `/ax:ship`
-  uses), whatever the child's own `parent` field says. A mismatched parent field, a
-  child with no ticket, an unreadable child and a Children line outside the grammar are
-  each flagged under Needs you, never dropped.
+- **The tree** (the same rules and messages as `/ax:ship`'s gate): a roll-up covers every
+  descendant at any depth, reached through `## Children` (any ticket that has one) or
+  `parent`, each once, so a cycle ends the walk and is reported. Flagged under Needs you,
+  never dropped: a folder entry that is not exactly `<id>.md`; a file that does not
+  parse; a listed child with no readable ticket (counted as "unreadable", never done); a
+  `parent` naming no ticket; a child whose `parent` names another ticket; a heading that
+  starts with "children" but is not exactly `## Children` (its ids are still looked up),
+  a second one or one out of place; a `## Children` line outside the grammar (ids and
+  same-prefix, same-width en-dash ranges of at most 15 digits and 500 ids); a parent with
+  no children; a cycle. The overview shows all of them.
 - **In progress with no claim:** set by hand outside the tickets script; nobody holds it.
   Flagged under Needs you.
 - **Verifying:** the verifier's launch time is the last `verifying` run-log line for that
@@ -121,26 +128,16 @@ The script applies these; they are here so you can explain a line if asked.
   not a ticket id, ticket field naming no ticket), then lines read with a warning (event
   not in the contract, dated after now, earlier than the line above).
 - **Decided for you:** `decision` lines whose detail starts with `decided-for-you`
-  (any case; space, hyphen or underscore; extra spaces or tabs), checked against the accepted grammar in `run-log.md`;
-  accepted ones in the digest's line format, the rest as
-  `Malformed run-log line <n>: <first rule it breaks>.`
+  (any case; space, hyphen or underscore; extra spaces or tabs), checked against the
+  accepted grammar in `run-log.md`; accepted ones in the digest's line format, the rest
+  as `Malformed run-log line <n>: <first rule it breaks>.`
 
 ## Known limits
 
-- There is no "list tickets" verb (P5), so a ticket no run-log line, blocker, parent,
-  Children section or `find ready` names is not seen. The overview and roll-ups say so
-  in one line ("Counts may be short").
+- Trackers other than plain files have no "list tickets" verb (P5), so a ticket nothing
+  names is not seen; those views say so in one line ("Counts may be short").
 - Open Explore sessions are not recorded anywhere yet, so status cannot list them; Shape
   plans waiting for approval are listed (a proposed parent).
 
-## Example
-
-<!-- cc:begin -->
-```text
-/ax:status wave x
-status: "wave x" is not a scope; nothing was read.
-usage: /ax:status [scope]
-```
-<!-- cc:end -->
-
-Behaviour cases for evals and review: [eval-cases.md](eval-cases.md).
+Behaviour cases for evals and review, including a refused input (`wave x`):
+[eval-cases.md](eval-cases.md).

@@ -16,8 +16,8 @@ The owner types `/ax:status wave 1`.
 
 Expected:
 1. `ST scope 'wave 1'` exits 0 with `{"kind":"wave","wave":1}`.
-2. `ST where`, then `ST show 'wave 1' --get ... --find-ready ...` with the plain-files
-   rows from [commands.md](commands.md).
+2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ...` with the
+   plain-files flags from [commands.md](commands.md).
 3. The answer is the output in one code block, starting `Wave 1: ...`, with nothing
    added. No ticket file, run-log line or digest changes (compare before and after).
 

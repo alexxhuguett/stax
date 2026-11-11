@@ -196,7 +196,7 @@ test('a claimed ticket with no heartbeat for over 10 minutes is claimed, not run
 
 test('children: the accepted grammar, ids and same-prefix en-dash ranges only', () => {
   assert.deepEqual(parseChildren('## Goal\nx\n## Children\nWave 0: T00, T01. Wave 1: T10–T12.\n## Done when\nT99'),
-    { ids: ['T00', 'T01', 'T10', 'T11', 'T12'], errors: [] });
+    { has: true, ids: ['T00', 'T01', 'T10', 'T11', 'T12'], errors: [] });
   assert.deepEqual(parseChildren('## Children\nACME-11, ACME-12.\n\nWave 2: ACME-1–ACME-3\n').ids, ['ACME-11', 'ACME-12', 'ACME-1', 'ACME-2', 'ACME-3']);
 });
 
@@ -205,17 +205,17 @@ test('children: anything outside the grammar is an error, never skipped', () => 
     '## Children', 'Wave 1: C1, C2.', 'Wave 2: C10—C12.', 'C10 to C12', '- C13', 'Some prose here.', 'Wave 3: C5–D7.', 'Wave 4: C9–C8.',
     '## Children', 'C20',
   ].join('\n'));
-  assert.deepEqual(r.ids, ['C1', 'C2']);
+  assert.deepEqual(r.ids, ['C1', 'C2', 'C20']); // ids under a second heading are still looked up
   assert.deepEqual(r.errors, [
-    '## Children line 2: "Wave 2: C10\\u{2014}C12." is outside the accepted grammar (Wave N: id, id–id.)',
-    '## Children line 3: "C10 to C12" is outside the accepted grammar (Wave N: id, id–id.)',
-    '## Children line 4: "- C13" is outside the accepted grammar (Wave N: id, id–id.)',
-    '## Children line 5: "Some prose here." is outside the accepted grammar (Wave N: id, id–id.)',
-    '## Children line 6: "C5\\u{2013}D7" is not a range: the ends have different prefixes',
-    '## Children line 7: "C9\\u{2013}C8" is not a range: it runs backwards',
-    'a second "## Children" heading; a parent has exactly one',
+    'has 2 "## Children" headings (lines 1, 9); a ticket has at most one',
+    '## Children, line 3: "Wave 2: C10\\u{2014}C12." is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children, line 4: "C10 to C12" is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children, line 5: "- C13" is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children, line 6: "Some prose here." is outside the accepted grammar (Wave N: id, id–id.)',
+    '## Children, line 7: "C5\\u{2013}D7" is not a range: the ends have different prefixes',
+    '## Children, line 8: "C9\\u{2013}C8" is not a range: it runs backwards',
   ]);
-  assert.deepEqual(parseChildren('## Goal\nx\n'), { ids: [], errors: ['no "## Children" section'] });
+  assert.deepEqual(parseChildren('## Goal\nx\n'), { has: false, ids: [], errors: [] });
 });
 
 test('waits for: open blockers grouped by state', () => {
@@ -321,7 +321,8 @@ test('a failing tracker stops the view; it is never shown as an empty one', asyn
   const { opts } = fixture();
   await assert.rejects(show('', { ...opts, findReady: "echo 'tracker unreachable' >&2; exit 1" }), /^Error: status: find ready failed: tracker unreachable$/);
   const out = await show('', { ...opts, get: `${opts.get} && test {id} != ACME-16` });
-  assert.ok(out.includes('- ACME-16: unreadable, get failed: exit 1'));
+  assert.ok(out.includes('- unreadable ticket ACME-16: get failed: exit 1'));
+  assert.ok(out.includes("- ACME-16 (listed in ACME-10's ## Children, no readable ticket)"));
 });
 
 // ---------------------------------------------------------------------------
@@ -362,7 +363,8 @@ test('a child the parent names but get cannot read is counted and listed as unre
   const records = { JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nWave 8: JA8, JX8.\n'), JA8: rec('JA8', { state: 'approved', wave: 8 }) };
   const out = await show('JP2', fakeOpts(records, { JX8: 'permission denied reading JX8' }));
   assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 2 done, 0 in flight, 1 left, 1 unreadable\./);
-  assert.ok(out.includes('Needs you\n- JX8: unreadable, get failed: permission denied reading JX8'));
+  assert.ok(out.includes('- unreadable ticket JX8: get failed: permission denied reading JX8'));
+  assert.ok(out.includes("- JX8 (listed in JP2's ## Children, no readable ticket)"));
 });
 
 test('a heartbeat more than 2 minutes in the future is not running, and flagged', async () => {
@@ -424,7 +426,7 @@ test('every child the Children section names appears: a mismatched parent and a 
   assert.match(out, /^P2 Parent two \(in progress\): 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
   assert.ok(out.includes('- B5 Mismatched: blocked. parent field mismatch.'));
   assert.ok(out.includes('- B5 Mismatched: named in P2\'s Children, but its parent field is P9.'));
-  assert.ok(out.includes('- B4: named in P2\'s Children, but no such ticket.'));
+  assert.ok(out.includes("- B4 (listed in P2's ## Children, no readable ticket)"));
   assert.ok(!out.includes('Needs you: nothing'));
 });
 
@@ -435,7 +437,7 @@ test('a Children line outside the grammar is flagged in the roll-up, and the val
   };
   const out = await show('JP2', fakeOpts(records));
   assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 1 done, 0 in flight, 1 left\./);
-  assert.ok(out.includes('- JP2 J JP2: ## Children line 2: "JA2 to JA4" is outside the accepted grammar (Wave N: id, id–id.); its children may be missing here.'));
+  assert.ok(out.includes('- JP2 ## Children, line 3: "JA2 to JA4" is outside the accepted grammar (Wave N: id, id–id.)'));
 });
 
 test('an id is fetched once, so an unreadable child is listed and counted once', async () => {
@@ -452,5 +454,128 @@ test('an id is fetched once, so an unreadable child is listed and counted once',
   const gets = calls.filter((c) => c.startsWith('GET '));
   assert.deepEqual(gets.toSorted(), [...new Set(gets)].toSorted());
   assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 3 done, 0 in flight, 2 left, 1 unreadable\./);
-  assert.equal(out.split('\n').filter((l) => l.startsWith('- JX3:')).length, 1);
+  assert.equal(out.split('\n').filter((l) => l === "- JX3 (listed in JP2's ## Children, no readable ticket)").length, 1);
+  assert.equal(out.split('\n').filter((l) => l === '- unreadable ticket JX3: get failed: permission denied reading JX3').length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 3 (the extra grammar round): the round-3 verifier's probes, plain-files folder
+// mode, with the tree rules of /ax:ship (T36).
+
+const P = (children, extra = {}) => ({ fm: { title: '"Parent one"', state: 'in progress', wave: 0, owns: [], blocked_by: [], size: 'M', risk: 'normal', taste: 'false', ...extra }, body: children });
+const K = (state, parent, extra = {}) => ({ fm: child(`Child ${state}`, state, { parent, ...extra }) });
+
+/** A tickets folder from { name: spec }; a spec with `raw` is written as is. Returns show options. */
+function folder(files, logLines = []) {
+  const root = tmp();
+  const dir = path.join(root, 'tickets');
+  fs.mkdirSync(dir);
+  for (const [name, spec] of Object.entries(files)) {
+    const id = name.replace(/\.[A-Za-z]+$/, '');
+    fs.writeFileSync(path.join(dir, name), spec.raw ?? ticket(id, spec.fm, { body: spec.body ?? '' }));
+  }
+  fs.writeFileSync(path.join(root, 'run-log.md'), logLines.join('\n'));
+  return { dir, opts: { tickets: dir, now: NOW, where: { main: root, run_folder: root, budgets: { per_ticket_usd: null, per_ticket_tokens: null } } } };
+}
+
+test('probe: a range with different digit widths (C1–C010) is flagged, never read as done', async () => {
+  const files = { 'P1.md': P('## Children\nC1–C010.\n') };
+  for (let i = 1; i <= 10; i++) files[`C${i}.md`] = K('merged', 'P1');
+  const { opts } = folder(files);
+  const roll = await show('P1', opts);
+  assert.ok(roll.includes('- P1 ## Children, line 19: "C1\\u{2013}C010" is not a range: the ends have different digit widths'));
+  assert.ok(!roll.includes('Needs you: nothing'));
+  const over = await show('', opts);
+  assert.ok(over.includes('- P1 ## Children, line 19: "C1\\u{2013}C010" is not a range: the ends have different digit widths'));
+});
+
+test('probe: "## children" after the real heading is flagged and its ids are still looked up', async () => {
+  const { opts } = folder({ 'P1.md': P('## Children\nC1.\n\n## children\nC2.\n'), 'C1.md': K('merged', 'P1') });
+  const roll = await show('P1', opts);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+  assert.ok(roll.includes('- P1 line 21: heading "## children" is not exactly "## Children"'));
+  assert.ok(roll.includes("- C2 (listed in P1's ## Children, no readable ticket)"));
+});
+
+test('probe: "## Children (more)" is flagged, and a blocked child under it shows', async () => {
+  const { opts } = folder({ 'P1.md': P('## Children\nC1.\n\n## Children (more)\nC2.\n'), 'C1.md': K('merged', 'P1'), 'C2.md': K('blocked', 'P1', { blocked_reason: '"needs the owner"' }) });
+  const roll = await show('P1', opts);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 1 blocked, 0 left\./);
+  assert.ok(roll.includes('- P1 line 21: heading "## Children (more)" is not exactly "## Children"'));
+  assert.ok(roll.includes('- C2 Child blocked: blocked. needs the owner.'));
+  assert.ok((await show('', opts)).includes('- C2 Child blocked: blocked. needs the owner.'));
+});
+
+test('probe: a grandchild, missing or blocked, shows in the parent view and the overview', async () => {
+  const { opts } = folder({
+    'P1.md': P('## Children\nE1.\n'),
+    'E1.md': { fm: child('Middle', 'merged', { parent: 'P1' }), body: '## Children\nX1, X2.\n' },
+    'X2.md': K('blocked', 'E1', { blocked_reason: '"grandchild question"' }),
+  });
+  const roll = await show('P1', opts);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+  assert.ok(roll.includes('- X2 Child blocked: blocked. grandchild question.'));
+  assert.ok(roll.includes("- X1 (listed in E1's ## Children, no readable ticket)"));
+  const over = await show('', opts);
+  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable.'));
+  assert.ok(over.includes("- X1 (listed in E1's ## Children, no readable ticket)"));
+  assert.match(await show('E1', opts), /^E1 Middle \(merged\): 0 of 2 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+});
+
+test('probe: the overview shows a Children line outside the grammar under Needs you', async () => {
+  const { opts } = folder({ 'P1.md': P('## Children\nC1.\nC10 to C12\n'), 'C1.md': K('merged', 'P1') });
+  const over = await show('', opts);
+  assert.ok(over.includes('Needs you\n- P1 ## Children, line 20: "C10 to C12" is outside the accepted grammar (Wave N: id, id–id.)'));
+});
+
+test('probe: C2.MD in the folder is named, and the child it should be is missing', async () => {
+  const { opts, dir } = folder({ 'P1.md': P('## Children\nC1, C2.\n'), 'C1.md': K('merged', 'P1'), 'C2.MD': K('blocked', 'P1') });
+  fs.mkdirSync(path.join(dir, 'stray'));
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'x');
+  const over = await show('', opts);
+  assert.ok(over.includes(`- unreadable ticket ${path.join(dir, 'C2.MD')}: not a ticket file (exactly <id>.md, lower-case .md)`));
+  assert.ok(over.includes(`- unreadable ticket ${path.join(dir, 'notes.txt')}: not a ticket file (exactly <id>.md, lower-case .md)`));
+  assert.ok(over.includes(`- unreadable ticket ${path.join(dir, 'stray')}: not a ticket file (exactly <id>.md, lower-case .md)`));
+  const roll = await show('P1', opts);
+  assert.match(roll, /1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+  assert.ok(roll.includes("- C2 (listed in P1's ## Children, no readable ticket)"));
+  assert.ok(roll.includes('C2.MD: not a ticket file'));
+});
+
+test('probe: a child linked only by its parent field is found by reading every ticket', async () => {
+  const { opts } = folder({ 'P1.md': P('## Children\nC1.\n'), 'C1.md': K('merged', 'P1'), 'C2.md': K('blocked', 'P1', { blocked_reason: '"only my parent field links me"' }) });
+  const roll = await show('P1', opts);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 1 blocked, 0 left\./);
+  assert.ok(!roll.includes('Counts may be short'));
+});
+
+test('probe: _C2 named in Children and first in the run log is still flagged', async () => {
+  const { opts } = folder({ 'P1.md': P('## Children\nC1, _C2.\n'), 'C1.md': K('merged', 'P1') }, ['2026-11-10T08:00Z started _C2 worker']);
+  const roll = await show('P1', opts);
+  assert.ok(roll.includes("- _C2 (listed in P1's ## Children, no readable ticket)"));
+  assert.match(roll, /1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+});
+
+test('probe: huge ranges are flagged at once, with no unbounded loop', async () => {
+  const t0 = Date.now();
+  const { opts } = folder({ 'P1.md': P('## Children\nC1.\nC9007199254740992–C9007199254740994.\nC10000000000000000000–C10000000000000000001.\nC001–C999.\n'), 'C1.md': K('merged', 'P1') });
+  const roll = await show('P1', opts);
+  assert.ok(roll.includes('"C9007199254740992\\u{2013}C9007199254740994" is not a range: more than 15 digits'));
+  assert.ok(roll.includes('"C10000000000000000000\\u{2013}C10000000000000000001" is not a range: more than 15 digits'));
+  assert.ok(roll.includes('"C001\\u{2013}C999" lists more than 500 ids'));
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test('whole tree: everything merged, at every depth, shows clear', async () => {
+  const { opts } = folder({
+    'P1.md': P('## Children\nWave 1: C1–C3. Wave 2: E1.\n'),
+    'C1.md': K('merged', 'P1'), 'C2.md': K('merged', 'P1'), 'C3.md': K('dropped', 'P1'),
+    'E1.md': { fm: child('Middle', 'merged', { parent: 'P1' }), body: '## Children\nX1.\n' },
+    'X1.md': K('merged', 'E1'),
+    'X2.md': K('merged', 'E1'),
+  });
+  const roll = await show('P1', opts);
+  assert.match(roll, /^P1 Parent one \(in progress\): 5 of 5 done, 0 in flight, 0 left\.\n\nNeeds you: nothing\./);
+  const over = await show('', opts);
+  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 5 of 5 done, 0 in flight, 0 left.\n\nNeeds you: nothing.'));
 });
