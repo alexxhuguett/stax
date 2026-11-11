@@ -76,9 +76,10 @@ id, names the rounds it covers, and is one of two kinds:
   present, `<b>` is greater than `<a>`. It covers round `<a>` alone, or every round from
   `<a>` to `<b>`. A list (`rounds 4, 5`), a reversed or one-round range (`rounds 5-4`,
   `rounds 4-4`), a round below 3, or anything else does not match or is not accepted.
-  Every `decision` line whose detail matches `/^owner[- ]?grant/i` is checked; one that
-  is not accepted grants nothing and is reported as malformed with its line number and
-  the first rule it breaks, never guessed at.
+  Every `decision` line whose detail matches `/^owner[- ]?grant/i`, and every near miss
+  (`run-log.md`, "Near-miss check"), is checked; one that is not accepted grants nothing
+  and is reported as malformed with its line number and the first rule it breaks, never
+  guessed at.
 - **One grant per round:** within a ticket, each grant id is used by one line, and each
   round number is covered by at most one grant. In run-log order, a line whose grant id
   (`g<n>`) the ticket already has, or that covers a round an earlier accepted grant of
@@ -135,10 +136,22 @@ per ticket, an owner grant read from free text (a refusal, or a line the owner n
 asked for), one round granted twice, and a verdict whose round cannot be traced back to
 the decision that allowed it.*
 
-The validator follow-up is ticket **T43**: `scripts/evidence.mjs validate` builds exactly
-this grammar (the pairing, both `granted_by` regexes, the ticket match, the grant checks
-on the run log when one is given, and uniqueness across the ticket's verdicts). Until it
-lands, the validator rejects every round above 2, which fails safe.
+**Enforced by the validator, not by memory** (T52, decision 2026-11-11 "Closing T36 and
+T37 after a fourth round"):
+- `scripts/evidence.mjs validate <verdict.md> [--run-log <run-log.md>] [--evidence
+  <run folder>/evidence]` and `finish <bundle>` check exactly this grammar: the pairing,
+  both `granted_by` regexes (quoted), the ticket match, the grant checks on the run log
+  and uniqueness across the ticket's other verdicts. For a round above 2 the run log and
+  the evidence folder are always read (by default those of the run folder the verdict
+  sits in); when either can't be read, the verdict is rejected, never assumed granted.
+- `scripts/evidence.mjs rounds <ticket> --run-log <run-log.md> --evidence <run
+  folder>/evidence` is the **round gate**: the next round is one more than the highest
+  `round` among the ticket's verdicts. It prints `round: <n>` and, above 2,
+  `granted_by: "<grant>"` (the line the verifier brief carries) and exits 0, or refuses
+  with exit 1 when no accepted grant covers that round. It reports every malformed grant
+  line of the ticket, and decision lines that mention a grant in free text, on stderr;
+  neither grants anything. No fix round or extra round is launched until it passes
+  (`skills/build/launch.md`).
 
 Example run-log lines (the first is in `run-log.md`'s "Decided for you" examples):
 ```text
