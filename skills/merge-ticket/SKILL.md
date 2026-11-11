@@ -13,16 +13,17 @@ ticket at a time, so each rebase starts from a base no other merge is about to c
 **Never**, whatever the step says: resolve a conflict or edit code (the worker does);
 commit to, rebase or push the worker's branch; force-push, reset or rewrite the
 integration branch (fixes are new commits or reverts, because other workers build on it);
-touch the production branch (that is `/ax:ship`). A step that seems to need one of these
+touch the production branch (only Ship reaches it). A step that seems to need one of these
 stops and reports instead.
+
+In Claude Code, Ship is `/ax:ship` and the build run is `/ax:build`. <!-- cc -->
 
 Tickets, docs and the code host are reached only through the generic verbs; git is used
 directly for the local steps, with the exact commands in [commands.md](commands.md).
 
 ## Names
 
-- `ID`: the ticket id. `INT`: `branches.integration` from the project settings (default
-  `dev`).
+- `ID`: the ticket id. `INT`: `branches.integration` in the project settings (`dev`).
 - `BR`: the ticket branch, the ticket's `claimed_by` (still set while it is `verifying`).
 - `MAIN`: the main checkout; tickets (plain files) and shared docs are committed there.
 - `REMOTE`: `origin`. A repo with no remote is a "local merge": skip every push, every
@@ -39,8 +40,8 @@ directly for the local steps, with the exact commands in [commands.md](commands.
 1. **Active build run, then dev green.** Read `RUN/run-log.md`. Of its run-level lines
    (`run-start`, `run-end`, and `paused`, `resumed`, `stopped` with ticket `-`), the
    last must be `run-start` or `resumed`. If the file is missing or the last is another
-   one, stop with `merge-ticket: no active build run; merges happen only inside
-   /ax:build`, so a misfired load never merges anything. Then call `CI status` on `INT`;
+   one, stop with `merge-ticket: no active build run; merges happen only inside a
+   build run`, so a misfired load never merges anything. Then call `CI status` on `INT`;
    `pass` or `none` goes on. On `fail`, or when the run log's last `dev-broken` line has
    no later `dev-fixed`, follow [dev-broken.md](dev-broken.md) and merge only its fix
    ticket, otherwise a second merge lands on a broken base. On `pending`, stop and
@@ -145,6 +146,5 @@ rebase 3f2a9c1 onto dev 8be41d0 in stax-merge-ACME-12 -> clean; npm test -> pass
 push a71be04 -> origin dev      (fast-forward)
 set state ACME-12 "taste pending" coordinator "merged into dev as a71be04, waiting for the owner"
 run log: 2026-11-10T12:45Z merged ACME-12 a71be04 on dev (base 8be41d0), taste pending
-write note docs/architecture.md; create "Orders table flickers on resize" (proposed)
-commit "Merge ACME-12"; delete t/ACME-12-search-box and its worktrees
+write note docs/architecture.md; create "Orders table flickers on resize"; commit "Merge ACME-12"; delete t/ACME-12-search-box
 ```
