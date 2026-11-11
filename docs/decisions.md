@@ -735,3 +735,12 @@ shapes close the class for our own agents, and the server enforces what hooks ca
 **Why:** the owner's earlier T12 instruction and the later general fail-open rule
 conflicted; nothing reaches real use before activation, so gating activation keeps the
 safety while unblocking the build.
+
+## 2026-11-11: The coordinator applies the precedence rule itself
+- When a fail-open gap's follow-up can block activation (hook registration in T40, or
+  Ship) and nothing live uses the code yet, the coordinator merges with that follow-up
+  without asking and lists it in the digest under "decided for you".
+- The owner is asked only for fail-open gaps in code that is already live or has no
+  activation gate.
+- Applied first to T14 (follow-up T44 blocks T40) and T06 (follow-up T45 blocks Ship).
+**Why:** the owner's answers to T12, T14 and T06 followed this pattern every time.
