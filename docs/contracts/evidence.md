@@ -52,48 +52,57 @@ skipped Doctor on tickets that do need one.* (W7 header: "Doctor result"; P4 "no
 without evidence".)
 
 **Extra rounds (`round` above 2).** W7 blocks a ticket after two failed rounds; an extra
-round exists only when something granted it: the coordinator under decision 2026-11-11
-"The coordinator decides narrow verification failures itself" (which allows **one** extra
-grammar round), or the owner. A **grant** is one round allowed by one run-log `decision`
-line (`run-log.md`); every grant is used by at most one verdict. This is the **accepted
-grammar** (W9):
+round exists only when a **grant** in the run log (`run-log.md`) allows it. A grant has an
+id, names the rounds it covers, and is one of two kinds:
+- **Coordinator grant**, id `<ticket>-dfy`: the ticket's accepted "Decided for you" line
+  with outcome `extra-round` (line format: `run-log.md`, "Decided for you"). Decision
+  2026-11-11 "The coordinator decides narrow verification failures itself" allows **one**
+  extra grammar round, so a ticket has **at most one coordinator grant, ever**, and it
+  covers **round 3 only**. The first accepted `extra-round` line for the ticket (in run-log
+  order) is that grant; every later `extra-round` line for the same ticket is invalid,
+  grants nothing, is reported as malformed, and no verdict may cite it.
+- **Owner grant**, id `<ticket>-g<n>`: a structured line the coordinator writes when, and
+  only when, the owner grants rounds in conversation. Nothing else counts as an owner
+  grant: not free text in another `decision` line, not a line the owner did not ask for.
+  Matched against the whole run-log line:
+
+  ```text
+  ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) decision ([A-Za-z0-9_-]+) owner-grant: g([1-9][0-9]*); rounds ([1-9][0-9]*)(?:-([1-9][0-9]*))?; (\S.*)$
+  ```
+
+  Groups: 1 timestamp, 2 ticket, 3 grant number `<n>`, 4 first round `<a>`, 5 last round
+  `<b>` (absent for a single round), 6 note (one plain sentence: what the owner said and
+  why). The line is accepted only when it matches **and** `<a>` is 3 or more and, when
+  present, `<b>` is greater than `<a>`. It covers round `<a>` alone, or every round from
+  `<a>` to `<b>`. A list (`rounds 4, 5`), a reversed or one-round range (`rounds 5-4`,
+  `rounds 4-4`), a round below 3, or anything else does not match or is not accepted.
+  Every `decision` line whose detail matches `/^owner[- ]?grant/i` is checked; one that
+  is not accepted grants nothing and is reported as malformed with its line number and
+  the first rule it breaks, never guessed at.
+- **One grant per round:** within a ticket, each grant id is used by one line, and each
+  round number is covered by at most one grant. In run-log order, a line whose grant id
+  (`g<n>`) the ticket already has, or that covers a round an earlier accepted grant of
+  the ticket already covers (the coordinator grant covers round 3), is invalid as a
+  whole, grants nothing, and is reported as malformed.
+
+This is the **accepted grammar** (W9) for the verdict:
 - `round` is a plain integer matching `^[1-9][0-9]*$` and a safe integer (so `0`, `-1`,
   `03`, `"3"` and `3.0` are rejected).
 - `round` 1 or 2: `granted_by` is absent.
-- `round` 3 or more: `granted_by` is present, a quoted string that matches the whole of
-  one of these:
+- `round` 3 or more: `granted_by` is present, a quoted string that cites one grant id and
+  matches the whole of one of these:
 
   ```text
-  ^decided-for-you ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)$
-  ^owner ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)$
+  ^decided-for-you ([A-Za-z0-9_-]+)-dfy$
+  ^owner ([A-Za-z0-9_-]+)-g([1-9][0-9]*)$
   ```
 
-  Group 1 is the timestamp of the `decision` line that granted the round, exactly as
-  written in the run log.
-- **`decided-for-you <ts>` is valid only with `round: 3`.** It names an accepted "Decided
-  for you" line (`run-log.md`) for the same ticket with outcome `extra-round`, and that
-  line grants **exactly one round: round 3**. The coordinator cannot grant round 4 or
-  later.
-- **`owner <ts>` is valid with `round: 3` or more, and is the only form for round 4 and
-  up.** It names an owner grant line: a `decision` line for the same ticket whose detail
-  does not match `/^decided[- ]for[- ]you/i` and contains **exactly one** match of this
-  pattern (case-sensitive):
-
-  ```text
-  (?<![A-Za-z0-9-])extra (?:round(?: ([1-9][0-9]*))?|rounds ([1-9][0-9]*)-([1-9][0-9]*))(?![A-Za-z0-9-]|\s[0-9])
-  ```
-
-  `extra round` (no number) grants one round, any round from 3 up; `extra round <n>`
-  grants round `<n>` only; `extra rounds <a>-<b>` grants each round from `<a>` to `<b>`.
-  Every named round is 3 or more and `<a>` is at most `<b>`; otherwise the line grants
-  nothing. The verdict's `round` must be one the line grants. One owner line therefore
-  covers one round unless it names more.
-- **Uniqueness:** no two verdicts for the same ticket may cite the same grant. A
-  `decided-for-you` line, or an owner line that names no round number, is one grant: at
-  most one verdict for that ticket may carry that `granted_by`. An owner line that names
-  rounds is one grant per named round: at most one verdict for that ticket may carry
-  that `granted_by` with each `round`. A second verdict on another commit for the same
-  round needs a new grant.
+  Group 1 equals the verdict's `ticket`. `decided-for-you <ticket>-dfy` is valid only with
+  `round: 3`. `owner <ticket>-g<n>` is valid with `round: 3` or more, is the only form for
+  round 4 and up, and the cited grant must cover the verdict's `round`.
+- **Uniqueness:** at most one verdict per ticket per round above 2, so no grant covers
+  more verdicts than the rounds it names. A second verdict for the same round, on any
+  commit, is rejected.
 - Anything else is rejected as malformed.
 
 | `round` | `granted_by` | Valid? |
@@ -101,57 +110,66 @@ grammar** (W9):
 | 1 or 2 | absent | yes |
 | 1 or 2 | anything, `null` included | no |
 | 3 or more | absent or `null` | no |
-| 3 | `"decided-for-you <ts>"`: accepted `extra-round` line, same ticket, not cited by another verdict | yes |
-| 4 or more | `"decided-for-you <ts>"` | no, whatever the line says |
-| 3 or more | `"owner <ts>"`: owner line, same ticket, granting this round, grant not used by another verdict | yes |
-| 3 or more | `"owner <ts>"` whose line names other rounds only (`extra round 4` cited by round 5) | no |
-| 3 or more | a `granted_by` already used for the same grant by another verdict of the ticket | no |
-| 3 or more | any other text (`"coordinator"`, `"owner"`, a short or reformatted timestamp) | no |
+| 3 | `"decided-for-you <ticket>-dfy"`, the ticket's one coordinator grant exists | yes |
+| 4 or more | `"decided-for-you <ticket>-dfy"` | no |
+| 3 | `"decided-for-you <ticket>-dfy"` when the ticket's first `extra-round` line is missing or the cited one is a later, second line | no (there is no second coordinator grant to cite) |
+| 3 or more | `"owner <ticket>-g<n>"`, accepted owner grant `g<n>` of this ticket covering this round | yes |
+| 3 or more | `"owner <ticket>-g<n>"` whose grant covers other rounds only (`rounds 4` cited by round 5) | no |
+| 3 or more | `"owner <ticket>-g<n>"` whose line is malformed, a duplicate `g<n>`, or overlaps an earlier grant | no |
+| 3 or more | a grant of another ticket (`"owner ACME-19-g1"` on ACME-14) | no |
+| 3 or more | any other text (`"coordinator"`, `"owner"`, `"owner g1"`, a timestamp, `"decided-for-you 2026-11-10T14:20Z"`) | no |
+| 3 or more | any `granted_by`, when another verdict of the ticket already has this `round` | no |
 
 - **What each reader can check:** the verdict alone settles the `round` and `granted_by`
-  pairing and the regexes (the first, second, third, fifth and last rows); with the run
-  log, the reader also rejects a named line that is missing, is for another ticket, is
-  not an accepted `extra-round` line (for `decided-for-you`), or does not grant this
-  round (for `owner`); with the other `verdict.md` files under
-  `evidence/<ticket>/`, it also enforces uniqueness.
+  pairing, both regexes and the ticket match (rows 1-5, 10 and 11); with the run log, the
+  reader also checks that the cited grant exists, is accepted, is not a second
+  coordinator grant, a duplicate id or an overlap, and covers this round (rows 6-9); with
+  the other `verdict.md` files under `evidence/<ticket>/`, it also enforces uniqueness
+  (row 12).
 - The `## Header` says it in one line: `Round note: fix round 3, an extra round granted
-  by the coordinator (decided-for-you 2026-11-10T14:20Z).` or `Round note: fix round 4,
-  an extra round granted by the owner (owner 2026-11-10T16:00Z).`
+  by the coordinator (decided-for-you ACME-14-dfy).` or `Round note: fix round 4, an
+  extra round granted by the owner (owner ACME-14-g1).`
 
-*Prevents: a third or later round that nobody granted, one coordinator grant stretched
-over several rounds, one grant reused by two verdicts, and a verdict whose round cannot
-be traced back to the decision that allowed it.*
+*Prevents: a third or later round that nobody granted, more than one coordinator round
+per ticket, an owner grant read from free text (a refusal, or a line the owner never
+asked for), one round granted twice, and a verdict whose round cannot be traced back to
+the decision that allowed it.*
 
 The validator follow-up is ticket **T43**: `scripts/evidence.mjs validate` builds exactly
-this grammar (the pairing, both regexes, the run-log checks when a run log is given, and
-uniqueness across the ticket's verdicts). Until it lands, the validator rejects every
-round above 2, which fails safe.
+this grammar (the pairing, both `granted_by` regexes, the ticket match, the grant checks
+on the run log when one is given, and uniqueness across the ticket's verdicts). Until it
+lands, the validator rejects every round above 2, which fails safe.
 
-Example run-log lines (the first is the first example in `run-log.md`, "Decided for
-you"):
+Example run-log lines (the first is in `run-log.md`'s "Decided for you" examples):
 ```text
 2026-11-10T14:20Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 fails on empty query only
-2026-11-10T16:00Z decision ACME-14 the owner grants extra round 4 for the empty-query fix
-2026-11-10T17:10Z decision ACME-19 the owner grants extra rounds 3-4 for the date parser
+2026-11-10T15:00Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 still fails on empty query
+2026-11-10T16:00Z decision ACME-14 owner-grant: g1; rounds 4; the owner allowed one more round for the empty-query fix
+2026-11-10T17:10Z decision ACME-19 owner-grant: g1; rounds 3-4; the owner allowed two more rounds for the date parser
+2026-11-10T17:20Z decision ACME-19 owner-grant: g2; rounds 4-5; the owner allowed more rounds
+2026-11-10T17:30Z decision ACME-19 owner-grant: g3; rounds 5, 6; the owner allowed more rounds
+2026-11-10T17:40Z decision ACME-19 the owner declines an extra round
 ```
-They allow exactly these verdicts: ACME-14 round 3 with
-`granted_by: "decided-for-you 2026-11-10T14:20Z"`, ACME-14 round 4 with
-`granted_by: "owner 2026-11-10T16:00Z"`, and ACME-19 rounds 3 and 4, each with
-`granted_by: "owner 2026-11-10T17:10Z"`, one verdict each. ACME-14 round 4 citing
-`decided-for-you 2026-11-10T14:20Z`, ACME-14 round 5 citing `owner 2026-11-10T16:00Z`,
-and a second ACME-14 round 3 verdict citing the same coordinator line are all rejected.
+ACME-14's grants: `ACME-14-dfy` (round 3, the 14:20Z line) and `ACME-14-g1` (round 4).
+The 15:00Z line is a second coordinator grant: invalid, reported as malformed. ACME-19's
+grants: `ACME-19-g1` (rounds 3 and 4). `g2` overlaps `g1` on round 4 and `g3` uses a list:
+both invalid and reported. The 17:40Z line is an ordinary decision and grants nothing.
+So exactly these verdicts are allowed, one each: ACME-14 round 3 citing
+`decided-for-you ACME-14-dfy`, ACME-14 round 4 citing `owner ACME-14-g1`, and ACME-19
+rounds 3 and 4 citing `owner ACME-19-g1`. Any round 5, any second verdict for one of
+those rounds, and ACME-14 round 4 citing `decided-for-you ACME-14-dfy` are rejected.
 
 Example frontmatter lines for the granted third and fourth rounds of ACME-14 (two
 verdicts):
 ```yaml
 ticket: ACME-14
 round: 3
-granted_by: "decided-for-you 2026-11-10T14:20Z"
+granted_by: "decided-for-you ACME-14-dfy"
 ```
 ```yaml
 ticket: ACME-14
 round: 4
-granted_by: "owner 2026-11-10T16:00Z"
+granted_by: "owner ACME-14-g1"
 ```
 
 Sections:
