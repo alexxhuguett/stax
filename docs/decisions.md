@@ -682,3 +682,16 @@ instead of the accepted set.
   fails open.
 **Why:** T00, T12 and T14 each stalled on owner questions whose answer followed a clear
 pattern; a fail-safe failure can wait for a follow-up, a fail-open one cannot.
+
+## 2026-11-11: The coordinator claims; workers never do (W5 refinement)
+- The **coordinator** claims a ticket (holder = the worker's `t/<id>-<slug>` branch) right
+  before launching its worker. W5's "claim and worktree" step moves to the coordinator.
+- `work-ticket`'s guard **only checks**: the ticket is `in progress` and held by this
+  worker's branch; otherwise it stops and changes nothing. It never claims, and never
+  makes up a branch name.
+- The worker's **heartbeat hook still renews the lease**, matched on the holder branch.
+- Supersedes the `work-ticket` part of 2026-11-11 "Internal skills are hidden but
+  preloadable" ("needs a claimed ticket" now means: claimed by the coordinator for this
+  worker's branch).
+**Why:** T20's verification found that a guard which claims lets a misfire with only a
+ticket id take work (fails open); keeping atomic claims in one place closes that.
