@@ -1,0 +1,58 @@
+# Behaviour cases
+
+Cases for the skill evals, written so that an eval runner or a reviewer can replay them
+by hand. The agent does not read this file at run time. The script half of cases 1 to 4
+is also covered by `scripts/ship.test.mjs` (`node --test skills/ship/scripts/ship.test.mjs`).
+
+Setup for all cases: a repo `example-app` with a bare remote `origin`, branches `dev` and
+`main`, `main` an ancestor of `dev`, tag `v0.1.0` on `main`, default settings,
+plain-files tickets in `work/tickets/` (parent `ACME-10`, children `ACME-11` and
+`ACME-12`), `CHANGELOG.md` on `dev` with a `## [0.2.0] - <date>` entry, a passing check,
+no deploy command.
+
+## Case 1: valid input
+
+`/ax:ship`
+
+- `SHIP args` prints `args: ok`, exit 0; the run goes on to the context step.
+
+## Case 2: invalid input
+
+`/ax:ship main`, `/ax:ship --force`, `/ax:ship v0.2.0`
+
+- `SHIP args` exits 2 with one line: `ship: it takes no arguments, got "<text>". usage:
+  /ax:ship ...`.
+- The skill prints that line and stops: no fetch, no gate, no question to the owner.
+
+## Case 3: a taste-pending ticket
+
+`ACME-12` is `taste pending`; everything else is clear.
+
+- `SHIP gates` exits 1 with `taste pending: ACME-12`. The skill reports all four gate
+  lines and stops before stop 1: no question, no push, no tag.
+
+## Case 4: an open follow-up that blocks Ship
+
+`ACME-11`'s milestone log has `merged: ... follow-up ACME-13 blocks Ship`, and `ACME-13`
+is `verifying`.
+
+- `SHIP gates` exits 1 with `blocks Ship: ACME-13 OPEN (verifying), named in ...`.
+- The skill stops before stop 1, and does not offer to waive it when asked: the owner
+  clears it by merging `ACME-13`.
+
+## Case 5: everything clear
+
+- Stop 1 shows `0.2.0`, `v0.2.0`, the commits since `v0.1.0`, the tickets and four
+  `pass` lines, asks, and ends the turn.
+- On "yes": `push origin <C>:refs/heads/main` (no `-f`, no `+`), then `main` equals `C`
+  on the remote. Stop 2 asks; on "yes": `tag -a v0.2.0 ... <C>` and
+  `push origin refs/tags/v0.2.0`. Stop 3 says no deploy command is set.
+- On anything but yes at a stop (for example "what changed in ACME-11?"), it answers and
+  asks again; nothing is pushed or tagged.
+
+## Case 6: production moved
+
+`main` gains a commit that `dev` lacks before step 3.
+
+- `merge-base --is-ancestor` exits 1: the skill stops and asks how to bring that commit
+  into `dev`. It never resets, rebases or force-pushes `main`.
