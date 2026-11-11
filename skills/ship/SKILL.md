@@ -80,8 +80,20 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
       naming it in `parent`) in a state other than `merged` or `dropped` blocks, so a
       follow-up blocks by its state, never by its wording (decision 2026-11-11,
       "Precedence"). Taste-pending tickets get their own line (the owner reviews each
-      and moves it to `merged`). An unreadable or missing child blocks, and so does
-      exit 2: unknown is never read as done.
+      and moves it to `merged`). Unknown is never read as done, so these block too: an
+      unreadable or missing child, a parent with no children, no tickets at all, a
+      second `## Children` heading, any `## Children` line outside the grammar below
+      (the message names the line), and exit 2. The fix goes in the ticket, never here.
+
+      `## Children` accepted grammar. Each line is blank, or a list of waves, or a plain list:
+      ```text
+      wave-line = wave ( " " wave )*      wave  = "Wave " N ": " list "."  (last "." optional)
+      list-line = list [ "." ]            list  = entry ( ", " entry )*
+      entry     = ID | ID "–" ID          range: en dash, no spaces, same prefix, start <= end
+      ID        = [A-Za-z0-9_-]+          the ticket id pattern; N = 0 | [1-9][0-9]*
+      ```
+      For example `Wave 0: T00, T01. Wave 1: T10–T25.` Anything else blocks: an em dash,
+      `C10 to C12`, prose, bullets, or trailing spaces.
    2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
       It gives `V` and `TAG`; exit 1 means no entry for a new version yet.
    3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in

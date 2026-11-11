@@ -56,3 +56,12 @@ No ticket or log line mentions Ship.
 
 - `merge-base --is-ancestor` exits 1: the skill stops and asks how to bring that commit
   into `dev`. It never resets, rebases or force-pushes `main`.
+
+## Case 7: a `## Children` line outside the grammar
+
+`ACME-10`'s `## Children` reads `Wave 1: ACME-11—ACME-13.` (em dash). `ACME-12` has no
+ticket file; `ACME-11` and `ACME-13` are merged.
+
+- `SHIP gates` exits 1 with `blocked: ACME-10 ## Children, line <n>: ... outside the
+  accepted grammar`. The skill stops before stop 1 and points at that line; it never
+  guesses which ids were meant.
