@@ -159,6 +159,9 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - **T43:** `scripts/evidence.mjs validate` accepts extra rounds with `granted_by` per the
   T29 grammar, and `run-log.md` states the grant lines (until then, round > 2 is rejected
   and verdicts note the real round).
+- Command hooks: `.GIT/config` (case variant) redirections on case-insensitive disks;
+  `git checkout -b t/X && git push -u origin t/X` asks because "own" is read before the
+  chain (fail safe); `git checkout dev -- file` read as a branch switch (fail safe).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
