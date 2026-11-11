@@ -758,3 +758,15 @@ safety while unblocking the build.
 - Fail-safe follow-ups go to a v1.1 list in the backlog, built after Ship.
 - Wave-2 tickets get priority for free worker slots.
 **Why:** v1 should ship once nothing fails open; fail-safe polish can wait.
+
+## 2026-11-11: Accepted forms for finding the main checkout (T46)
+
+**Decision.** Skill and adapter commands never run git inside a command substitution. Git
+commands use literal values (`git -C <MAIN> …`, with `<MAIN>` noted from an earlier step).
+Non-git commands may use `$(node <plugin>/scripts/main-checkout.mjs [--tickets])`; the
+script asks git itself (from node, with `GIT_DIR`, `GIT_WORK_TREE` and `GIT_COMMON_DIR`
+dropped) and refuses with exit 1 whenever it can't prove the main checkout.
+
+**Why.** The command hooks block git inside substitutions (2026-11-11 T14 entries), so
+the skills must not need it; computing the path in node keeps one tested implementation.
+Exotic layouts that still resolve wrongly are T51, which blocks T40 (precedence rule).
