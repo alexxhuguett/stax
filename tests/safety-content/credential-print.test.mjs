@@ -836,3 +836,98 @@ test('config read errors and crashes still fail closed with the T55 rules', () =
   assert.equal(r3('git remote -vv', 'plain', 'eacceshome'), 'block');
   assert.throws(() => handle(bash('git remote -vv'), deps({ readFile: () => { throw new Error('boom'); } })));
 });
+
+// ---- T55 fix round 1: bare repos, config.worktree, system config, parallel ::: ----
+
+const WORKTREE_EXT = '[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n';
+const FIX1_FILES = {
+  ...ROUND3_FILES,
+  // Bare repos: a git dir with HEAD and config, and no .git.
+  [`${S}/app.git/HEAD`]: 'ref: refs/heads/main\n',
+  [`${S}/app.git/config`]: `[core]\n\tbare = true\n${CRED_CONFIG}`,
+  [`${S}/cleanbare.git/HEAD`]: 'ref: refs/heads/main\n',
+  [`${S}/cleanbare.git/config`]: `[core]\n\tbare = true\n${PLAIN_CONFIG}`,
+  [`${S}/lockedbare.git/HEAD`]: 'ref: refs/heads/main\n',
+  // A credential URL in config.worktree, in a main worktree and in a linked one.
+  [`${S}/wtcfg/.git/config`]: `${WORKTREE_EXT}${PLAIN_CONFIG}`,
+  [`${S}/wtcfg/.git/config.worktree`]: CRED_CONFIG,
+  [`${S}/main/.git/config`]: `${WORKTREE_EXT}${PLAIN_CONFIG}`,
+  [`${S}/wt2/.git`]: `gitdir: ${S}/main/.git/worktrees/wt2\n`,
+  [`${S}/main/.git/worktrees/wt2/commondir`]: '../..\n',
+  [`${S}/main/.git/worktrees/wt2/config.worktree`]: CRED_CONFIG,
+};
+
+function fix1(command, cwd = 'plain', extra = {}) {
+  const d = probeDeps('home', { ...FIX1_FILES, ...extra });
+  const readFile = d.readFile;
+  d.readFile = (p) => {
+    if (p === `${S}/lockedbare.git/config`) throw eacces(p);
+    return readFile(p);
+  };
+  try {
+    return handle({ ...bash(command.replaceAll('$S', S)), cwd: `${S}/${cwd}` }, d).decision;
+  } catch {
+    return 'block';
+  }
+}
+
+test('a bare repo is found from a cwd inside it and from -C, the way git finds it', () => {
+  for (const [command, cwd] of [
+    ['git remote -v', 'app.git'], ['git config --get remote.origin.url', 'app.git'], ['git remote -v', 'app.git/refs/heads'],
+    ['git -C ../app.git remote -v', 'plain'], ['git -C ../app.git config --get remote.origin.url', 'plain'],
+    ['git -C $S/app.git remote get-url origin', 'plain'], ['git --git-dir=$S/app.git remote -v', 'plain'],
+  ]) {
+    assert.equal(fix1(command, cwd), 'block', `${command} (cwd ${cwd})`);
+  }
+  // A clean bare repo, and names only, are allowed; an unreadable bare config blocks.
+  assert.equal(fix1('git remote -v', 'cleanbare.git'), 'allow');
+  assert.equal(fix1('git -C ../cleanbare.git remote -v', 'plain'), 'allow');
+  assert.equal(fix1('git -C ../app.git remote', 'plain'), 'allow');
+  assert.equal(fix1('git -C ../lockedbare.git remote -v', 'plain'), 'block');
+});
+
+test('a credential URL in config.worktree makes a URL print block', () => {
+  for (const cwd of ['wtcfg', 'wt2']) {
+    assert.equal(fix1('git remote -v', cwd), 'block', cwd);
+    assert.equal(fix1('git config --get remote.origin.url', cwd), 'block', cwd);
+    assert.equal(fix1('git config --get user.name', cwd), 'allow', cwd);
+  }
+  assert.equal(fix1('git remote -v', 'main'), 'allow');
+});
+
+test('a credential URL or an include in a system git config makes a URL print block', () => {
+  assert.equal(fix1('git remote -v', 'plain', { '/etc/gitconfig': CRED_CONFIG }), 'block');
+  assert.equal(fix1('git remote -v', 'plain', { '/opt/homebrew/etc/gitconfig': '[include]\n\tpath = x\n' }), 'block');
+  assert.equal(fix1('git remote -v', 'plain', { '/etc/gitconfig': '[core]\n\tautocrlf = input\n' }), 'allow');
+});
+
+test('GNU parallel: ::: ends the command, and the command is read with the target changed', () => {
+  for (const command of [
+    'parallel git -C {} remote -v ::: $S/cred', 'parallel -j1 git -C {} remote -v ::: ../cred', "parallel 'git -C {} remote -v' ::: ../cred",
+    'parallel git remote -v ::: a', 'parallel git config --get remote.origin.url :::: list.txt', "parallel -j2 'gh auth token' ::: a",
+    'ls | parallel git -C {} remote -v',
+  ]) {
+    assert.equal(fix1(command), 'block', command);
+  }
+  for (const command of ['parallel gzip ::: a b', 'parallel echo {} ::: a', "parallel 'git -C {} status' ::: a b"]) {
+    assert.equal(fix1(command), 'allow', command);
+  }
+});
+
+test('git remote with a subcommand git does not list counts as a URL print', () => {
+  assert.equal(fix1('git remote -v foo', 'cred'), 'block');
+  assert.equal(fix1('git remote -v foo', 'plain'), 'allow');
+  for (const command of ['git remote add x https://example.org/x.git', 'git remote rm x', 'git remote update', 'git remote prune origin', 'git remote set-head origin -a']) {
+    assert.equal(fix1(command, 'cred'), 'allow', command);
+  }
+});
+
+test('command words match in any letter case, and an alias under -C is a target change', () => {
+  assert.equal(fix1('GIT remote -v', 'cred'), 'block');
+  assert.equal(fix1('GH auth token'), 'block');
+  assert.equal(fix1('Git config --get credential.helper'), 'block');
+  assert.equal(fix1("git -C $S/plain -c alias.r='remote -v' r"), 'block');
+  assert.equal(fix1("git -C ../cred -c alias.r='remote -v' r"), 'block');
+  assert.equal(fix1("git -c alias.r='remote -v' r", 'plain'), 'allow');
+  assert.equal(fix1('GIT status', 'cred'), 'allow');
+});
