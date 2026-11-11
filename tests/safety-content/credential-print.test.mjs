@@ -729,7 +729,8 @@ test('git ls-remote with no repository prints the remote URL', () => {
   assert.equal(r3('git ls-remote', 'cred'), 'block');
   assert.equal(r3('git ls-remote --heads', 'cred'), 'block');
   assert.equal(r3('git ls-remote origin', 'cred'), 'allow');
-  assert.equal(r3('git ls-remote -q', 'cred'), 'allow');
+  // Round 3: stricter. -q with no repository is not proven quiet, so it counts too.
+  assert.equal(r3('git ls-remote -q', 'cred'), 'block');
   assert.equal(r3('git ls-remote', 'plain'), 'allow');
 });
 
@@ -917,8 +918,15 @@ test('GNU parallel: ::: ends the command, and the command is read with the targe
 test('git remote with a subcommand git does not list counts as a URL print', () => {
   assert.equal(fix1('git remote -v foo', 'cred'), 'block');
   assert.equal(fix1('git remote -v foo', 'plain'), 'allow');
-  for (const command of ['git remote add x https://example.org/x.git', 'git remote rm x', 'git remote update', 'git remote prune origin', 'git remote set-head origin -a']) {
+  for (const command of ['git remote add x https://example.org/x.git', 'git remote rm x']) {
     assert.equal(fix1(command, 'cred'), 'allow', command);
+  }
+  // Round 3 correction: these were asserted allowed here, a wrong expectation. `prune`
+  // prints `URL: <url>` with the userinfo (T55 round-2 verdict, live); `update` and
+  // `set-head -a` contact the remote and are not proven quiet, so they count as prints.
+  for (const command of ['git remote update', 'git remote prune origin', 'git remote set-head origin -a']) {
+    assert.equal(fix1(command, 'cred'), 'block', command);
+    assert.equal(fix1(command, 'plain'), 'allow', command);
   }
 });
 
@@ -930,4 +938,64 @@ test('command words match in any letter case, and an alias under -C is a target 
   assert.equal(fix1("git -C ../cred -c alias.r='remote -v' r"), 'block');
   assert.equal(fix1("git -c alias.r='remote -v' r", 'plain'), 'allow');
   assert.equal(fix1('GIT status', 'cred'), 'allow');
+});
+
+// ---- T55 round 3 (granted_by "decided-for-you T55-dfy"): git remote as an allow-list ----
+
+test('round-2 verdict probes: git remote prune prints the URL, so it blocks in a credential repo', () => {
+  for (const command of [
+    'git remote prune origin', 'git remote prune --dry-run origin', 'git remote prune -n origin',
+    'git remote -v prune origin', 'git -C ../cred remote prune origin', 'git remote prune --dry origin',
+  ]) {
+    assert.equal(fix1(command, command.includes('-C ../cred') ? 'plain' : 'cred'), 'block', command);
+  }
+  // A known clean repo still allows it.
+  assert.equal(fix1('git remote prune origin', 'plain'), 'allow');
+});
+
+test('every git remote subcommand off the quiet list counts as a URL print', () => {
+  for (const command of [
+    'git remote update', 'git remote update origin', 'git remote show origin', 'git remote get-url origin',
+    'git remote get-url --push origin', 'git remote get-url --all origin', 'git remote frobnicate', 'git remote -v update',
+    'git remote add -f x https://example.org/x.git', 'git remote add --fetch x https://example.org/x.git',
+    'git remote add --fe x https://example.org/x.git', 'git remote add -ft main x https://example.org/x.git',
+    'git remote add --bogus x https://example.org/x.git', 'git remote set-head origin -a', 'git remote set-head origin --auto',
+    'git remote set-head --au origin', 'git remote rm --force x', 'git remote set-url --frob x y',
+  ]) {
+    assert.equal(fix1(command, 'cred'), 'block', command);
+  }
+});
+
+// Each quiet subcommand, with the live proof (git 2.50.1, a scratch repo whose remote URL
+// is https://example-user:fake-token@example.invalid/acme/app.git, no network): the
+// output of each form held no `fake-token`. The full log is in work/handoffs/T55.md.
+test('quiet subcommands (proven not to print a URL) stay allowed in a credential repo', () => {
+  const proven = {
+    add: ['git remote add second https://example.org/x.git', 'git remote add --mirror=fetch m https://example.org/x.git', 'git remote add -t main -m main third https://example.org/x.git', 'git remote add --no-tags x https://example.org/x.git'],
+    'set-branches': ['git remote set-branches origin main', 'git remote set-branches --add origin dev'],
+    'set-head': ['git remote set-head origin main', 'git remote set-head origin -d', 'git remote set-head origin --delete'],
+    rename: ['git remote rename second renamed', 'git remote rename --no-progress a b'],
+    remove: ['git remote remove mirror'],
+    rm: ['git remote rm renamed'],
+    'set-url': ['git remote set-url third https://example.org/new.git', 'git remote set-url --add third https://example.org/y.git', 'git remote set-url --push third https://example.org/p.git', 'git remote set-url --delete third nomatch'],
+  };
+  for (const [sub, commands] of Object.entries(proven)) {
+    for (const command of commands) assert.equal(fix1(command, 'cred'), 'allow', `${sub}: ${command}`);
+  }
+  // Names only, and -v before a quiet subcommand.
+  assert.equal(fix1('git remote', 'cred'), 'allow');
+  assert.equal(fix1('git remote -v rm third', 'cred'), 'allow');
+  assert.equal(fix1('git -C ../cred remote', 'plain'), 'allow');
+});
+
+test('near-misses and skill forms stay allowed after the allow-list', () => {
+  for (const command of [
+    'git ls-remote origin refs/heads/main', 'git ls-remote --exit-code --heads origin main', 'git -C ../cred ls-remote origin refs/tags/v1',
+    'git config user.name', 'git config user.email', 'git fetch origin', 'gh auth status', 'gh auth login --help',
+  ]) {
+    assert.equal(fix1(command, command.includes('-C ../cred') ? 'plain' : 'cred'), 'allow', command);
+  }
+  for (const command of ['git remote get-url origin', 'git remote -v', 'git remote show origin']) {
+    assert.equal(fix1(command, 'plain'), 'allow', command);
+  }
 });
