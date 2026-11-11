@@ -85,12 +85,74 @@ test('a ticket with no parent key and no ## Children blocks (it may be a child m
   assert.match(r.problems[0], /^A-2 has no `parent` and no "## Children"/);
 });
 
-test('## Children: wave labels dropped, en-dash ranges expanded, a bad range blocks', () => {
-  assert.deepEqual(childIds('Wave 0: T00, T01. Wave 1: T10–T12. Wave 3: T40.'), { ids: ['T10', 'T11', 'T12', 'T00', 'T01', 'T40'], errors: [] });
-  assert.deepEqual(childIds('ACME-11, ACME-12').ids, ['ACME-11', 'ACME-12']);
-  const r = g([par('P-1', 'Wave 1: A-1–B-3.')]);
+// Every listed child gets a merged ticket: the gate is clear only if the form is read in full.
+const allMerged = (children, ids) => g([par('P-1', children), ...ids.map((id) => kid(id, 'merged'))]);
+const range = (prefix, a, b, w = 0) => Array.from({ length: b - a + 1 }, (_, i) => `${prefix}${String(a + i).padStart(w, '0')}`);
+
+test('## Children accepted forms: each one is clear when every child is merged', () => {
+  const cases = [
+    // the v1 parent's line, word for word
+    ['Wave 0: T00, T01. Wave 1: T10–T25. Wave 2: T30–T39. Wave 3: T40, T41, T42.', ['T00', 'T01', ...range('T', 10, 25), ...range('T', 30, 39), 'T40', 'T41', 'T42']],
+    ['Wave 1: A-1, A-2.\nWave 2: A-3.', ['A-1', 'A-2', 'A-3']], // one wave per line
+    ['Wave 1: A-1, A-2', ['A-1', 'A-2']], // last wave with no period
+    ['A-1, A-2', ['A-1', 'A-2']], // a plain list
+    ['A-1, A-2.', ['A-1', 'A-2']], // a plain list with a period
+    ['ACME-1–ACME-3', ['ACME-1', 'ACME-2', 'ACME-3']], // a range with a hyphenated prefix
+    ['C08–C10', ['C08', 'C09', 'C10']], // zero padding kept
+    ['ALPHA, C1', ['ALPHA', 'C1']], // an id with no digit is still an id
+    ['\nA-1\n\n', ['A-1']], // blank lines around
+  ];
+  for (const [text, ids] of cases) {
+    assert.deepEqual(childIds(text), { ids, errors: [] }, text);
+    const r = allMerged(text, ids);
+    assert.equal(r.clear, true, `${text}: ${r.problems.join('; ')}`);
+  }
+});
+
+test('## Children rejected forms block and name the line', () => {
+  const cases = [
+    ['Wave 1: C10—C12.', /line \d+: .*outside the accepted grammar/], // em dash
+    ['Wave 1: C10 to C12.', /outside the accepted grammar/],
+    ['Wave 1: C10–C12, the rest later.', /outside the accepted grammar/], // prose
+    ['- C10', /outside the accepted grammar/], // a bullet
+    ['C10, C11 ', /outside the accepted grammar/], // trailing space
+    ['Wave 1: C12–C10.', /runs backwards/],
+    ['Wave 1: A-1–B-3.', /different prefixes/],
+    ['Wave 1: C1–C900.', /more than 500/],
+  ];
+  for (const [text, re] of cases) {
+    const r = allMerged(text, ['C10', 'C11', 'C12']);
+    assert.equal(r.clear, false, text);
+    assert.match(r.problems.join('\n'), re, text);
+  }
+});
+
+test('a listed id with no ticket blocks, digits or not', () => {
+  const r = allMerged('C1, ALPHA', ['C1']);
+  assert.deepEqual(r.open, [{ parent: 'P-1', children: ["ALPHA (listed in P-1's ## Children, no readable ticket)"] }]);
+});
+
+test('a second ## Children heading blocks, and its ids are not dropped silently', () => {
+  const p = par('P-1', 'C1');
+  p.body = p.body.replace('## Milestone log', '## Children\nC2\n\n## Milestone log');
+  const r = g([p, kid('C1', 'merged')]);
   assert.equal(r.clear, false);
-  assert.match(r.problems[0], /can't read the range/);
+  assert.match(r.problems.join('\n'), /P-1 has 2 "## Children" headings/);
+});
+
+test('an empty children set blocks: empty folder, [] on stdin, a parent with no children', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-empty-'));
+  const r1 = run(['gates', '--tickets', dir]);
+  assert.equal(r1.status, 1);
+  assert.match(r1.stdout, /no tickets found/);
+  const r2 = run(['gates', '--from', '-'], '[]');
+  assert.equal(r2.status, 1);
+  assert.match(r2.stdout, /no tickets found/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  const r3 = g([par('P-1', ''), par('P-2', 'B-1'), kid('B-1', 'merged', 'P-2')]);
+  assert.equal(r3.clear, false);
+  assert.match(r3.problems.join('\n'), /P-1 has no children/);
+  assert.match(g([par('P-1', '')]).problems.join('\n'), /no child tickets found/);
 });
 
 test('a taste-pending ticket blocks, whatever its parent', () => {

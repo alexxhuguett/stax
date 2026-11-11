@@ -24,11 +24,26 @@
 //      `parent`). A parent's children are the ids in its "## Children" section plus every
 //      ticket whose `parent` names it. Any child in a state other than "merged" or
 //      "dropped" blocks. A parent whose children are all merged or dropped is done.
-//   2. A child listed in "## Children" with no readable ticket blocks; so does any ticket
-//      file that does not parse or has an invalid id, state or parent, and any
-//      "## Children" range that can't be read. Unknown is never read as done.
+//   2. Unknown is never read as done. These block, each naming its ticket (and line):
+//      a child listed in "## Children" with no readable ticket; a ticket file that does
+//      not parse or has an invalid id, state or parent; a ticket with neither `parent`
+//      nor "## Children"; a second "## Children" heading; any "## Children" line outside
+//      the grammar below; a range that can't be expanded; a parent with no children; no
+//      tickets or no child tickets at all.
 //   3. taste pending: every ticket in "taste pending" is reported on its own line and
 //      blocks until the owner clears it (moves it to "merged").
+//
+// "## Children" accepted grammar (one heading per parent; its lines run to the next
+// "## " heading). Every line is blank or one of:
+//   wave-line = wave ( " " wave )*          wave  = "Wave " N ": " list "."
+//                                            (the last wave's "." may be left out)
+//   list-line = list [ "." ]                list  = entry ( ", " entry )*
+//   entry     = ID | ID "–" ID         (a range, en dash U+2013, no spaces)
+//   ID        = [A-Za-z0-9_-]+ (the ticket id pattern of tickets.md); N = 0 | [1-9][0-9]*
+// A range's ends are one prefix plus digits (`T10–T25`, `ACME-1–ACME-4`), the
+// same prefix, start <= end, at most 500 ids; equal-width numbers keep their zero padding.
+// Example (the v1 parent): "Wave 0: T00, T01. Wave 1: T10–T25. Wave 3: T40, T41."
+// Anything else (an em dash, "C10 to C12", prose, bullets, trailing spaces) blocks.
 //
 // Changelog: Keep a Changelog headings. A released entry is "## [X]" or "## X" (an
 // optional " - date" after it) where X matches SEMVER_RE; "## [Unreleased]" is skipped.
@@ -45,6 +60,13 @@ export const ID_RE = /^[A-Za-z0-9_-]+$/;
 export const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
 const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
 const MILESTONE_RE = /^- (\S+) ([a-z][a-z ]*?)(?::|$| \(by )/;
+const CHILDREN_HEADING_RE = /^## Children\s*$/;
+const ENTRY = '[A-Za-z0-9_-]+(?:\u2013[A-Za-z0-9_-]+)?';
+const LIST = `${ENTRY}(?:, ${ENTRY})*`;
+const WAVE = `Wave (?:0|[1-9][0-9]*): ${LIST}`;
+export const WAVE_LINE_RE = new RegExp(`^${WAVE}(?:\\. ${WAVE})*\\.?$`);
+export const LIST_LINE_RE = new RegExp(`^${LIST}\\.?$`);
+const RANGE_END_RE = /^(.*?)([0-9]+)$/;
 
 export class InputError extends Error {}
 class UsageError extends Error {}
@@ -75,7 +97,8 @@ function splitBody(body, bodyLine) {
   const ch = section('Children');
   const ml = section('Milestone log');
   const milestones = ml === null ? [] : ml.text.split('\n').map((text, i) => ({ text, line: bodyLine + ml.at + 1 + i })).filter((m) => m.text.startsWith('- '));
-  return { childrenText: ch === null ? null : ch.text, milestones };
+  const childrenHeadings = lines.map((l, i) => (CHILDREN_HEADING_RE.test(l) ? bodyLine + i : null)).filter((n) => n !== null);
+  return { childrenText: ch === null ? null : ch.text, childrenLine: ch === null ? null : bodyLine + ch.at + 1, childrenHeadings, milestones };
 }
 
 /** Why a raw ticket can't be used, or null. */
@@ -134,23 +157,49 @@ export function readJson(text, where) {
   return { tickets, unreadable };
 }
 
+/** Expands one range "A–B" into its ids, or returns { reason }. */
+function expandRange(from, to) {
+  const x = RANGE_END_RE.exec(from);
+  const y = RANGE_END_RE.exec(to);
+  if (!x || !y) return { reason: `"${shown(`${from}–${to}`)}" is not a range: both ends must end in digits` };
+  if (x[1] !== y[1]) return { reason: `"${shown(`${from}–${to}`)}" is not a range: the ends have different prefixes` };
+  const a = Number(x[2]);
+  const b = Number(y[2]);
+  if (a > b) return { reason: `"${shown(`${from}–${to}`)}" is not a range: it runs backwards` };
+  if (b - a > 500) return { reason: `"${shown(`${from}–${to}`)}" lists more than 500 ids` };
+  const width = x[2].length === y[2].length ? x[2].length : 0;
+  const ids = [];
+  for (let n = a; n <= b; n++) ids.push(`${x[1]}${String(n).padStart(width, '0')}`);
+  return { ids };
+}
+
 /**
- * The ids a "## Children" section lists. Returns { ids, errors }. "Wave <n>:" labels are
- * dropped; "X10–X25" (en dash, same prefix) is a range; every other word with a digit is
- * an id. A range it can't expand is an error, never skipped.
+ * The ids a "## Children" section lists, read with the accepted grammar in the header.
+ * `firstLine` is the file line of the section's first line. Returns { ids, errors }, each
+ * error naming its line; a line outside the grammar is an error, never skipped.
  */
-export function childIds(text) {
+export function childIds(text, firstLine = 1) {
   const ids = [];
   const errors = [];
-  let rest = text.replace(/\bwave +[0-9]+ *:/gi, ' ');
-  rest = rest.replace(/([A-Za-z0-9_-]*?)([0-9]+) *– *([A-Za-z0-9_-]*?)([0-9]+)(?![0-9])/g, (whole, p1, n1, p2, n2) => {
-    const a = Number(n1);
-    const b = Number(n2);
-    if (p1 !== p2 || a > b || b - a > 500) errors.push(`can't read the range "${shown(whole)}"`);
-    else for (let n = a; n <= b; n++) ids.push(`${p1}${String(n).padStart(n1.length === n2.length ? n1.length : 0, '0')}`);
-    return ' ';
+  text.split('\n').forEach((raw, i) => {
+    const line = raw.replace(/\r$/, '');
+    if (line === '') return;
+    const at = `line ${firstLine + i}`;
+    if (!WAVE_LINE_RE.test(line) && !LIST_LINE_RE.test(line)) {
+      errors.push(`${at}: "${shown(line)}" is outside the accepted grammar (Wave N: id, id–id.)`);
+      return;
+    }
+    const entries = line.replace(/(^|\. )Wave (?:0|[1-9][0-9]*): /g, (m, sep) => (sep ? ', ' : '')).replace(/\.$/, '').split(', ');
+    for (const e of entries) {
+      const [from, to] = e.split('\u2013');
+      if (to === undefined) ids.push(from);
+      else {
+        const r = expandRange(from, to);
+        if (r.reason) errors.push(`${at}: ${r.reason}`);
+        else ids.push(...r.ids);
+      }
+    }
   });
-  for (const m of rest.matchAll(/[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g)) ids.push(m[0]);
   return { ids: [...new Set(ids)], errors };
 }
 
@@ -189,6 +238,7 @@ export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
     groups.get(p).add(c);
   };
   const problems = unreadable.map((u) => `unreadable ticket ${u.where}: ${u.reason}`);
+  if (tickets.length === 0 && unreadable.length === 0) problems.push('no tickets found: nothing shows the work is done');
   for (const t of tickets) {
     if (t.parent !== null) {
       add(t.parent, t.id);
@@ -201,8 +251,11 @@ export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
       problems.push(`${t.id} has no \`parent\` and no "## Children" section, so it is neither a valid child nor a valid parent`);
       continue;
     }
-    const { ids, errors } = childIds(t.childrenText);
-    for (const e of errors) problems.push(`${t.id} ## Children: ${e}`);
+    if (t.childrenHeadings.length > 1) {
+      problems.push(`${t.id} has ${t.childrenHeadings.length} "## Children" headings (lines ${t.childrenHeadings.join(', ')}); a parent has exactly one`);
+    }
+    const { ids, errors } = childIds(t.childrenText, t.childrenLine);
+    for (const e of errors) problems.push(`${t.id} ## Children, ${e}`);
     for (const c of ids) add(t.id, c);
   }
   const taste = tickets.filter((t) => t.state === 'taste pending').map((t) => t.id).sort(cmp);
@@ -215,9 +268,11 @@ export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
       if (!t) mine.push(`${c} (listed in ${p}'s ## Children, no readable ticket)`);
       else if (!DONE.has(t.state)) mine.push(`${c} (${t.state})`);
     }
-    if (mine.length) open.push({ parent: p, children: mine });
+    if (groups.get(p).size === 0) problems.push(`${p} has no children: a parent with nothing listed is never read as done`);
+    else if (mine.length) open.push({ parent: p, children: mine });
     else done.push(p);
   }
+  if (tickets.length > 0 && [...groups.values()].every((g) => g.size === 0)) problems.push('no child tickets found: nothing shows the work is done');
   const shipping = [];
   for (const t of tickets) {
     const hit = t.milestones.find((m) => {
