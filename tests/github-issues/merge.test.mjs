@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setup, issue, event } from './helpers.mjs';
+import { setup, issue, event, BOT } from './helpers.mjs';
 
 const BASE = '8be41d0c2a7f4e9b1d3c5a6f7e8d9c0b1a2f3e4d';
 const R = 'a71be04f6c2d3e4b5a69788796a5b4c3d2e1f0a9'; // the verified commit, rebased onto BASE
@@ -159,4 +159,45 @@ test('merge echoes a bad value on one line, whatever it contains', (t) => {
     assert.ok(r.stderr.length < 400, 'a long value is truncated');
   }
   assert.deepEqual(w.read().calls, []);
+});
+
+test('merge checks every option against its grammar, --trust and --repo included', (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const R40 = R;
+  const call = (extra) => w.runRaw('tickets-gh.mjs', ['merge', '5', R40, ...extra]);
+  const ok = ['--target', 'dev', '--repo', 'example-org/example-repo'];
+  const bad = [
+    [...ok, '--trust', 'a\nb'],
+    [...ok, '--trust', ''],
+    [...ok, '--trust', 'a b'],
+    [...ok, '--trust', 'a,,b'],
+    [...ok, '--trust', '-a'],
+    [...ok, '--trust', 'a-'],
+    [...ok, '--trust', 'x'.repeat(40)],
+    [...ok, '--trust', 'a\u2028'],
+    ['--target', 'dev', '--repo', `example-org/${'r'.repeat(101)}`, '--trust', BOT],
+    ['--target', 'dev', '--repo', 'example-org/repo\n', '--trust', BOT],
+    ['--target', 'd'.repeat(5000), '--repo', 'example-org/example-repo', '--trust', BOT],
+    ['--target', 'dev\u0085', '--repo', 'example-org/example-repo', '--trust', BOT],
+  ];
+  for (const argv of bad) {
+    const r = call(argv);
+    assert.equal(r.status, 2, `${JSON.stringify(argv)}: ${r.stderr}`);
+    assert.equal(r.stderr.slice(0, -1).split(/\r|\n|\u0085|\u2028|\u2029/).length, 1, `one line: ${JSON.stringify(r.stderr)}`);
+    assert.ok(r.stderr.length < 400, `short: ${r.stderr.length}`);
+    assert.match(r.stderr, /usage: tickets-gh\.mjs merge /);
+  }
+  const nel = call(['--target', 'dev', '--repo', 'example-org/example-repo', '--trust', BOT]).stderr;
+  assert.equal(nel, '', 'the valid call prints nothing on stderr');
+  assert.match(w.runRaw('tickets-gh.mjs', ['merge', '5', `${R40.slice(0, 39)}\u0085`, ...ok, '--trust', BOT]).stderr, /\\u0085/);
+  const calls = w.read().calls;
+  assert.equal(calls.filter((c) => c[0] === 'git' && c[1] === 'push').length, 1, 'only the valid call pushed');
+});
+
+test('merge accepts several trusted logins and a bot login', (t) => {
+  const w = world();
+  t.after(w.cleanup);
+  const r = w.runRaw('tickets-gh.mjs', ['merge', '5', R, '--target', 'dev', '--repo', 'example-org/example-repo', '--trust', `someone,${BOT},ax-helper[bot]`]);
+  assert.equal(r.status, 0, r.stderr);
 });

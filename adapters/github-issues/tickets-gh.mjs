@@ -29,7 +29,7 @@ import {
   AdapterError, HOLDER_RE, ID_RE, REPO_RE, MILESTONES, STATES, LABEL_SPECS, RELEASING,
   stateLabel, stateFromIssue, renderBody, parseBody, renderEvent, replay,
   transitionError, isReady, naturalCompare, linkedNumbers, stateSlug, parseTime,
-  inFlight, interleaved, lastEventId, toIso,
+  inFlight, interleaved, lastEventId, toIso, stateLabelNames,
 } from './model.mjs';
 
 class UsageError extends Error {}
@@ -90,9 +90,44 @@ function postEvent(repo, id, fields, text) {
 // Reading a ticket
 
 function readTicket(repo, id, trusted) {
-  const issue = viewIssue(repo, id);
+  let issue = viewIssue(repo, id);
   const comments = listComments(repo, id);
-  return { ...buildTicket(repo, id, issue, comments, trusted), comments };
+  const repaired = repairLabels(repo, id, issue, comments, trusted);
+  if (repaired) issue = viewIssue(repo, id);
+  return { ...buildTicket(repo, id, issue, comments, trusted), comments, repaired };
+}
+
+// The one-label invariant: a ticket issue has exactly one ax:<state> label. A race the
+// lock-busy checks miss can leave two (two writers' label edits). Every read and every
+// write's re-read repairs them to the state of the last state comment in GitHub's order,
+// the write that came last, and says so on stderr. Returns { from, to } or null.
+function repairLabels(repo, id, issue, comments, trusted) {
+  const names = stateLabelNames(issue);
+  if (names.length < 2) return null;
+  const target = replay(comments, { trusted, id }).lastStateComment;
+  if (!target) {
+    throw new AdapterError(`ticket ${id} is malformed: several state labels (${names.join(', ')}) and no state comment says which is right; keep the right one by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
+  }
+  const keep = stateLabel(target);
+  const args = ['issue', 'edit', id, '--repo', repo];
+  if (!names.includes(keep)) args.push('--add-label', keep);
+  for (const n of names) if (n !== keep) args.push('--remove-label', n);
+  gh(args);
+  const after = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
+  if (after.length !== 1 || after[0] !== keep) {
+    throw new AdapterError(`ticket ${id}: repairing the state labels (${names.join(', ')}) to ${keep} left ${after.join(', ') || 'none'}; fix them by hand`);
+  }
+  process.stderr.write(`tickets-gh: repaired ticket ${id}: state labels ${names.join(', ')} -> ${keep} (the last state comment)\n`);
+  return { from: names, to: keep };
+}
+
+// After a label edit: re-read the labels, repair two of them, and return the state.
+function settledState(repo, id, trusted) {
+  const issue = viewIssue(repo, id, 'number,labels,state');
+  if (repairLabels(repo, id, issue, listComments(repo, id), trusted)) {
+    return stateFromIssue(viewIssue(repo, id, 'number,labels,state'), id);
+  }
+  return stateFromIssue(issue, id);
 }
 
 function deleteComment(repo, commentId) {
@@ -210,7 +245,8 @@ function setupLabels(repo) {
 }
 
 function get(repo, id, trusted) {
-  return readTicket(repo, id, trusted).ticket;
+  const { ticket, repaired } = readTicket(repo, id, trusted);
+  return repaired ? { ...ticket, repaired } : ticket;
 }
 
 function findReady(repo, parent, trusted) {
@@ -321,9 +357,14 @@ function claim(repo, id, holder, trusted, now) {
   }
   if (ticket.state === 'approved') {
     setIssueState(repo, id, 'approved', 'in progress');
+    const now = settledState(repo, id, trusted);
+    if (now !== 'in progress') {
+      // A state write landed while we claimed and came last: it wins, and the claim
+      // comment goes, so the ticket does not name a holder it never gave the work to.
+      deleteComment(repo, mine);
+      throw new AdapterError(`claim: ticket ${id} is "${now}" after the repair; the claim was withdrawn`);
+    }
     gh(['issue', 'edit', id, '--repo', repo, '--add-assignee', '@me']);
-    const issue = viewIssue(repo, id, 'number,labels,state');
-    if (stateFromIssue(issue, id) !== 'in progress') throw new AdapterError(`claim: ticket ${id} won the claim but its label did not change to in progress`);
   }
   return { id, holder, claimed_at: after.claim.claimed_at, lease_until: after.claim.lease_until };
 }
@@ -373,8 +414,7 @@ function setState(repo, id, to, actor, reason, trusted, { verb = 'set state' } =
   const { ticket } = read;
   setIssueState(repo, id, ticket.state, to);
   if (RELEASING.includes(to) && ticket.claimed_by) gh(['issue', 'edit', id, '--repo', repo, '--remove-assignee', '@me']);
-  const issue = viewIssue(repo, id, 'number,labels,state');
-  const now = stateFromIssue(issue, id);
+  const now = settledState(repo, id, trusted);
   if (now !== to) throw new AdapterError(`${verb}: ticket ${id} re-read shows state "${now}", expected "${to}"`);
   return { id, state: now };
 }
@@ -560,8 +600,15 @@ const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)
 // stays on the one line) and cut to 60 characters.
 function show(value) {
   const v = String(value);
-  return JSON.stringify(v.length > 60 ? `${v.slice(0, 60)}...` : v).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return JSON.stringify(v.length > 60 ? `${v.slice(0, 60)}...` : v)
+    .replace(/[\u0080-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
+
+// merge's accepted grammar, one rule per input (W9):
+const MERGE_ID_RE = /^[1-9][0-9]{0,9}$/; // an issue number
+const MERGE_REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/; // owner/repo
+const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/; // a GitHub login
+const TARGET_MAX = 200;
 
 function parseMerge(argv) {
   const bad = (why) => Object.assign(new UsageError(`merge: ${why}; ${MERGE_USAGE}`), { oneLine: true });
@@ -578,13 +625,19 @@ function parseMerge(argv) {
     } else p.push(a);
   }
   if (p.length !== 2) throw bad(`takes 2 arguments, got ${p.length}`);
-  if (!ID_RE.test(p[0])) throw bad(`${show(p[0])} is not an issue number`);
+  if (!MERGE_ID_RE.test(p[0])) throw bad(`${show(p[0])} is not an issue number`);
   if (!SHA_RE.test(p[1])) throw bad(`${show(p[1])} is not a full 40-character lowercase commit SHA`);
   if (o.target === undefined) throw bad('--target is required');
-  if (!BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) throw bad(`--target ${show(o.target)} is not a branch name`);
-  if (!o.repo || !REPO_RE.test(o.repo)) throw bad('--repo <owner/repo> is required (tracker.space)');
-  const trusted = o.trust ? o.trust.split(',').map((s) => s.trim()).filter(Boolean) : [];
-  if (trusted.length === 0) throw bad('--trust <login> is required (identity.github in domain.yml)');
+  if (o.target.length > TARGET_MAX || !BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) {
+    throw bad(`--target ${show(o.target)} is not a branch name (at most ${TARGET_MAX} characters)`);
+  }
+  if (o.repo === undefined) throw bad('--repo <owner/repo> is required (tracker.space)');
+  if (!MERGE_REPO_RE.test(o.repo)) throw bad(`--repo ${show(o.repo)} is not owner/repo`);
+  if (o.trust === undefined) throw bad('--trust <login> is required (identity.github in domain.yml)');
+  const trusted = o.trust.split(',');
+  if (trusted.length > 10 || !trusted.every((l) => LOGIN_RE.test(l))) {
+    throw bad(`--trust ${show(o.trust)} is not 1 to 10 GitHub logins separated by commas`);
+  }
   return { id: p[0], sha: p[1], target: o.target, repo: o.repo, trusted };
 }
 

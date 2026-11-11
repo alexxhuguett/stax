@@ -60,6 +60,10 @@ export const LABEL_SPECS = STATES.map((s) => ({
 
 // The one state of an issue, from its labels and open/closed status. Anything else is
 // malformed and fails loudly, so a hand-edited label never turns into a guess.
+export function stateLabelNames(issue) {
+  return (issue.labels || []).map((l) => (typeof l === 'string' ? l : l.name)).filter((n) => n.startsWith(LABEL_PREFIX));
+}
+
 export function stateFromIssue(issue, id) {
   const names = (issue.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
   const states = names.filter((n) => n.startsWith(LABEL_PREFIX)).map((n) => [n, labelState(n)]);
@@ -234,7 +238,8 @@ export function replay(comments, { trusted, id }) {
   let pr = null;
   let blockedReason = null;
   let current = null; // the state the events say, when they say one
-  let lastStateTo = null; // the `to` of the latest state event
+  let lastStateTo = null; // the `to` of the latest state event, until a fresh claim
+  let lastStateComment = null; // the `to` of the latest state event, always
   for (const c of sortComments(comments)) {
     const login = c.user && c.user.login ? String(c.user.login).toLowerCase() : '';
     if (!trust.has(login)) continue;
@@ -248,6 +253,7 @@ export function replay(comments, { trusted, id }) {
     const { kind } = ev.fields;
     if (kind === 'claim') {
       const holder = ev.fields.holder;
+      const fresh = !claim; // nobody held it: the approved -> in progress transition
       let won = false;
       if (!claim || claim.holder === holder) {
         claim = { holder, claimed_at: claim ? claim.claimed_at : atIso, heartbeat_at: atIso, lease_until: toIso(at + LEASE_MS) };
@@ -256,12 +262,12 @@ export function replay(comments, { trusted, id }) {
         claim = { holder, claimed_at: atIso, heartbeat_at: atIso, lease_until: toIso(at + LEASE_MS) };
         won = true;
       }
-      if (won) {
-        current = 'in progress';
-        // A won claim is a complete transition of its own (its re-read checks it), so
-        // the state comments before it no longer say what the label should show.
-        lastStateTo = null;
-      }
+      if (won) current = 'in progress';
+      // A fresh claim (nobody held the ticket) is a complete transition of its own: it
+      // moves the label without a state comment, so the state comments before it no
+      // longer say what the label should show. A renewal or a takeover is not a
+      // transition, so a state write in flight before it stays visible.
+      if (won && fresh) lastStateTo = null;
       claims.push({ comment: c.id, holder, won });
       if (won) milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
       continue;
@@ -277,6 +283,7 @@ export function replay(comments, { trusted, id }) {
       const to = slugState(ev.fields.to || '');
       current = to;
       lastStateTo = to;
+      lastStateComment = to;
       if (RELEASING.includes(to)) claim = null;
       else if (to === 'in progress') renew();
       if (to === 'blocked') {
@@ -287,16 +294,18 @@ export function replay(comments, { trusted, id }) {
       pr = ev.fields.link || null;
     }
   }
-  return { claim, milestones, claims, pr, blockedReason, lastStateTo };
+  return { claim, milestones, claims, pr, blockedReason, lastStateTo, lastStateComment };
 }
 
 // ---------------------------------------------------------------------------
 // "Lock busy" on GitHub (tickets.md, Claiming items 2 and 5). There is no lock: a write
 // is one comment, then label edits. Two checks stand in for the lock:
-// - in flight: the latest state comment after the latest won claim names a state the
+// - in flight: the latest state comment after the latest fresh claim names a state the
 //   label does not show yet, so another write is between its comment and its label
-//   edit; wait for it. A claim moves the label without a state comment, so it resets
-//   this check; its own re-read and label check guard the claim itself.
+//   edit; wait for it. A fresh claim moves the label without a state comment, so it
+//   resets this check; a renewal or takeover does not.
+// A race these checks miss can still leave two state labels; the adapter then repairs
+// them to the last state comment (`lastStateComment`), see tickets-gh.mjs.
 // - interleaved: after posting, another write's comment sits between what we read and
 //   our comment, so we decided on stale data; withdraw ours and retry.
 

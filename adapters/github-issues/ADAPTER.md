@@ -93,13 +93,26 @@ dead worker's lease alive; `evidence` and `pr` comments never renew it. A `state
 comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim; a
 `state` comment back to `in progress` renews it (resume, the one exception).
 
+## One state label, always
+A ticket issue has exactly one `ax:<state>` label. A race the lock-busy checks miss can
+leave two. Every read (`get` and the read inside each write) and every write's re-read
+after its label edit (`claim`, `set state`, `close`) then repairs them: it keeps the
+label of the **last state comment** in GitHub's order, removes the others, re-reads, and
+prints `tickets-gh: repaired ticket <id>: state labels <a>, <b> -> <kept> (the last
+state comment)` on stderr; `get` also returns `repaired: { from, to }`. A `claim` whose
+ticket repairs to another state deletes its claim comment and fails ("the claim was
+withdrawn"). Two labels with no state comment are not guessed: the read fails, naming
+both labels and the `gh issue edit <id> --repo <space> --remove-label ...` fix. Tested in
+`tests/github-issues/labels.test.mjs`.
+
 ## Lock busy: the GitHub equivalent of the lock
 There is no lock file, and a write is a comment plus label edits. Every writing verb
 (`claim`, `heartbeat`, `set state`, `log milestone`, `attach evidence`, `link PR`,
 `close`) instead:
-1. **Waits for a write in flight.** If the latest `state` comment (since the latest won
-   claim, which moves the label without one and counts as a complete transition) names
-   a state the label does not show yet, another write is between its comment and its label edit:
+1. **Waits for a write in flight.** If the latest `state` comment (since the latest
+   fresh claim, which moves the label without one and counts as a complete transition;
+   a renewal or takeover claim does not reset this) names a state the label does not
+   show yet, another write is between its comment and its label edit:
    re-read every 200 ms.
 2. **Withdraws a beaten write** (all of them except `claim` and `heartbeat`, which have
    their own re-read rules above). After posting, it re-reads the comments; if another
@@ -157,9 +170,18 @@ onto the target's head in a detached scratch worktree and re-run the checks ther
 (internal skill `merge-ticket`); `merge` only fast-forwards the target to that exact
 commit. It never rebases, merges, pushes or force-pushes the worker's branch, never makes
 a merge commit and never uses `gh pr merge`.
-- **Accepted grammar:** exactly two arguments, the issue number and a commit of exactly
-  40 lowercase hex characters, plus `--target`, `--repo` and `--trust` once each. Any
-  other input (a short SHA, a branch or PR in place of the commit, an extra argument, an
+- **Accepted grammar**, every input:
+  - `<ticket id>`: an issue number, `[1-9][0-9]{0,9}`;
+  - `<commit>`: exactly 40 lowercase hex characters;
+  - `--target <branch>`: at most 200 characters, path segments of `[A-Za-z0-9._-]`
+    starting with a letter, digit or `_`, no `..`, not ending in `.lock`;
+  - `--repo <owner/repo>`: an owner of 1 to 39 `[A-Za-z0-9-]` starting with a letter or
+    digit, `/`, a name of 1 to 100 `[A-Za-z0-9._-]`;
+  - `--trust <logins>`: 1 to 10 GitHub logins separated by commas, no spaces; a login
+    is 1 to 39 letters, digits or inner hyphens, optionally followed by `[bot]`;
+  - each option exactly once, and nothing else.
+
+  Any other input (a short SHA, a branch or PR in place of the commit, an extra argument, an
   unknown or repeated option) exits 2 with one line,
   `usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>`,
   before any `gh` or `git` call.
@@ -199,8 +221,7 @@ None. `gh` keeps its login in the user's own `gh` config, outside the repo, so
 ## Limits
 - "Lock busy" narrows the race but does not close it: a write that edits labels just
   after another write's comment, before that comment is visible to it, can still
-  interleave. `claim`, `set state` and `close` re-read the state label afterwards and
-  fail if it is not what they set.
+  interleave. The one-label invariant (below) repairs what it leaves.
 - One repo per project: parents and blockers in another repo fail loudly.
 - `gh` returns at most 50 blockers and 100 sub-issues per issue; a ticket over that fails
   instead of being read partly.

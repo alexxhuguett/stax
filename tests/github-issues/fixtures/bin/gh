@@ -14,7 +14,9 @@
 // inject_before_comment [{ issue, login, body }] (posted just before the next comment
 // on that issue, as if another writer got there first),
 // inject_every_comment [{ issue, login, body }] (the same, before every comment on that
-// issue, as if other writers kept getting there first). `api -X DELETE
+// issue, as if other writers kept getting there first),
+// inject_label_on_edit [{ issue, add }] (added just before the next `issue edit` on that
+// issue, as if another writer's label edit landed first). `api -X DELETE
 // repos/<repo>/issues/comments/<id>` deletes a comment.
 
 import fs from 'node:fs';
@@ -186,6 +188,9 @@ function issueCmd(sub, args) {
     return withState((s) => {
       checkRepo(s, o);
       const issue = issueOf(s, o._[0]);
+      const late = (s.inject_label_on_edit || []).filter((x) => String(x.issue) === String(issue.number));
+      s.inject_label_on_edit = (s.inject_label_on_edit || []).filter((x) => String(x.issue) !== String(issue.number));
+      for (const x of late) if (!issue.labels.includes(x.add)) issue.labels.push(x.add);
       for (const l of o['--add-label'] || []) {
         if (!s.labels.includes(l)) throw new Fail(`'${l}' not found`);
         if (!issue.labels.includes(l)) issue.labels.push(l);
