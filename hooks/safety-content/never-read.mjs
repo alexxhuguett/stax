@@ -172,10 +172,24 @@ function readIfThere(readFile, file) {
   }
 }
 
+// System-wide git configs: /etc/gitconfig and the share/etc folders of the common git
+// installs (Apple's Command Line Tools and Xcode, Homebrew, /usr/local).
+export const SYSTEM_GIT_CONFIGS = [
+  '/etc/gitconfig',
+  '/usr/local/etc/gitconfig',
+  '/opt/homebrew/etc/gitconfig',
+  '/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig',
+  '/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig',
+];
+
 /**
- * The git config texts a git command run in `repo` reads: the repo's own config (found by
- * walking up from the -C folder or cwd, through a worktree's .git file and commondir, or
- * named by --git-dir), and the user's ~/.gitconfig and $XDG_CONFIG_HOME/git/config.
+ * The git config texts a git command run in `repo` reads, found the way git finds them:
+ * - the git dir: named by --git-dir, or found by walking up from the -C folder (or cwd),
+ *   at each folder first `<d>/.git` (a folder, or a file with `gitdir:`), then `<d>`
+ *   itself when it is a bare repo (it has `HEAD` and `config`);
+ * - in that git dir, `config` from the common dir (`commondir`, for a linked worktree),
+ *   and `config.worktree` from both the worktree's git dir and the common dir;
+ * - the user's ~/.gitconfig and $XDG_CONFIG_HOME/git/config, and the system configs.
  * Missing files are skipped; any other read error throws (fail closed).
  */
 export function gitConfigTexts(repo, cwd, home, env, readFile) {
@@ -183,31 +197,45 @@ export function gitConfigTexts(repo, cwd, home, env, readFile) {
   let base = cwd;
   for (const d of repo.dirs) base = path.posix.resolve(base, expand(d));
   const texts = [];
+  const add = (file) => {
+    const text = readIfThere(readFile, file);
+    if (text !== null) texts.push(text);
+    return text;
+  };
   const fromGitDir = (gitDir) => {
     const common = readIfThere(readFile, path.posix.join(gitDir, 'commondir'));
     const dir = common !== null ? path.posix.resolve(gitDir, common.trim()) : gitDir;
-    const text = readIfThere(readFile, path.posix.join(dir, 'config'));
-    if (text !== null) texts.push(text);
+    add(path.posix.join(dir, 'config'));
+    add(path.posix.join(gitDir, 'config.worktree'));
+    if (dir !== gitDir) add(path.posix.join(dir, 'config.worktree'));
   };
   if (repo.gitDir) {
     fromGitDir(path.posix.resolve(base, expand(repo.gitDir)));
   } else {
     for (let d = base; ; d = path.posix.dirname(d)) {
-      const config = readIfThere(readFile, path.posix.join(d, '.git', 'config'));
-      if (config !== null) { texts.push(config); break; }
-      const dotGit = readIfThere(readFile, path.posix.join(d, '.git'));
+      const dotGitDir = path.posix.join(d, '.git');
+      if (readIfThere(readFile, path.posix.join(dotGitDir, 'config')) !== null
+        || readIfThere(readFile, path.posix.join(dotGitDir, 'HEAD')) !== null) {
+        fromGitDir(dotGitDir);
+        break;
+      }
+      const dotGit = readIfThere(readFile, dotGitDir);
       if (dotGit !== null) {
         const m = /^gitdir:\s*(.+)$/m.exec(dotGit);
         if (m) fromGitDir(path.posix.resolve(d, m[1].trim()));
+        break;
+      }
+      if (readIfThere(readFile, path.posix.join(d, 'HEAD')) !== null
+        && readIfThere(readFile, path.posix.join(d, 'config')) !== null) {
+        fromGitDir(d); // a bare repo
         break;
       }
       if (d === '/') break;
     }
   }
   const xdg = env.XDG_CONFIG_HOME ? env.XDG_CONFIG_HOME : path.posix.join(home, '.config');
-  for (const f of [path.posix.join(home, '.gitconfig'), path.posix.join(xdg, 'git', 'config')]) {
-    const text = readIfThere(readFile, f);
-    if (text !== null) texts.push(text);
+  for (const f of [path.posix.join(home, '.gitconfig'), path.posix.join(xdg, 'git', 'config'), ...SYSTEM_GIT_CONFIGS]) {
+    add(f);
   }
   return texts;
 }

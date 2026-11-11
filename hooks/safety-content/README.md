@@ -84,11 +84,13 @@ below is blocked, each near-miss is allowed, and a form not listed is not caught
 4. **Sequences match at any word.** The forms in rows 1 to 6 are looked for at every word
    of a segment, whatever comes before them, so any wrapper (`stdbuf`, `setsid`, `doas`,
    `watch`, `npx`, `find -exec`, `runuser -u u --`, an unknown one) is covered. The
-   command word is matched by its last path part (`/opt/homebrew/bin/gh` is `gh`). A
+   command word is matched by its last path part, in any letter case
+   (`/opt/homebrew/bin/gh` is `gh`; `GIT` runs git on a case-insensitive file system). A
    quoted argument is one word, so `echo "gh auth token"` and
    `git commit -m 'block gh auth token'` do not match; unquoted text that spells a form
    (`echo gh auth token`) does. A quoted `;` or `+` word (the end of a `find -exec`
-   command) ends the sequence. A command word the hook cannot resolve, one that starts
+   command) and a `:::`, `::::`, `:::+` or `::::+` word (GNU parallel's arguments) end
+   the sequence. A command word the hook cannot resolve, one that starts
    with `$` or a backtick (`$(which gh)`, `"$(command -v gh)"`, `"$GH"`), is read as `gh`
    and as `git`.
 5. **Command strings are read again**, from step 1: `sh`, `bash`, `zsh`, `dash`, `ksh`,
@@ -97,7 +99,9 @@ below is blocked, each near-miss is allowed, and a form not listed is not caught
    `-o`/`-O` (also at the end of a cluster, `-eo pipefail`), `--rcfile` and
    `--init-file`; `su`, `runuser` and `script` with `-c` / `--command`; `eval` (its
    arguments joined); `env -S`, also in a cluster (`-iS`, `-vS`, `-iS'...'`), and
-   `--split-string` or a unique prefix of it (`--sp`); `git submodule foreach <command>`
+   `--split-string` or a unique prefix of it (`--sp`); `parallel <command> ::: ...` (the
+   words before `:::` joined, so a quoted command string is read too, with the target
+   marked as changed); `git submodule foreach <command>`
    (with the target marked as changed, below); `git -c alias.<name>=<value>` (a `!`
    value as a shell command, any other as `git <value>`); a here-document or
    here-string read by a command that has a shell word (`bash <<'EOF'`,
@@ -152,10 +156,18 @@ it is blocked (fail closed):
   subcommand that git doesn't list (`--bare`); for `git config`, no `--file`, `--blob`,
   `--system` or `--worktree`, by any prefix or short form (`-f`, `--fil`, `--sys`).
 - The git config the command reads holds no credential URL and no `[include]` or
-  `[includeIf]` section. The files read: the repo's config, found by walking up from the
-  `-C` folder (or `cwd`) to a `.git` folder, or through a worktree's `.git` file and its
-  `commondir`, or named by `--git-dir`; then `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config`
-  (default `~/.config/git/config`). Missing files are skipped; any other read error blocks.
+  `[includeIf]` section. The git dir is found the way git finds it: named by
+  `--git-dir`, or by walking up from the `-C` folder (or `cwd`), where each folder is
+  checked for a `.git` folder, then a `.git` file (`gitdir: ...`, a worktree or
+  submodule), then for being a bare repo itself (it has `HEAD` and `config`; so a cwd
+  inside `app.git` and `git -C app.git` are covered). The files read: `config` in the
+  common dir (through `commondir` for a linked worktree); `config.worktree` in the
+  worktree's git dir and in the common dir; `~/.gitconfig`; `$XDG_CONFIG_HOME/git/config`
+  (default `~/.config/git/config`); and the system configs `/etc/gitconfig`,
+  `/usr/local/etc/gitconfig`, `/opt/homebrew/etc/gitconfig` and the Apple Command Line
+  Tools and Xcode `share/git-core/gitconfig`. Missing files are skipped; any other read
+  error blocks. A `git remote` subcommand git doesn't list (`git remote -v foo`) counts
+  as a URL print.
 
 **A credential URL** has userinfo with a password (`scheme://user:password@`, any scheme)
 or a lone token with http, https, ftp or ftps (`https://token@host`). `ssh://git@host` and

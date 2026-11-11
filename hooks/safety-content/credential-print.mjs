@@ -345,9 +345,11 @@ function hit(form, words) {
   return { form, text: Array.isArray(words) ? words.join(' ') : words };
 }
 
+// The command name a word runs: its last path part, in lower case (a case-insensitive
+// file system, as on macOS, runs `GIT` as `git`).
 function basename(word) {
   const parts = word.split('/');
-  return parts[parts.length - 1];
+  return parts[parts.length - 1].toLowerCase();
 }
 
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -417,13 +419,16 @@ function checkText(text, ctx, depth, strictVia) {
   return null;
 }
 
+const COMMAND_END_WORDS = new Set([';', '+', ':::', '::::', ':::+', '::::+']);
+
 function checkSimple(words, ctx, depth) {
   const start = checkStart(words, ctx, depth);
   if (start) return start;
   for (let i = 1; i < words.length; i++) {
-    // A quoted `;` or `+` word ends the command that `find -exec` runs.
+    // A quoted `;` or `+` word ends the command that `find -exec` runs, and a `:::` or
+    // `::::` word (also `:::+`, `::::+`) ends the command that GNU parallel runs.
     let end = i;
-    while (end < words.length && words[end] !== ';' && words[end] !== '+') end += 1;
+    while (end < words.length && !COMMAND_END_WORDS.has(words[end])) end += 1;
     if (end === i) continue;
     const found = checkAt(words.slice(i, end), ctx, depth);
     if (found) return found;
@@ -467,7 +472,18 @@ function checkAt(rest, ctx, depth) {
   if (SHELLS.has(name)) return checkShell(name, args, ctx, depth);
   if (DASH_C_RUNNERS.has(name)) return checkDashC(name, args, ctx, depth);
   if (name === 'eval') return args.length === 0 ? null : checkText(args.join(' '), ctx, depth + 1, 'eval');
+  if (name === 'parallel') return checkParallel(args, ctx, depth);
   return null;
+}
+
+// GNU parallel runs its command (the words before `:::`, joined, so a quoted command
+// string is read too) once per argument, in places the hook cannot see: checked again
+// with the target marked as changed.
+function checkParallel(args, ctx, depth) {
+  let end = 0;
+  while (end < args.length && !COMMAND_END_WORDS.has(args[end])) end += 1;
+  if (end === 0) return null;
+  return checkText(args.slice(0, end).join(' '), { ...ctx, targetChanged: true }, depth + 1, null);
 }
 
 // Shell options that take the next word as their value.
@@ -702,8 +718,11 @@ function checkGit(words, ctx, depth) {
     i += !eq && GIT_VALUE.has(w) ? 2 : 1;
   }
   // An alias set with -c runs a shell command (`!...`) or another git command.
+  // The alias runs in the -C / --git-dir target, so a URL print in it is checked as a
+  // target change when there is one.
+  const aliasCtx = repo.dirs.length > 0 || repo.gitDir !== null || repo.unknown ? { ...ctx, targetChanged: true } : ctx;
   for (const body of aliases) {
-    const found = checkText(body.startsWith('!') ? body.slice(1) : `git ${body}`, ctx, depth + 1, 'git alias');
+    const found = checkText(body.startsWith('!') ? body.slice(1) : `git ${body}`, aliasCtx, depth + 1, 'git alias');
     if (found) return found;
   }
   const sub = words[i];
@@ -730,13 +749,17 @@ function remoteUrlPrint(words, ctx, repo) {
 }
 
 // git remote: -v/--verbose (counted, prefixes such as --verb) must come before the
-// subcommand. With no subcommand and -v, get-url and show print URLs; an option git
-// doesn't know is treated as one that prints.
+// subcommand. With no subcommand and -v, get-url and show print URLs; an option or a
+// subcommand git doesn't know is treated as one that prints.
 const REMOTE_SPEC = { long: new Map([['verbose', false]]), short: new Map([['v', 'verbose']]) };
+const REMOTE_QUIET_SUBCOMMANDS = new Set([
+  'add', 'rename', 'remove', 'rm', 'set-head', 'prune', 'update', 'set-branches', 'set-url',
+]);
 
 function checkGitRemote(args, words, ctx, repo) {
   const { on, pos, unknown } = parseGitOptions(args, REMOTE_SPEC, true);
-  const prints = unknown || (pos.length === 0 && on.has('verbose')) || pos[0] === 'get-url' || pos[0] === 'show';
+  const prints = unknown || (pos.length === 0 && on.has('verbose'))
+    || (pos.length > 0 && !REMOTE_QUIET_SUBCOMMANDS.has(pos[0]));
   return prints ? remoteUrlPrint(words, ctx, repo) : null;
 }
 
