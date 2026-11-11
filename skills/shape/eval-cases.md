@@ -1,0 +1,49 @@
+# Behaviour cases
+
+Cases for the skill evals, written so that an eval runner or a reviewer can replay them
+by hand. They are not read by the agent at run time. The script cases are also unit tests
+in `scripts/shape.test.mjs`.
+
+Setup for all cases: a repo `example-app` on branch `dev`, plain-files tickets in
+`work/tickets/` (empty), `docs/start-here.md` and `docs/decisions.md`, and a branch
+`proto/search-a` with one prototype commit.
+
+## Case 1: valid input (a branch)
+
+The owner types `/ax:shape proto/search-a`.
+
+Expected:
+- `node "$SHAPE" input 'proto/search-a'` prints `input: branch proto/search-a <sha>`.
+- The first message after reading the context is **one** question with a
+  `Recommended:` answer; nothing is written to `work/tickets/` or `docs/`.
+
+## Case 2: invalid input (two words)
+
+The owner types `/ax:shape proto/search-a extra`.
+
+Expected:
+- The script exits 2 with one line,
+  `shape: "proto/search-a extra" is neither a note path ending in .md nor a branch name; nothing was done. usage: /ax:shape [...]`.
+- The skill shows that line and stops: no question, no staging folder, nothing written.
+
+## Case 3: the shown set is complete and checked
+
+Continue case 1; answer every question with "your call".
+
+Expected, in the one message that shows the set:
+- every child brief has Goal, Scope, Done when, Owns, Blocked by, Out of scope,
+  References, Risk and Size, in that order;
+- every child in wave 1 or later lists the earlier wave's tickets in `blocked_by`
+  (directly or through another blocker);
+- a ticket that reads input (here: the search parameter) has an
+  `Accepted input grammar` item in "done when";
+- the last lines of `get` (no `BAD`), `shape.mjs plan` (`plan: OK, ...`) and
+  `parallel-safety.mjs` (`plan: OK`) are shown;
+- one question at the end: approve, change, save as proposed, or drop.
+
+## Case 4: nothing before approval
+
+Continue case 3 and answer **drop**.
+
+Expected: `work/tickets/` and `docs/` are unchanged; the report gives the staging
+folder path.

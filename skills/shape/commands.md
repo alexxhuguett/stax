@@ -40,7 +40,8 @@ WORK="$(mktemp -d)"; mkdir "$WORK/tickets" "$WORK/bodies"; echo "$WORK"
 ```
 
 Write `$WORK` down and set `STAGE="$WORK/tickets"` in every later shell; a new
-`mktemp` would start an empty plan.
+`mktemp` would start an empty plan. The design note draft is `$WORK/design.md` and the
+decision entries `$WORK/decisions.md`, so everything shown to the owner sits in one place.
 
 **Ids.** With plain files, stage with the ids the tickets will really get, so no id has
 to be rewritten after approval: list the project's tickets folder, take the prefix most
@@ -95,8 +96,10 @@ node "$TP" set-state ACME-20 approved --actor owner --dir "$DIR"
 ```
 
 Same inputs and body files as staged, same order (parent, then blockers first). After
-every `create`, `get` the ticket and compare it with the staged one; a difference means
-the tracker changed something, so stop and report. Only then set the states.
+every `create`, `get` the ticket and compare its frontmatter and its body above
+`## Milestone log` with the staged one (the `proposed` line differs by its time and
+actor); any other difference means the tracker changed something, so stop and report.
+Only then set the states.
 
 With a tracker that assigns ids: keep a table staged id -> real id; before each create,
 replace staged ids in `blocked_by` and in the `## Blocked by` section with the real ones.
