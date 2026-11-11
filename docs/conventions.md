@@ -98,11 +98,19 @@ disable-model-invocation: true
   **at most 1024 characters**. Quote it (single quotes are easiest): a description usually
   has commas or quotes, which the plain grammar doesn't allow. *Prevents: a skill that
   never triggers, or triggers on the wrong request.*
-- `disable-model-invocation: true` on **every skill that starts work or has side effects**
-  (onboard, make-verifier, explore, shape, build, ship, pause, resume, stop, retro, and the
-  internal skills that write or merge). Only `help`, `status`, `triage` and `correct` may be
-  used by the model on its own, since they only report or propose (P2). *Prevents: work
-  starting without the engineer asking for it.*
+- `disable-model-invocation: true` on **every user command that starts work or has side
+  effects** (onboard, make-verifier, explore, shape, build, ship, pause, resume, stop,
+  retro). Only `help`, `status`, `triage` and `correct` may be used by the model on its
+  own, since they only report or propose (P2). *Prevents: work starting without the
+  engineer asking for it.*
+- **Internal skills** (`work-ticket`, `verify-ticket`, `merge-ticket`, `tickets`,
+  `write-docs`) set `user-invocable: false` and **not** `disable-model-invocation`, so
+  agents can preload them; their description is narrowed to the agent role, and their
+  first step checks their context and stops with a clear message if it is missing
+  (decision 2026-11-11, "Internal skills are hidden but preloadable"). *Prevents: an
+  agent that cannot load its own process, and a misfire that acts outside a build run.*
+- The **project's generated `verify` skill** is model-invocable (decision 2026-11-11,
+  exception to P2): local, self-cleaning side effects only.
 - **Other keys:** a skill may also use keys that the Claude Code skills docs define (for
   example `allowed-tools`, `argument-hint`, `model`), only when the skill needs them, and
   written in the stax YAML subset. No keys of our own invention: put stax data in the body
