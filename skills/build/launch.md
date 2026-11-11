@@ -58,8 +58,10 @@ Round lines:
 - **Restart**: `Restart from <BRANCH>: an earlier session stopped without handing off;
   read the milestone log and the branch before continuing.`
 
-**Round gate, before any fix round or extra round.** Never count rounds or grants from
-memory or from your own reading of the run log. Run, as its own command:
+**Round gate, before any fix round or extra round, and before its slot.** Run it first,
+before the pause guard, `SLOTS --for ID` and any state change, so a refusal never
+leaves a claimed ticket with nothing running. Never count rounds or grants from memory
+or from your own reading of the run log. Run, as its own command:
 <!-- cc:begin -->
 `node "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.mjs" rounds ID --run-log RUN/run-log.md --evidence RUN/evidence`
 <!-- cc:end -->
@@ -67,12 +69,17 @@ memory or from your own reading of the run log. Run, as its own command:
   Launch fix round `<n>` (the worker's fix-round line uses that `<n>`), and give its
   verifier that exact `granted_by` line. Never a round number or a grant of your own.
 - **Exit 1 (refused):** no accepted grant covers the next round, or the evidence could
-  not be read. Launch nothing for `ID`; go to failures.md "Block and ask". A malformed
+  not be read as the run folder's `evidence/` (a wrong path, a symbolic link, a bundle
+  with no `verdict.md`, a ticket the run log verified but with no folder). Take no slot,
+  change no state, launch nothing for `ID`; go to failures.md "Block and ask". A malformed
   grant line it reports is never rewritten into a grant you assume: round 3 needs the
   ticket's first accepted `decided-for-you: extra-round` line, round 4 and up an
   `owner-grant:` line written only after the owner granted it (run-log contract, "Owner
   grants").
-- Restarts and merge-conflict rounds keep the round they had; they need no gate.
+- Restarts and merge-conflict rounds keep the round they had; they need no gate. A
+  merge-conflict commit of a ticket whose last verdict is round 3 or more cannot be
+  verified again: a second verdict for that round is rejected (evidence contract,
+  uniqueness). Block and ask the owner instead.
 
 A fix round, an extra round, a merge-conflict round, a restart or a follow-up's waiting
 ticket goes through SKILL.md "Recount, then launch" like a new ticket: the pause guard

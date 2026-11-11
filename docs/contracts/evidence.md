@@ -152,6 +152,14 @@ T37 after a fourth round"):
   line of the ticket, and decision lines that mention a grant in free text, on stderr;
   neither grants anything. No fix round or extra round is launched until it passes
   (`skills/build/launch.md`).
+- **Unknown never counts as "no verdict".** Both commands read the ticket's verdicts only
+  from an evidence root: a real folder named `evidence` whose entries are all real
+  ticket folders (so the run folder or a ticket folder is refused). Every entry of
+  `evidence/<ticket>/` must be a real folder named by a full commit SHA holding a real
+  file named exactly `verdict.md` with a valid `round`; a symbolic link, a short-SHA
+  folder, a stray file or a bundle with no `verdict.md` is refused, never skipped. A
+  ticket with no folder has no verdicts only when the run log has no `verifying`,
+  `verified` or `failed` line for it; otherwise it is refused, naming that line.
 
 Example run-log lines (the first is in `run-log.md`'s "Decided for you" examples):
 ```text
