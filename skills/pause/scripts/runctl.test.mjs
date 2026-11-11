@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp } from './runctl.mjs';
+import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp, fit } from './runctl.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runctl.mjs');
 const NOW = Date.UTC(2026, 10, 10, 13, 30, 42);
@@ -32,11 +32,25 @@ test('args: pause and resume accept only no argument', () => {
   }
 });
 
-test('args: stop accepts nothing or exactly one ticket id', () => {
-  assert.deepEqual(checkArgs('stop', ''), { ok: 'all' });
-  assert.deepEqual(checkArgs('stop', 'ACME-12\n'), { ok: 'ACME-12' });
-  for (const bad of ['ACME-12 ACME-13', '"ACME-12"', 'ACME-12;ls', 'ACME 12', '\u00a0ACME-12', 'ACME-12\n\n']) {
-    assert.ok(checkArgs('stop', bad).reason, `stop ${JSON.stringify(bad)}`);
+test('args: stop accepts nothing (whole run) or exactly one ticket id (one ticket)', () => {
+  assert.deepEqual(checkArgs('stop', ''), { ok: 'whole-run' });
+  assert.deepEqual(checkArgs('stop', '\n'), { ok: 'whole-run' });
+  assert.deepEqual(checkArgs('stop', 'ACME-12\n'), { ok: 'ticket', id: 'ACME-12' });
+  assert.deepEqual(checkArgs('stop', '  T38  '), { ok: 'ticket', id: 'T38' });
+  assert.deepEqual(checkArgs('stop', '34'), { ok: 'ticket', id: '34' });
+  assert.deepEqual(checkArgs('stop', 'ACME_7'), { ok: 'ticket', id: 'ACME_7' });
+});
+
+test('args: stop rejects everything else, including words that only look like ids', () => {
+  for (const bad of [
+    'all', 'ALL', 'All', 'now', 'everything', 'acme-12', 'Acme-12', 't38', // words, lowercase
+    '-', '--all', '-f', '--', '_X1', '-12', // flags and punctuation-led values
+    'ACME-12 ACME-13', 'ACME-12,ACME-13', '"ACME-12"', 'ACME-12;ls', 'ACME 12', 'ACME-12 $(id)',
+    '\u00a0ACME-12', '\tACME-12', 'ACME-12\n\n', 'ACME-12\nACME-13', 'ACM\u00c9-12', 'ACME',
+  ]) {
+    const r = checkArgs('stop', bad);
+    assert.ok(r.reason, `stop ${JSON.stringify(bad)} must be rejected`);
+    assert.equal(r.ok, undefined);
   }
 });
 
@@ -52,9 +66,17 @@ test('args command line: one valid and one invalid input per command', () => {
   assert.match(r.stderr, /usage: \/ax:resume/);
   r = run(['args', 'stop'], 'ACME-12\n');
   assert.equal(r.status, 0);
-  assert.equal(r.stdout.trim(), 'args: ok ACME-12');
+  assert.equal(r.stdout, 'args: one ticket ACME-12\n');
   r = run(['args', 'stop'], '\n');
-  assert.equal(r.stdout.trim(), 'args: ok all');
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, 'args: whole run\n');
+  r = run(['args', 'stop'], 'all\n');
+  assert.equal(r.status, 2, 'all is not a way to say the whole run');
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /^stop: "all" is not a ticket id\. usage: \/ax:stop/);
+  r = run(['args', 'stop'], '--all\n');
+  assert.equal(r.status, 2);
+  assert.equal(r.stdout, '');
   r = run(['args', 'stop'], 'ACME-12 ACME-13\n');
   assert.equal(r.status, 2);
   assert.match(r.stderr, /expected at most one ticket id, got 2\. usage: \/ax:stop/);
@@ -137,4 +159,53 @@ test('main: unknown subcommand is a usage error', () => {
   const errs = [];
   assert.equal(main(['frobnicate'], { err: (m) => errs.push(m), out: () => {} }), 2);
   assert.match(errs[0], /usage/);
+});
+
+// A slot report as `plan.mjs slots --json --run-log ...` prints it (the fields fit reads).
+function report({ limit = 2, holders = [], paused = [], run = { state: 'active', line: 9 } } = {}) {
+  return { parent: 'ACME-10', limit, slot_holders: holders, free_slots: Math.max(0, limit - holders.length), paused, run, start: [], skipped: [] };
+}
+
+test('fit: a paused ticket continues only when the other slot holders leave room', () => {
+  // Two paused, nothing else holding a slot, limit 2: both fit, one at a time.
+  assert.equal(fit(report({ holders: ['ACME-11', 'ACME-12'], paused: ['ACME-11', 'ACME-12'] }), 'ACME-11').ok, true);
+  // ACME-11 continued (in progress now, no longer paused): ACME-12 still fits.
+  assert.equal(fit(report({ holders: ['ACME-11', 'ACME-12'], paused: ['ACME-12'] }), 'ACME-12').ok, true);
+  // The limit was lowered to 1 while paused: after ACME-11 continues, ACME-12 waits.
+  const w = fit(report({ limit: 1, holders: ['ACME-11', 'ACME-12'], paused: ['ACME-12'] }), 'ACME-12');
+  assert.equal(w.ok, false);
+  assert.match(w.why, /no free slot: 1 of 1 held by ACME-11/);
+  // Another ticket took the only slot while paused.
+  assert.equal(fit(report({ limit: 1, holders: ['ACME-11', 'ACME-13'], paused: ['ACME-11'] }), 'ACME-11').ok, false);
+});
+
+test('fit: the pause guard and the ticket state come first', () => {
+  const p = fit(report({ holders: ['ACME-11'], paused: ['ACME-11'], run: { state: 'paused', line: 3 } }), 'ACME-11');
+  assert.equal(p.ok, false);
+  assert.match(p.why, /run is paused/);
+  const noGuard = fit(report({ holders: ['ACME-11'], paused: ['ACME-11'], run: null }), 'ACME-11');
+  assert.equal(noGuard.ok, false, 'a report made without --run-log has no pause guard');
+  assert.match(noGuard.why, /--run-log/);
+  const notPaused = fit(report({ holders: ['ACME-11'], paused: [] }), 'ACME-11');
+  assert.equal(notPaused.ok, false);
+  assert.match(notPaused.why, /not paused/);
+  assert.throws(() => fit({ parent: 'ACME-10' }, 'ACME-11'), /slot report/);
+});
+
+test('fit command line: reads the slot report from a file or stdin', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runctl-fit-'));
+  const file = path.join(dir, 'slots.json');
+  fs.writeFileSync(file, JSON.stringify(report({ holders: ['ACME-11'], paused: ['ACME-11'] })));
+  let r = run(['fit', 'ACME-11', '--slots', file]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^fit: ok ACME-11: /);
+  r = run(['fit', 'ACME-11', '--slots', '-'], JSON.stringify(report({ limit: 1, holders: ['ACME-11', 'ACME-13'], paused: ['ACME-11'] })));
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^fit: wait ACME-11: no free slot/);
+  r = run(['fit', 'acme 11', '--slots', file]);
+  assert.equal(r.status, 2);
+  r = run(['fit', 'ACME-11', '--slots', '-'], 'not json');
+  assert.equal(r.status, 2);
+  r = run(['fit', 'ACME-11']);
+  assert.equal(r.status, 2);
 });

@@ -6,8 +6,13 @@
 // Command line (exit 0 ok, 1 failure with a message on stderr, 2 bad usage or input):
 //   node runctl.mjs args pause|resume|stop
 //       Reads the command's argument text on stdin. pause and resume accept no
-//       argument ("args: ok"); stop accepts none ("args: ok all") or exactly one
-//       ticket id ("args: ok <id>"). Anything else: one usage line on stderr, exit 2.
+//       argument ("args: ok"); stop accepts none ("args: whole run") or exactly one
+//       ticket id, STOP_ID_RE ("args: one ticket <id>"). The two stop outputs can never
+//       be confused. Anything else: one usage line on stderr, nothing on stdout, exit 2.
+//   node runctl.mjs fit <id> --slots <file|->
+//       Whether /ax:resume may continue paused ticket <id> now, from a fresh slot
+//       report of /ax:build's `plan.mjs slots --json --run-log ...`: "fit: ok <id>:
+//       <why>" (exit 0) or "fit: wait <id>: <why>" (exit 1).
 //   node runctl.mjs state --run-log <file> [--json]
 //       The run's state from its last run-level line (active, paused, stopped, ended,
 //       none), the parent of the latest run-start, and the latest paused or stopped
@@ -29,6 +34,11 @@ import { pathToFileURL } from 'node:url';
 import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
 
 export const ID_RE = /^[A-Za-z0-9_-]+$/;
+// /ax:stop's one-ticket argument: inside the tickets contract's id pattern (ID_RE), and
+// narrower: uppercase letters, digits, "_" and "-", starting with a letter or digit and
+// holding at least one digit (ACME-12, T38, 34). So a word (`all`, `now`), a lowercase
+// value or a flag (`--all`) is never read as a ticket, and never as the whole run.
+export const STOP_ID_RE = /^(?=[A-Z0-9_-]*[0-9])[A-Z0-9][A-Z0-9_-]*$/;
 export const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 export const COMMIT_RE = /^(?:[0-9a-f]{7,40}|none)$/;
 export const TS_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z$/;
@@ -50,7 +60,7 @@ const INFLIGHT_STATES = new Set(['in progress', 'verifying', 'paused', 'blocked'
 export const USAGE = {
   pause: 'usage: /ax:pause, with no arguments',
   resume: 'usage: /ax:resume, with no arguments',
-  stop: 'usage: /ax:stop [<ticket id>], nothing to stop the whole run, or one id of letters, digits, "_" and "-" to stop one ticket, for example: /ax:stop ACME-12',
+  stop: 'usage: /ax:stop [<ticket id>], nothing to stop the whole run, or one ticket id (uppercase letters, digits, "_" and "-", with a digit) to stop one ticket, for example: /ax:stop ACME-12',
 };
 
 export class InputError extends Error {}
@@ -61,17 +71,41 @@ export function shown(v) {
   return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
 }
 
-/** Checks a command's argument text. Returns { ok: 'ok' | 'all' | <id> } or { reason }. */
+/**
+ * Checks a command's argument text. Returns { ok: 'ok' } (pause, resume),
+ * { ok: 'whole-run' } or { ok: 'ticket', id } (stop), or { reason }.
+ */
 export function checkArgs(command, text) {
   if (!Object.hasOwn(USAGE, command)) throw new InputError(`unknown command "${shown(command)}"; expected pause, resume or stop`);
   if (typeof text !== 'string') return { reason: 'no argument text' };
   const t = text.replace(/\n$/, '').replace(/^ +| +$/g, '');
   if (command !== 'stop') return t === '' ? { ok: 'ok' } : { reason: `it takes no arguments, got "${shown(t)}"` };
-  if (t === '') return { ok: 'all' };
+  if (t === '') return { ok: 'whole-run' };
   const words = t.split(/ +/);
   if (words.length > 1 && words.every((w) => ID_RE.test(w))) return { reason: `expected at most one ticket id, got ${words.length}` };
-  if (!ID_RE.test(t)) return { reason: `"${shown(t)}" is not a ticket id` };
-  return { ok: t };
+  if (!STOP_ID_RE.test(t)) return { reason: `"${shown(t)}" is not a ticket id` };
+  return { ok: 'ticket', id: t };
+}
+
+/**
+ * The launch check for one paused ticket that /ax:resume would continue, on a fresh slot
+ * report from /ax:build's `plan.mjs slots --json --run-log ...` (its pause guard and slot
+ * count are used as they are, never recomputed). A paused ticket already holds a slot in
+ * that count; it may continue only while the holders that are not paused leave room
+ * under the limit, so a lowered limit or work started meanwhile keeps it paused.
+ */
+export function fit(report, id) {
+  if (!report || typeof report !== 'object' || !Number.isInteger(report.limit) || !Array.isArray(report.slot_holders) || !Array.isArray(report.paused)) {
+    throw new InputError('expected the slot report of plan.mjs slots --json (limit, slot_holders, paused)');
+  }
+  if (!ID_RE.test(id)) throw new InputError(`"${shown(id)}" is not a ticket id`);
+  const wait = (why) => ({ id, ok: false, why });
+  if (!report.run || typeof report.run !== 'object') return wait('the slot report has no run state; make it with --run-log so the pause guard applies');
+  if (report.run.state !== 'active') return wait(`run is ${report.run.state}; continue nothing`);
+  if (!report.paused.includes(id)) return wait(`${id} is not paused`);
+  const others = report.slot_holders.filter((h) => !report.paused.includes(h));
+  if (others.length >= report.limit) return wait(`no free slot: ${others.length} of ${report.limit} held by ${others.join(', ')}`);
+  return { id, ok: true, why: `a slot (${others.length + 1} of ${report.limit} once continued)` };
 }
 
 export function parseTs(s) {
@@ -236,8 +270,22 @@ export function main(argv, { stdin = () => fs.readFileSync(0, 'utf8'), now = () 
         err(`${rest[0]}: ${r.reason}. ${USAGE[rest[0]]}`);
         return 2;
       }
-      out(`args: ok${r.ok === 'ok' ? '' : ` ${r.ok}`}`);
+      out(r.ok === 'ok' ? 'args: ok' : r.ok === 'whole-run' ? 'args: whole run' : `args: one ticket ${r.id}`);
       return 0;
+    }
+    if (cmd === 'fit') {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { slots: { type: 'string' } } });
+      if (positionals.length !== 1 || !values.slots) throw new InputError('usage: runctl.mjs fit <ticket id> --slots <file|->');
+      const where = values.slots === '-' ? 'stdin' : values.slots;
+      let report;
+      try {
+        report = JSON.parse(values.slots === '-' ? stdin() : fs.readFileSync(values.slots, 'utf8'));
+      } catch (e) {
+        throw new InputError(`${where}: not a readable JSON slot report (${e.message})`);
+      }
+      const r = fit(report, positionals[0]);
+      out(`fit: ${r.ok ? 'ok' : 'wait'} ${r.id}: ${r.why}`);
+      return r.ok ? 0 : 1;
     }
     if (cmd === 'state') {
       const { values } = parseArgs({ args: rest, options: { 'run-log': { type: 'string' }, json: { type: 'boolean' } } });

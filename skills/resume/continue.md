@@ -1,7 +1,7 @@
 # Continuing a paused ticket
 
-Step 5 of SKILL.md, for one ticket `ID` with branch `BRANCH` and note item commit `SHA`.
-Names (`MAIN`, `INT`, `CHECK`, `LOG`, `CTL`) are those of SKILL.md.
+Step 7 of SKILL.md, for one ticket `ID` with branch `BRANCH` and note item commit `SHA`.
+Names (`MAIN`, `INT`, `CHECK`, `LOG`, `CTL`, `SLOTS`) are those of SKILL.md.
 
 ## 1. Find the work
 
@@ -35,9 +35,10 @@ Only when the local head is ahead of the remote head (or the remote branch is mi
 
 ## 3. Continue the work
 
-1. `set state ID "in progress"`, with actor `coordinator`. This renews the lease in the
-   same write, so the ticket is not stale on arrival. Do it right before step 2 or 3
-   below, never earlier, or the ticket shows as claimed, not running.
+1. Only after SKILL.md step 7's recount said `fit: ok`, then `set state ID "in
+   progress"` (actor `coordinator`, which renews the lease) and `SLOTS --for ID` said
+   `launch: ok`. Continue at once after that, or the ticket shows as claimed, not
+   running; a ticket that got `wait` stays `paused` and gets none of this.
 2. **Old agent available** (this session paused it): send it, with `SendMessage`, <!-- cc -->
    ```text
    Resume <ID> on <BRANCH>: the ticket is in progress again and held by your branch.

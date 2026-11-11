@@ -62,24 +62,38 @@ checkpoint. What keeps the work safe is that nothing is deleted.
 <!-- cc:end -->
 - No merges: a ticket with a pass verdict stays `verifying`, listed in the queue as
   `merge <ID>`, so the next `/ax:build` merges it after its own checks.
-- Change no ticket state. Tickets left `in progress` lose their lease within the hour,
-  and the next `/ax:build` sees them as claimed, not running, and restarts them from
-  their branch.
-- A run that was paused: its `paused` tickets stay `paused` with their claim, listed as
-  items with `paused, not resumed`. Say so in the report, since a later `/ax:build`
-  does not continue paused tickets by itself and the owner decides what happens to them.
+- **No claim or lease outlives the run.** After the agents have stopped and the items
+  below are recorded, release every claim, using only transitions of the tickets
+  contract, actor `coordinator`:
+
+  | State | Writes | Run-log line |
+  |---|---|---|
+  | `in progress` | `set state ID approved` | `stopped ID stop, claim released, back to ready` |
+  | `paused` | `set state ID "in progress"`, then `set state ID approved` (no move goes from `paused` to `approved` directly) | `stopped ID stop, claim released, back to ready` |
+  | `verifying` | none: it holds no slot and never goes stale; a pass verdict is merged by a later run | listed as an item only |
+  | `blocked` | none: it waits for the owner's answer | listed as an item only |
+
+  A claim left behind would hold a slot and a lease for a run that has ended, and a
+  `paused` ticket would have no way back, since `/ax:resume` only continues a run and
+  `/ax:build` never moves paused tickets. Released, they are ordinary approved tickets:
+  a later `/ax:build` claims them in its free slots, and their kept branch and worktree
+  still hold the work for the next worker. This is how stop and `/ax:build` agree on paused tickets after a stop. <!-- cc -->
+- If a release fails (lock busy, a transition refused), report that ticket with the
+  message and go on with the others; never edit the ticket file by hand.
 - For each in-flight ticket, after its agent has stopped: the branch's last commit
   (`git rev-parse --short BRANCH` in `MAIN`) and, in its worktree (`git worktree list
   --porcelain` in `MAIN` finds it), whether `git status --porcelain` is empty. Run each
   as its own command, never inside `$(...)`.
 
-**The note:** a `stopped -` line whose detail is `stop; queue: <queue>` (the same queue
-words as a pause note: `merge <ID>`, `re-run verifier <ID>`, `start <ID>`, or `none`),
-one item per in-flight ticket, then the `run-end` line:
+**The lines, in order:** the per-ticket `stopped ID` release lines; a `stopped -` line
+whose detail is `stop; queue: <queue>` (the same queue words as a pause note: `merge
+<ID>`, `re-run verifier <ID>`, `start <ID>`, or `none`) with one item per in-flight
+ticket; then the `run-end` line:
 
 ```text
+2026-11-10T16:05Z stopped ACME-16 stop, claim released, back to ready
 2026-11-10T16:05Z stopped - stop; queue: merge ACME-12
-  ACME-16 t/ACME-16-totals 8e1f0a3 totals row, uncommitted changes left in its worktree
+  ACME-16 t/ACME-16-totals 8e1f0a3 totals row, released, uncommitted changes left in its worktree
   ACME-13 t/ACME-13-export 9d81c22 verifier stopped without a verdict
   ACME-12 t/ACME-12-search-box 3f2a9c1 verified, not merged
 2026-11-10T16:05Z run-end ACME-10 owner stop
