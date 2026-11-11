@@ -167,6 +167,12 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   activation (T40-style or Ship); until then `/ax:build` asks the owner (fail safe).
   `merge-ticket` item 2 to accept the ticket's `extra-round` line as the advance decision.
   Move `skills/build/scripts/plan.test.mjs` into `tests/` so the check runs it.
+- `/ax:status` (from T37): Explore sessions aren't recorded anywhere, so status can't list
+  them (needs run-log events from `/ax:explore`); no "list tickets" verb, so roll-ups can miss
+  dropped children; move `skills/status/scripts/*.test.mjs` into `tests/`.
+- Run-log "decided for you" grammar (from T37): it accepts `merged-with-follow-up` only with
+  `fail-safe` and `extra-round` only with `-`, so the coordinator's real lines show as
+  malformed (still listed, never hidden). Widen it with the precedence rule's grammar row.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
