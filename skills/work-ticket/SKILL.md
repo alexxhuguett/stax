@@ -17,8 +17,7 @@ self-check; an independent verifier decides whether it passes.
   step 1 stops. `BRANCH` is also your actor for every ticket write, otherwise your
   writes and heartbeats are refused as coming from someone else.
 - `INTEGRATION`: `branches.integration` in the project settings (default `dev`).
-- `MAIN`: the main checkout,
-  `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`.
+- `MAIN`: the main checkout, the path that `node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs"` prints; type it literally in later commands, since the hooks block git with `$(...)`. <!-- cc -->
 - Project settings: `.stax/config.yml` in the repo, else
   `<claude config dir>/stax/projects/<project>.yml`; a key that is not set has the default
   from the settings contract. Read them once at step 1, so that later steps never guess.

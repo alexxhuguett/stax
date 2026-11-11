@@ -14,6 +14,9 @@ come from earlier steps.
 
 ```sh
 PRE inputs <ID> <COMMIT>      # exit 2 + one usage line: stop, do nothing else
+```
+
+```sh
 git rev-parse --verify --quiet "<COMMIT>^{commit}"   # prints COMMIT, else unknown here
 git rev-parse HEAD            # must print COMMIT
 git symbolic-ref -q HEAD      # must print nothing and exit 1: HEAD is detached
@@ -57,11 +60,18 @@ The settings are `.stax/config.yml`, else `<claude config dir>/stax/projects/<pr
 
 ```sh
 git fetch origin
-BASE="$(git merge-base <COMMIT> "origin/<integration>")"
+git merge-base <COMMIT> origin/<integration>      # note it as BASE
 git rev-parse --verify --quiet "<PREV>^{commit}"   # PREV: the earlier round's commit, if any
+```
+
+```sh
 EVIDENCE create --run-folder "<run_folder>" --ticket <ID> --commit <COMMIT>
 ```
 
+- Type `BASE` and the other values literally in later commands, never as a command
+  substitution or a variable: the command hooks block git with either in it. For the
+  same reason, run a git block and a `PRE` or `EVIDENCE` block as separate calls, since
+  the plugin path in those is a variable.
 - `ROUND` is 1 when the ticket's milestone log (from `get`) has no `verdict` line, else
   2. `PREV` is the full SHA in the bundle pointer of the latest `verdict` line
   (`bundle evidence/<ID>/<sha>/`). A third round that the coordinator granted is still

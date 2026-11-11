@@ -6,15 +6,18 @@ block uses the variables the earlier ones set.
 
 ## Context
 
+<!-- cc:begin -->
 ```sh
-git rev-parse --git-dir >/dev/null 2>&1 || { echo "tickets: no project here (not a git repository); run this from the project's repo" >&2; exit 1; }
-MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+MAIN="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs")" || echo "tickets: no project here (not in a repository); run this from the project's repo" >&2
 PROJECT="$(basename "$MAIN")"
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 ```
+<!-- cc:end -->
 
 - `MAIN` is the main checkout, also when you run from a ticket worktree, so that every
-  worktree resolves to the same project and the same tickets folder.
+  worktree resolves to the same project and the same tickets folder. The stax script
+  `scripts/main-checkout.mjs` reads it from the repo's files instead of running git,
+  because the command hooks block git inside a command substitution.
 - `PROJECT` is the folder name of the main checkout. If the project settings set
   `project`, that name is used for the run folder only; the per-project settings file is
   still looked up as `<CFG>/stax/projects/$PROJECT.yml` (`config.md`: `<repo>.yml`).
@@ -34,10 +37,13 @@ Parse each file that exists with the stax YAML reader, never by eye, so that a v
 outside the subset fails here instead of being misread:
 <!-- cc:begin -->
 ```sh
-yaml_json() { node --input-type=module -e 'import fs from "node:fs"; const { parseYaml } = await import(process.argv[2]); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "$1" "${CLAUDE_PLUGIN_ROOT}/scripts/lib/yaml.mjs"; }
-yaml_json "$REPO_CFG"
+node --input-type=module -e 'import fs from "node:fs"; const { parseYaml } = await import(process.argv[2]); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "$REPO_CFG" "${CLAUDE_PLUGIN_ROOT}/scripts/lib/yaml.mjs"
 ```
 <!-- cc:end -->
+
+Use the same command with `"$HOME_CFG"` or `"$DOMAIN_CFG"` in place of `"$REPO_CFG"`.
+It is one command, not a shell function, because the command hooks can't read a
+function definition and block it.
 
 It prints the file as JSON. A parse error prints `<file>: line N: <reason>` and exits 1:
 stop with `tickets: <file>: line N: <reason>`, so that no verb runs on half-read settings.
@@ -62,15 +68,18 @@ A key set to `null` counts as not set, so the next layer applies (`config.md`, R
 ## Adapter file
 
 <!-- cc:begin -->
+`AFILE` depends on the name resolved in step 2: for `plain-files` or `github-issues` it
+is `${CLAUDE_PLUGIN_ROOT}/adapters/<name>/ADAPTER.md`, for any other name
+`$CFG/stax/adapters/<name>/ADAPTER.md`.
+
 ```sh
-ADAPTER=plain-files   # the name resolved in step 2
-case "$ADAPTER" in
-  plain-files|github-issues) AFILE="${CLAUDE_PLUGIN_ROOT}/adapters/$ADAPTER/ADAPTER.md" ;;
-  *) AFILE="$CFG/stax/adapters/$ADAPTER/ADAPTER.md" ;;
-esac
-test -f "$AFILE" || { echo "tickets: adapter $ADAPTER not found at $AFILE; run /ax:onboard" >&2; exit 1; }
+AFILE="${CLAUDE_PLUGIN_ROOT}/adapters/plain-files/ADAPTER.md"   # or "$CFG/stax/adapters/<name>/ADAPTER.md"
+test -f "$AFILE" || echo "tickets: adapter <name> not found at $AFILE; run /ax:onboard" >&2
 ```
 <!-- cc:end -->
+
+A printed `not found` line stops the run (step 3 of the skill). There is no `case` or
+`{ ...; }` group here, because the command hooks can't read those and block them.
 
 The built-in names always resolve to the plugin, so that a company folder with the same
 name can never replace a built-in adapter without the owner knowing. A docs adapter
@@ -79,10 +88,15 @@ named by `docs.location` (anything but `repo`) is found the same way under
 
 ## Plain-files guard
 
+<!-- cc:begin -->
 ```sh
-DIR="$MAIN/work/tickets"   # "$MAIN/<tracker.tickets_folder>" when it is set
+DIR="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs" --tickets)"
 test -d "$DIR" || echo "missing tickets folder: $DIR"
 ```
+<!-- cc:end -->
+
+`--tickets` prints `<MAIN>/<tracker.tickets_folder>` (default `work/tickets`), read from
+the same project file as above, so that the guard and the adapter use one folder.
 
 When plain files is the tracker and `$DIR` does not exist, stop (the message is in step
 4 of the skill). A missing folder means the project was never set up for stax, and the
