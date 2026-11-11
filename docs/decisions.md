@@ -657,3 +657,12 @@ their own process; the guard keeps a misfire harmless.
 - These per-role settings are the starting point for B7 tuning, changed only from data.
 **Why:** P3 says the strongest model for every role; the verifier carries the most
 weight (W7), so it gets the most effort.
+
+## 2026-11-11: W9 fix applied: briefs state their accepted grammar
+Every ticket that parses or matches input (arguments, files, commands) states its
+accepted grammar in "done when"; anything outside it gets a clear message and no action.
+Applied to the remaining v1 briefs (T21, T24, T30–T40) before they start; the Shape brief
+template (T34) and `work-ticket`'s brief checks carry it forward.
+**Why:** third occurrence of the open-ended-pattern signal (T00 YAML, T14 repo limits,
+T12 scrub): verification kept finding new bad cases because briefs listed bad cases
+instead of the accepted set.
