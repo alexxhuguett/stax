@@ -246,6 +246,7 @@ export function replay(comments, { trusted, id }) {
   let lastStateTo = null; // the `to` of the latest state event, until a fresh claim
   let lastStateComment = null; // the `to` of the latest state event, always
   let claimPending = false; // the latest transition is a fresh claim (approved -> in progress)
+  let lastTransition = null; // the state the latest state comment or valid fresh claim names
   for (const c of sortComments(comments)) {
     const login = c.user && c.user.login ? String(c.user.login).toLowerCase() : '';
     if (!trust.has(login)) continue;
@@ -259,6 +260,12 @@ export function replay(comments, { trusted, id }) {
     const { kind } = ev.fields;
     if (kind === 'claim') {
       const holder = ev.fields.holder;
+      // A claim its writer marked lost (outcome=lost) never counts, whatever is deleted
+      // before it later: the holder was told it lost (T45 round 3, N2).
+      if (ev.fields.outcome === 'lost') {
+        claims.push({ comment: c.id, holder, won: false });
+        continue;
+      }
       const fresh = !claim; // nobody held it: the approved -> in progress transition
       let won = false;
       if (!claim || claim.holder === holder) {
@@ -276,6 +283,10 @@ export function replay(comments, { trusted, id }) {
       if (won && fresh) {
         lastStateTo = null;
         claimPending = true;
+        // The claim is the ticket's latest transition (to in progress) only when it
+        // follows `approved` (or nothing, or an in progress ticket with no claim); a claim
+        // comment after a blocked or dropped state comment does not move the state.
+        if (lastTransition === null || lastTransition === 'approved' || lastTransition === 'in progress') lastTransition = 'in progress';
       }
       claims.push({ comment: c.id, holder, won });
       if (won) milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
@@ -293,6 +304,7 @@ export function replay(comments, { trusted, id }) {
       current = to;
       lastStateTo = to;
       lastStateComment = to;
+      lastTransition = to;
       claimPending = false;
       if (RELEASING.includes(to)) claim = null;
       else if (to === 'in progress') renew();
@@ -304,7 +316,7 @@ export function replay(comments, { trusted, id }) {
       pr = ev.fields.link || null;
     }
   }
-  return { claim, milestones, claims, pr, blockedReason, lastStateTo, lastStateComment, claimPending };
+  return { claim, milestones, claims, pr, blockedReason, lastStateTo, lastStateComment, claimPending, lastTransition };
 }
 
 // ---------------------------------------------------------------------------

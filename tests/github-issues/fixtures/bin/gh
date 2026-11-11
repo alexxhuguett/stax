@@ -20,7 +20,8 @@
 // gates [{ name, match, when, arrived, open }] (real parallel interleavings: the first
 // call whose argv, joined by spaces, contains `match` stops `before` it runs or `after`
 // it ran but before it prints; it sets `arrived` and waits until a test sets `open`). `api -X DELETE
-// repos/<repo>/issues/comments/<id>` deletes a comment.
+// repos/<repo>/issues/comments/<id>` deletes a comment; `api -X PATCH` on the same path
+// with `--input -` (JSON { body }) rewrites it.
 
 import fs from 'node:fs';
 
@@ -238,10 +239,24 @@ function issueCmd(sub, args) {
 }
 
 function apiCmd(args) {
-  const o = opts(args, ['-X'], ['--paginate', '--slurp']);
+  const o = opts(args, ['-X', '--input'], ['--paginate', '--slurp']);
   const endpoint = o._[0] || '';
+  const input = one(o, '--input') === '-' ? readStdin() : null;
   return withState((s) => {
     const method = (one(o, '-X') || 'GET').toUpperCase();
+    if (method === 'PATCH') {
+      const d = /^repos\/([^/]+\/[^/]+)\/issues\/comments\/(\d+)$/.exec(endpoint);
+      if (!d || input === null) throw new Fail(`fake gh: unsupported PATCH ${endpoint}`);
+      if (d[1] !== s.repo) throw new Fail('HTTP 404: Not Found');
+      for (const issue of Object.values(s.issues)) {
+        const c = issue.comments.find((x) => String(x.id) === d[2]);
+        if (c) {
+          c.body = JSON.parse(input).body;
+          return JSON.stringify(c);
+        }
+      }
+      throw new Fail('gh: Not Found (HTTP 404)');
+    }
     if (method === 'DELETE') {
       const d = /^repos\/([^/]+\/[^/]+)\/issues\/comments\/(\d+)$/.exec(endpoint);
       if (!d) throw new Fail(`fake gh: unsupported DELETE ${endpoint}`);

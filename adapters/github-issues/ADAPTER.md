@@ -72,7 +72,9 @@ can't decide a race. The claim is emulated with the comment order, which GitHub 
 3. **Re-read.** List all comments and replay them in GitHub's order (`created_at`, then
    comment id). A `claim` counts only when nobody holds the ticket, when it is the
    current holder renewing, or when the current lease had expired at the comment's
-   time (a takeover). Any other claim comment lost and is ignored forever.
+   time (a takeover). Any other claim comment lost and is ignored forever. Its writer
+   also rewrites its marker to `outcome=lost`, so it never counts later, even if the
+   winning claim is withdrawn.
 4. **Decide.** If the replay's holder is not us, the claim **failed**: exit 1 with
    "lost the claim to <holder>", change nothing else, and stop. If it is us, move the
    label `ax:approved` to `ax:in-progress` (repairing two labels, below).
@@ -100,22 +102,31 @@ comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim; 
 `state` comment back to `in progress` renews it (resume, the one exception).
 
 ## One state label, always
-A ticket issue has exactly one `ax:<state>` label. A race the lock-busy checks miss can
-leave two. Every read (`get`, `find-ready`, `stale` and the read inside each write) and
-every write's re-read after its label edit (`claim`, `set state`, `close`) then repairs
-them: it keeps the label of the **last state comment** in GitHub's order and removes the
-others. Each repair round re-reads the comments and labels right before it edits, and
-the next round checks again, so a repair that a newer write overtook corrects itself
-instead of putting back an older label (at most 5 rounds, then it fails naming the fix).
-It prints `tickets-gh: repaired ticket <id>: state labels <a>, <b> -> <kept> (the last
-state comment)` on stderr; `get` also returns `repaired: { from, to }` and `stale`
-returns `repaired: [{ id, from, to }]`. `find-ready` lists a repaired ticket only if it
-is still `approved`. A `claim` whose
-ticket repairs to another state deletes its claim comment and fails ("the claim was
-withdrawn"). Two labels with no state comment are not guessed: the read fails, naming
-both labels and the `gh issue edit <id> --repo <space> --remove-label ...` fix. Tested in
-`tests/github-issues/labels.test.mjs`, and with real parallel processes held at
-exact `gh` calls in `tests/github-issues/races.test.mjs`.
+A ticket issue has exactly one `ax:<state>` label: the one its **latest transition**
+names. That is the latest state comment in GitHub's order, or a later fresh claim
+following `approved` (which moves the label to `in progress` without a state comment).
+One rule covers every label write: the repair done by every read (`get`, `find-ready`,
+`stale` and the read inside each write) that finds two labels, every write's re-read after
+its label edit (`claim`, `set state`, `close`), and a claim's withdrawal.
+- **Re-read right before writing.** Each round re-reads the comments and labels just
+  before its edit, so the target is the latest transition at that moment.
+- **Write exactly the target.** The edit adds the target and removes every other `ax:`
+  state label, whatever an earlier read showed. A stale edit can never leave no label.
+- **Repeat until it holds.** The next round checks the labels against the latest
+  transition again. A write overtaken by a newer one corrects itself and never stops on
+  an older state. After 5 rounds it fails, naming the fix.
+- A repair prints `tickets-gh: repaired ticket <id>: state labels <a>, <b> -> <kept> (the
+  last state comment)` on stderr.
+  - `get` also returns `repaired: { from, to }`, and `stale` returns
+    `repaired: [{ id, from, to }]`.
+  - `find-ready` lists a repaired ticket only if it is still `approved`.
+- A `claim` that has to withdraw deletes its claim comment, then converges the labels the
+  same way. It never puts `ax:approved` back over a rival's newer state.
+- Two labels with no state comment are not guessed: the read fails, naming both labels and
+  the `gh issue edit <id> --repo <space> --remove-label ...` fix.
+
+Tested in `tests/github-issues/labels.test.mjs`, and with real parallel processes held at
+exact `gh` calls in `tests/github-issues/races*.test.mjs`.
 
 ## Lock busy: the GitHub equivalent of the lock
 There is no lock file, and a write is a comment plus label edits. Every writing verb
