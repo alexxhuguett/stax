@@ -151,3 +151,14 @@ it), two tickets touching the same file (the parallel-safety check must catch it
 budget that runs out mid-ticket. A full `/ax:build` run there becomes the end-to-end test
 before real projects see a change to `build`, `verify-ticket` or `merge-ticket`.
 - Added 2026-11-10.
+
+## v1.1: fail-safe follow-ups from the v1 build (after Ship)
+Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1.1).
+- **T28:** `work-ticket` and `merge-ticket` run the check before every push (the pre-push
+  hook from T09 already enforces it mechanically).
+- **T43:** `scripts/evidence.mjs validate` accepts extra rounds with `granted_by` per the
+  T29 grammar, and `run-log.md` states the grant lines (until then, round > 2 is rejected
+  and verdicts note the real round).
+- Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
+  `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
+  gathered into this list at the end of v1.

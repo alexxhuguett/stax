@@ -744,3 +744,17 @@ safety while unblocking the build.
   activation gate.
 - Applied first to T14 (follow-up T44 blocks T40) and T06 (follow-up T45 blocks Ship).
 **Why:** the owner's answers to T12, T14 and T06 followed this pattern every time.
+
+## 2026-11-11: "Running" comes from heartbeats, never from memory (W9 fix)
+- In build and status, a claimed ticket with no heartbeat for ~10 minutes shows as
+  "claimed, not running" and is flagged to the owner. Built into `/ax:build` (T35) and
+  `/ax:status` (T37).
+- Until then, the coordinator checks each "running" ticket for a recent heartbeat before
+  every report.
+**Why:** T09 was claimed and reported as running for hours with no worker ever launched.
+
+## 2026-11-11: Follow-ups are sorted by failure direction; wave 2 goes first
+- Fail-open follow-ups that block activation (T40 or Ship) stay in v1.
+- Fail-safe follow-ups go to a v1.1 list in the backlog, built after Ship.
+- Wave-2 tickets get priority for free worker slots.
+**Why:** v1 should ship once nothing fails open; fail-safe polish can wait.
