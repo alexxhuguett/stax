@@ -30,9 +30,9 @@ with git inside a command substitution, which the command hooks block. The field
 next are `adapter`, `adapter_file`, `adapter_found`, `tickets_folder`, `space`, `github`
 and `digests`.
 
-## Step 4: the adapter commands
+## Step 4: the ticket flags
 
-Copy them from `adapter_file`'s Tickets table. For the two built-in adapters they are
+Copy the commands from `adapter_file`'s Tickets table. For the two built-in adapters they are
 the following; put the values from `where` in place of the angle brackets, quoted.
 
 **plain-files** (the default). `TP` is the plugin's tickets script; when the project is
@@ -42,12 +42,17 @@ adapter says, so that a ticket branch never reads tickets with its own edited co
 <!-- cc:begin -->
 ```sh
 TP="${CLAUDE_PLUGIN_ROOT}/scripts/tickets-plain.mjs"
-GET="node '$TP' get {id} --json --dir '<tickets_folder>'"
+TICKETS=(--tickets '<tickets_folder>')
 READY="node '$TP' find-ready --json --dir '<tickets_folder>'"
 ```
 <!-- cc:end -->
 
-**github-issues.** `space` is the project's `tracker.space`; `github` is
+With plain files the script reads every entry of the tickets folder itself, read-only,
+exactly as `/ax:ship`'s gate does, so a ticket linked only by its `parent` field is
+seen and a stray entry (`C2.MD`, a folder, a lock file) is named; no `--get` is needed.
+
+**github-issues** (and any other tracker: no list verb, so tickets are reached through
+`get`). `space` is the project's `tracker.space`; `github` is
 `identity.github` from `domain.yml`. If either is `null`, stop with
 `status: github-issues needs <key>; set it in <settings file>`, so that no call runs
 against a guessed repo.
@@ -55,7 +60,7 @@ against a guessed repo.
 <!-- cc:begin -->
 ```sh
 TG="${CLAUDE_PLUGIN_ROOT}/adapters/github-issues/tickets-gh.mjs"
-GET="node '$TG' get {id} --repo '<space>' --trust '<github>'"
+TICKETS=(--get "node '$TG' get {id} --repo '<space>' --trust '<github>'")
 READY="node '$TG' find-ready --repo '<space>' --trust '<github>'"
 ```
 <!-- cc:end -->
@@ -66,11 +71,11 @@ The GitHub adapter prints JSON by default. A company adapter: copy its `get` and
 ## Step 5: render
 
 ```sh
-node "$ST" show ''        --get "$GET" --find-ready "$READY"   # overview
-node "$ST" show 'ACME-12' --get "$GET" --find-ready "$READY"   # one ticket, or a parent's roll-up
-node "$ST" show 'agents'  --get "$GET" --find-ready "$READY"
-node "$ST" show 'wave 2'  --get "$GET" --find-ready "$READY"
-node "$ST" show 'digest'                                       # no adapter commands needed
+node "$ST" show ''        "${TICKETS[@]}" --find-ready "$READY"   # overview
+node "$ST" show 'ACME-12' "${TICKETS[@]}" --find-ready "$READY"   # one ticket, or a subtree's roll-up
+node "$ST" show 'agents'  "${TICKETS[@]}" --find-ready "$READY"
+node "$ST" show 'wave 2'  "${TICKETS[@]}" --find-ready "$READY"
+node "$ST" show 'digest'                                          # no ticket flags needed
 ```
 
 Exit codes: 0 printed the view; 1 a failure, with one message on stderr naming the file
