@@ -70,12 +70,33 @@ export function setup(extra = {}, { tree } = {}) {
     GH_HOST: 'example.invalid',
   };
   delete env.NODE_TEST_CONTEXT;
-  const read = () => JSON.parse(fs.readFileSync(statePath, 'utf8'));
-  const write = (fn) => {
-    const s = read();
+  // The fake gh and git take this same lock (a directory next to the state file) for
+  // every read-modify-write; the test takes it too, so a test reading or opening a gate
+  // while fake processes run in parallel never sees a half-written file or loses an update.
+  const lock = `${statePath}.lock`;
+  const locked = (fn) => {
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      try {
+        fs.mkdirSync(lock);
+        break;
+      } catch (err) {
+        if (err.code !== 'EEXIST' || Date.now() > deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      fs.rmdirSync(lock);
+    }
+  };
+  const read = () => locked(() => JSON.parse(fs.readFileSync(statePath, 'utf8')));
+  const write = (fn) => locked(() => {
+    const s = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     fn(s);
     fs.writeFileSync(statePath, JSON.stringify(s, null, 2));
-  };
+  });
   const args = (script, argv) => [path.join(adapterDir, script), ...argv];
   const run = (argv, { script = 'tickets-gh.mjs', trust = true } = {}) => {
     const full = [...argv, '--repo', REPO, ...(trust ? ['--trust', BOT] : [])];

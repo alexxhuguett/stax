@@ -29,7 +29,7 @@ import {
   AdapterError, HOLDER_RE, ID_RE, REPO_RE, MILESTONES, STATES, LABEL_SPECS, RELEASING,
   stateLabel, stateFromIssue, renderBody, parseBody, renderEvent, replay,
   transitionError, isReady, naturalCompare, linkedNumbers, stateSlug, parseTime,
-  inFlight, interleaved, lastEventId, toIso, stateLabelNames,
+  inFlight, interleaved, lastEventId, toIso, stateLabelNames, stateCommentsAfter,
 } from './model.mjs';
 
 class UsageError extends Error {}
@@ -91,9 +91,13 @@ function postEvent(repo, id, fields, text) {
 
 function readTicket(repo, id, trusted) {
   let issue = viewIssue(repo, id);
-  const comments = listComments(repo, id);
-  const repaired = repairLabels(repo, id, issue, comments, trusted);
-  if (repaired) issue = viewIssue(repo, id);
+  let comments = listComments(repo, id);
+  let repaired = null;
+  if (stateLabelNames(issue).length > 1) {
+    repaired = repairLabels(repo, id, trusted);
+    issue = viewIssue(repo, id);
+    comments = listComments(repo, id);
+  }
   return { ...buildTicket(repo, id, issue, comments, trusted), comments, repaired };
 }
 
@@ -101,33 +105,53 @@ function readTicket(repo, id, trusted) {
 // lock-busy checks miss can leave two (two writers' label edits). Every read and every
 // write's re-read repairs them to the state of the last state comment in GitHub's order,
 // the write that came last, and says so on stderr. Returns { from, to } or null.
-function repairLabels(repo, id, issue, comments, trusted) {
-  const names = stateLabelNames(issue);
-  if (names.length < 2) return null;
-  const target = replay(comments, { trusted, id }).lastStateComment;
-  if (!target) {
-    throw new AdapterError(`ticket ${id} is malformed: several state labels (${names.join(', ')}) and no state comment says which is right; keep the right one by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
+//
+// Each round re-reads the comments and the labels right before it edits, and the next
+// round checks the result against the comments as they are then. So a repair that a
+// newer write overtook (its labels read before that write) is corrected by its own next
+// round instead of putting back an older label for good.
+const REPAIR_ROUNDS = 5;
+
+function repairLabels(repo, id, trusted) {
+  let first = null;
+  let keep = null;
+  for (let round = 0; round < REPAIR_ROUNDS; round++) {
+    const target = replay(listComments(repo, id), { trusted, id }).lastStateComment;
+    const names = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
+    if (names.length < 2) {
+      if (first) process.stderr.write(`tickets-gh: repaired ticket ${id}: state labels ${first.join(', ')} -> ${names.join(', ')} (the last state comment)\n`);
+      return first ? { from: first, to: names[0] ?? keep } : null;
+    }
+    if (!target) {
+      throw new AdapterError(`ticket ${id} is malformed: several state labels (${names.join(', ')}) and no state comment says which is right; keep the right one by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
+    }
+    first ||= names;
+    keep = stateLabel(target);
+    const args = ['issue', 'edit', id, '--repo', repo];
+    if (!names.includes(keep)) args.push('--add-label', keep);
+    for (const n of names) if (n !== keep) args.push('--remove-label', n);
+    gh(args);
   }
-  const keep = stateLabel(target);
-  const args = ['issue', 'edit', id, '--repo', repo];
-  if (!names.includes(keep)) args.push('--add-label', keep);
-  for (const n of names) if (n !== keep) args.push('--remove-label', n);
-  gh(args);
-  const after = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
-  if (after.length !== 1 || after[0] !== keep) {
-    throw new AdapterError(`ticket ${id}: repairing the state labels (${names.join(', ')}) to ${keep} left ${after.join(', ') || 'none'}; fix them by hand`);
-  }
-  process.stderr.write(`tickets-gh: repaired ticket ${id}: state labels ${names.join(', ')} -> ${keep} (the last state comment)\n`);
-  return { from: names, to: keep };
+  const left = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
+  throw new AdapterError(`ticket ${id}: repairing the state labels (${(first || []).join(', ')}) still left ${left.join(', ') || 'none'} after ${REPAIR_ROUNDS} rounds; fix them by hand: gh issue edit ${id} --repo ${repo} --remove-label <each wrong one>`);
 }
 
 // After a label edit: re-read the labels, repair two of them, and return the state.
 function settledState(repo, id, trusted) {
   const issue = viewIssue(repo, id, 'number,labels,state');
-  if (repairLabels(repo, id, issue, listComments(repo, id), trusted)) {
+  if (stateLabelNames(issue).length > 1 && repairLabels(repo, id, trusted)) {
     return stateFromIssue(viewIssue(repo, id, 'number,labels,state'), id);
   }
   return stateFromIssue(issue, id);
+}
+
+// An issue from a listing: repair two state labels first, and return the issue as it
+// now reads (find-ready and stale), with what was repaired.
+function listedIssue(repo, issue, trusted, fields) {
+  if (stateLabelNames(issue).length < 2) return { issue, repaired: null };
+  const id = String(issue.number);
+  const repaired = repairLabels(repo, id, trusted);
+  return { issue: viewIssue(repo, id, fields), repaired: repaired && { id, ...repaired } };
 }
 
 function deleteComment(repo, commentId) {
@@ -145,13 +169,30 @@ function busy(verb, id, reason) {
   return new AdapterError(`${verb}: lock busy after retry: ticket ${id}: ${reason}; nothing was changed`);
 }
 
-function readSettled(repo, id, trusted, verb, deadline) {
+// tickets.md, Claiming item 5: when the lock is busy, retry every 200 ms for at most
+// 5 seconds in all. The 5 seconds start when a write first finds it busy, not when the
+// verb starts, so a slow host before that does not eat the retries.
+function waitBusy(budget, verb, id, reason) {
+  if (budget.deadline === null) budget.deadline = Date.now() + LOCK_WAIT_MS;
+  if (Date.now() + LOCK_RETRY_MS > budget.deadline) throw busy(verb, id, reason);
+  sleep(LOCK_RETRY_MS);
+}
+
+function readSettled(repo, id, trusted, verb, budget = { deadline: null }) {
   for (;;) {
-    const read = readTicket(repo, id, trusted);
+    let read;
+    try {
+      read = readTicket(repo, id, trusted);
+    } catch (err) {
+      // A merged or dropped label on a still-open issue: a close between its label edit
+      // and `issue close` (model.mjs, stateFromIssue). Wait for it like any write in flight.
+      if (!err.closePending) throw err;
+      waitBusy(budget, verb, id, `another write is in flight or stopped halfway (${err.message})`);
+      continue;
+    }
     const why = inFlight(read.log, read.ticket.state);
     if (!why) return read;
-    if (Date.now() + LOCK_RETRY_MS > deadline) throw busy(verb, id, why);
-    sleep(LOCK_RETRY_MS);
+    waitBusy(budget, verb, id, why);
   }
 }
 
@@ -159,9 +200,9 @@ function readSettled(repo, id, trusted, verb, deadline) {
 // throws. Returns the read the write was decided on, our comment id and the comments as
 // re-read after posting.
 function lockedWrite(repo, id, trusted, verb, prepare) {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const budget = { deadline: null };
   for (;;) {
-    const read = readSettled(repo, id, trusted, verb, deadline);
+    const read = readSettled(repo, id, trusted, verb, budget);
     const { fields, text } = prepare(read);
     const seen = lastEventId(read.comments, { trusted });
     const mine = postEvent(repo, id, fields, text);
@@ -169,8 +210,7 @@ function lockedWrite(repo, id, trusted, verb, prepare) {
     const first = interleaved(comments, { trusted, after: seen, mine });
     if (first === null) return { read, mine, comments };
     deleteComment(repo, mine);
-    if (Date.now() + LOCK_RETRY_MS > deadline) throw busy(verb, id, `another write (comment ${first}) landed first`);
-    sleep(LOCK_RETRY_MS);
+    waitBusy(budget, verb, id, `another write (comment ${first}) landed first`);
   }
 }
 
@@ -255,7 +295,9 @@ function findReady(repo, parent, trusted) {
   if (issues.length >= LIST_LIMIT) throw new AdapterError(`${repo} has ${LIST_LIMIT} or more approved tickets; find ready cannot see them all`);
   const cache = new Map();
   const ready = [];
-  for (const issue of issues) {
+  for (const listed of issues) {
+    const { issue } = listedIssue(repo, listed, trusted, 'number,title,body,labels,state,parent,blockedBy');
+    if (stateFromIssue(issue, String(issue.number)) !== 'approved') continue; // repaired to another state
     const id = String(issue.number);
     const parentNum = issue.parent && issue.parent.number != null ? String(issue.parent.number) : null;
     if (parentNum === null) continue; // a parent ticket is never ready
@@ -328,7 +370,7 @@ function setIssueState(repo, id, from, to) {
 
 function claim(repo, id, holder, trusted, now) {
   if (!HOLDER_RE.test(holder)) throw new AdapterError(`claim: holder "${holder}" must match ${HOLDER_RE}`);
-  const { ticket } = readSettled(repo, id, trusted, 'claim', Date.now() + LOCK_WAIT_MS);
+  const { ticket, comments: seenComments } = readSettled(repo, id, trusted, 'claim');
   if (ticket.parent == null) throw new AdapterError(`claim: ticket ${id} is a parent ticket and is never claimed`);
   let text = `claimed: ${holder}`;
   if (ticket.state === 'in progress' && ticket.claimed_by && ticket.claimed_by !== holder) {
@@ -347,6 +389,7 @@ function claim(repo, id, holder, trusted, now) {
   } else if (ticket.state !== 'in progress') {
     throw new AdapterError(`claim: ticket ${id} is not ready (state "${ticket.state}")`);
   }
+  const seen = lastEventId(seenComments, { trusted });
   const mine = postEvent(repo, id, { kind: 'claim', holder }, text);
   // Re-read: the first claim GitHub recorded wins; a later one is ignored by replay.
   const after = replay(listComments(repo, id), { trusted, id });
@@ -364,14 +407,22 @@ function claim(repo, id, holder, trusted, now) {
       deleteComment(repo, mine);
       throw new AdapterError(`claim: ticket ${id} is "${now}" after the repair; the claim was withdrawn`);
     }
-    gh(['issue', 'edit', id, '--repo', repo, '--add-assignee', '@me']);
   }
+  // Re-read the state once more (T45): if a state comment landed since our read, another
+  // coordinator or the owner changed the ticket at the same time, and the claim was
+  // decided on stale data. Withdraw it; that writer's own re-read settles the label.
+  const changed = stateCommentsAfter(listComments(repo, id), { trusted, after: seen });
+  if (changed.length) {
+    deleteComment(repo, mine);
+    throw new AdapterError(`claim: ticket ${id} left ${ticket.state} while claiming (state comment ${changed[0]}); the claim was withdrawn`);
+  }
+  if (ticket.state === 'approved') gh(['issue', 'edit', id, '--repo', repo, '--add-assignee', '@me']);
   return { id, holder, claimed_at: after.claim.claimed_at, lease_until: after.claim.lease_until };
 }
 
 function heartbeat(repo, id, holder, trusted) {
   if (!HOLDER_RE.test(holder)) throw new AdapterError(`heartbeat: holder "${holder}" must match ${HOLDER_RE}`);
-  const { log: before, ticket } = readSettled(repo, id, trusted, 'heartbeat', Date.now() + LOCK_WAIT_MS);
+  const { log: before, ticket } = readSettled(repo, id, trusted, 'heartbeat');
   if (ticket.state !== 'in progress') throw new AdapterError(`heartbeat: ticket ${id} is "${ticket.state}"; heartbeat needs in progress`);
   if (!before.claim || before.claim.holder !== holder) {
     throw new AdapterError(`heartbeat: ${holder} is not the claimant of ticket ${id} (claimant: ${before.claim ? before.claim.holder : 'none'}); stop work on it`);
@@ -504,7 +555,10 @@ function stale(repo, at, trusted) {
   if (issues.length >= LIST_LIMIT) throw new AdapterError(`${repo} has ${LIST_LIMIT} or more tickets in progress; stale cannot see them all`);
   const out = [];
   const noClaim = [];
-  for (const issue of issues) {
+  const repairs = [];
+  for (const listed of issues) {
+    const { issue, repaired } = listedIssue(repo, listed, trusted, 'number,labels,state,parent');
+    if (repaired) repairs.push(repaired);
     const id = String(issue.number);
     if (!issue.parent || issue.parent.number == null) continue; // parents are never stale
     if (stateFromIssue(issue, id) !== 'in progress') continue;
@@ -515,7 +569,7 @@ function stale(repo, at, trusted) {
   }
   out.sort((a, b) => naturalCompare(a.id, b.id));
   noClaim.sort(naturalCompare);
-  return { at: toIso(at), stale: out, no_claim: noClaim };
+  return { at: toIso(at), stale: out, no_claim: noClaim, ...(repairs.length ? { repaired: repairs } : {}) };
 }
 
 // ---------------------------------------------------------------------------

@@ -16,7 +16,10 @@
 // inject_every_comment [{ issue, login, body }] (the same, before every comment on that
 // issue, as if other writers kept getting there first),
 // inject_label_on_edit [{ issue, add }] (added just before the next `issue edit` on that
-// issue, as if another writer's label edit landed first). `api -X DELETE
+// issue, as if another writer's label edit landed first),
+// gates [{ name, match, when, arrived, open }] (real parallel interleavings: the first
+// call whose argv, joined by spaces, contains `match` stops `before` it runs or `after`
+// it ran but before it prints; it sets `arrived` and waits until a test sets `open`). `api -X DELETE
 // repos/<repo>/issues/comments/<id>` deletes a comment.
 
 import fs from 'node:fs';
@@ -330,8 +333,27 @@ function main() {
   throw new Fail(`fake gh: unsupported command ${argv.slice(0, 2).join(' ')}`);
 }
 
+// Stops at the first unused gate this call matches, until the test opens it.
+function gate(when) {
+  const line = process.argv.slice(2).join(' ');
+  const name = withState((s) => {
+    const g = (s.gates || []).find((x) => !x.arrived && x.when === when && line.includes(x.match));
+    if (!g) return null;
+    g.arrived = true;
+    return g.name;
+  });
+  if (!name) return;
+  const deadline = Date.now() + 20000;
+  while (!withState((s) => s.gates.find((x) => x.name === name).open)) {
+    if (Date.now() > deadline) throw new Fail(`fake gh: gate ${name} was never opened`);
+    sleep(10);
+  }
+}
+
 try {
+  gate('before');
   const out = main();
+  gate('after');
   if (out) process.stdout.write(`${out}\n`);
 } catch (err) {
   process.stderr.write(`${err.message}\n`);
