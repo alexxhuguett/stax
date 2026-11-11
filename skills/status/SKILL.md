@@ -97,8 +97,14 @@ The script applies these; they are here so you can explain a line if asked.
 [views.md](views.md) shows every view on example data.
 
 - **Running:** `in progress`, claimed, heartbeat in the last 10 minutes.
-- **Claimed, not running:** `in progress`, claimed, no heartbeat for over 10 minutes.
-  Flagged under Needs you. The coordinator decides whether to restart or release it.
+- **Claimed, not running:** `in progress`, claimed, and no heartbeat for over 10
+  minutes, a heartbeat missing or unreadable, or a heartbeat more than 2 minutes in the
+  future (clock skew up to 2 minutes is allowed; beyond it, it is not a real heartbeat).
+  Flagged under Needs you with the reason. The coordinator decides whether to restart or
+  release it.
+- **Unreadable:** a ticket whose `get` failed for a reason other than "not found". A
+  parent's roll-up reads every child its Children section names and counts and lists an
+  unreadable one, never drops it.
 - **In progress with no claim:** set by hand outside the tickets script; nobody holds it.
   Flagged under Needs you.
 - **Verifying:** the verifier's launch time is the last `verifying` run-log line for that
@@ -113,14 +119,15 @@ The script applies these; they are here so you can explain a line if asked.
   not a ticket id, ticket field naming no ticket), then lines read with a warning (event
   not in the contract, dated after now, earlier than the line above).
 - **Decided for you:** `decision` lines whose detail starts with `decided-for-you`
-  (any case, space or hyphen), checked against the accepted grammar in `run-log.md`;
+  (any case; space, hyphen or underscore; extra spaces or tabs), checked against the accepted grammar in `run-log.md`;
   accepted ones in the digest's line format, the rest as
   `Malformed run-log line <n>: <first rule it breaks>.`
 
 ## Known limits
 
 - There is no "list tickets" verb (P5), so a ticket no run-log line, blocker, parent,
-  Children section or `find ready` names is not seen. Say so if a count looks short.
+  Children section or `find ready` names is not seen. The overview and roll-ups say so
+  in one line ("Counts may be short").
 - Open Explore sessions are not recorded anywhere yet, so status cannot list them; Shape
   plans waiting for approval are listed (a proposed parent).
 

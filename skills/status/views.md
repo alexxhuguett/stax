@@ -31,6 +31,8 @@ In flight
 Next up (1 ready)
 - ACME-17 Sorting
 
+Counts may be short: with no list verb, a ticket that no Children list, blocker, run-log line or find ready names is not seen.
+
 Run log: 2 lines not read (not in the contract's format; nothing guessed):
 - timestamp is not YYYY-MM-DDTHH:MMZ (UTC): line 9
 - ticket field names no ticket in the tracker: line 7
@@ -80,6 +82,7 @@ Left (3)
 
 Done (1): ACME-11
 Pace: 3 left (3 M), 2 in flight; a ticket took a median 59 min from start to merge (1 merged).
+Counts may be short: with no list verb, a ticket that no Children list, blocker, run-log line or find ready names is not seen.
 ```
 
 "Pace" is the estimate W11 asks for, given as its inputs rather than a promised time:
