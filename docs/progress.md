@@ -34,7 +34,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   merged with follow-up T27, which gates the scrub hook's registration), T22
   (`merge-ticket` skill), T08 (digest "decided for you" and coordinator claims in the
   contracts), T07 (timing tests robust under load; no leaked test servers), T27 (scrub gaps
-  closed; the scrub hook may now be registered). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  closed; the scrub hook may now be registered), T14 and T06 (with gated follow-ups T44
+  and T45), T21 (`verify-ticket` skill). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
