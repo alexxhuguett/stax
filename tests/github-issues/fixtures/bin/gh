@@ -334,13 +334,39 @@ function main() {
 }
 
 // Stops at the first unused gate this call matches, until the test opens it.
+// A gate either matches a substring of argv (`match`, first matching call of any
+// process), or a kind of call by one adapter process (`actor`, from FAKE_GH_ACTOR, and
+// `on`: comment, comments, delete or edit) at its `nth` such call (default 1).
+function callKind(argv) {
+  const [cmd, sub] = argv;
+  if (cmd === 'issue' && sub === 'comment') return 'comment';
+  if (cmd === 'issue' && sub === 'edit') return 'edit';
+  if (cmd === 'api' && argv.includes('DELETE')) return 'delete';
+  if (cmd === 'api' && /\/issues\/\d+\/comments$/.test(sub || '')) return 'comments';
+  return null;
+}
+
 function gate(when) {
-  const line = process.argv.slice(2).join(' ');
+  const argv = process.argv.slice(2);
+  const line = argv.join(' ');
+  const actor = process.env.FAKE_GH_ACTOR || null;
+  const kind = callKind(argv);
   const name = withState((s) => {
-    const g = (s.gates || []).find((x) => !x.arrived && x.when === when && line.includes(x.match));
-    if (!g) return null;
-    g.arrived = true;
-    return g.name;
+    for (const x of s.gates || []) {
+      if (x.arrived || x.when !== when) continue;
+      if (x.match !== undefined && line.includes(x.match)) {
+        x.arrived = true;
+        return x.name;
+      }
+      if (x.actor !== undefined && x.actor === actor && x.on === kind) {
+        x.count = (x.count || 0) + 1;
+        if (x.count === (x.nth || 1)) {
+          x.arrived = true;
+          return x.name;
+        }
+      }
+    }
+    return null;
   });
   if (!name) return;
   const deadline = Date.now() + 20000;

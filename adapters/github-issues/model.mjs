@@ -336,6 +336,26 @@ export function lastEventId(comments, { trusted }) {
   return writes.length ? writes[writes.length - 1].id : null;
 }
 
+// The newest trusted event (heartbeats aside) as a position in GitHub's order,
+// { id, at }, or null. Unlike an id, a position still works when that comment is
+// deleted later (a withdrawn write), so "after what we read" keeps its meaning.
+export function lastEventAnchor(comments, { trusted }) {
+  const writes = eventWrites(comments, trusted);
+  if (!writes.length) return null;
+  const c = writes[writes.length - 1];
+  return { id: c.id, at: Date.parse(c.created_at) };
+}
+
+// Is comment `c` after the anchor (an id that must still exist, or a { id, at } position)?
+function afterAnchor(c, anchor, writes) {
+  if (anchor == null) return true;
+  if (typeof anchor === 'object') {
+    const at = Date.parse(c.created_at);
+    return at > anchor.at || (at === anchor.at && Number(c.id) > Number(anchor.id));
+  }
+  return writes.findIndex((w) => w.id === c.id) > writes.findIndex((w) => w.id === anchor);
+}
+
 function eventWrites(comments, trusted) {
   const trust = new Set(trusted.map((l) => l.toLowerCase()));
   return sortComments(comments).filter((c) => {
@@ -347,10 +367,12 @@ function eventWrites(comments, trusted) {
 
 // The trusted state comments GitHub ordered after `after` (the newest event we had read,
 // or null for none), ours included if it is one: what changed the state since our read.
-export function stateCommentsAfter(comments, { trusted, after }) {
+export function stateCommentsAfter(comments, { trusted, after, before = null }) {
   const writes = eventWrites(comments, trusted);
-  const start = after == null ? 0 : writes.findIndex((c) => c.id === after) + 1;
-  return writes.slice(start).filter((c) => parseEvent(c.body).fields.kind === 'state').map((c) => c.id);
+  const end = before == null ? writes.length : writes.findIndex((c) => c.id === before);
+  return writes.slice(0, end < 0 ? writes.length : end)
+    .filter((c) => afterAnchor(c, after, writes) && parseEvent(c.body).fields.kind === 'state')
+    .map((c) => c.id);
 }
 
 // The first trusted write (heartbeats aside) that GitHub ordered after `after` (the newest
@@ -358,10 +380,10 @@ export function stateCommentsAfter(comments, { trusted, after }) {
 export function interleaved(comments, { trusted, after, mine }) {
   const writes = eventWrites(comments, trusted);
   const ids = writes.map((c) => c.id);
-  const start = after == null ? 0 : ids.indexOf(after) + 1;
   const end = ids.indexOf(mine);
   if (end < 0) throw new AdapterError(`comment ${mine} is missing on re-read`);
-  return start < end ? ids[start] : null;
+  const between = writes.slice(0, end).filter((c) => afterAnchor(c, after, writes));
+  return between.length ? between[0].id : null;
 }
 
 // ---------------------------------------------------------------------------
