@@ -118,7 +118,8 @@ test('## Children rejected forms block and name the line', () => {
     ['C10, C11 ', /outside the accepted grammar/], // trailing space
     ['Wave 1: C12–C10.', /runs backwards/],
     ['Wave 1: A-1–B-3.', /different prefixes/],
-    ['Wave 1: C1–C900.', /more than 500/],
+    ['Wave 1: C001–C900.', /more than 500/],
+    ['Wave 1: C1–C900.', /different digit widths/],
   ];
   for (const [text, re] of cases) {
     const r = allMerged(text, ['C10', 'C11', 'C12']);
@@ -138,6 +139,84 @@ test('a second ## Children heading blocks, and its ids are not dropped silently'
   const r = g([p, kid('C1', 'merged')]);
   assert.equal(r.clear, false);
   assert.match(r.problems.join('\n'), /P-1 has 2 "## Children" headings/);
+});
+
+// Round-3 probes: each one reported clear with a child missing; each must now block.
+test('round 3: a range whose ends differ in width blocks (C1–C010, C010 missing)', () => {
+  const r = allMerged('C1–C010', ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']);
+  assert.equal(r.clear, false);
+  assert.match(r.problems.join('\n'), /"C1\\u\{2013\}C010" is not a range: the ends have different digit widths/);
+});
+
+test('round 3: a near-miss Children heading blocks (## Children (more), ## children)', () => {
+  for (const h of ['## Children (more)', '## children', '### Children', '#Children:']) {
+    const p = par('P-1', 'C1');
+    p.body = p.body.replace('## Milestone log', `${h}\nC2\n\n## Milestone log`);
+    const r = g([p, kid('C1', 'merged')]);
+    assert.equal(r.clear, false, h);
+    assert.match(r.problems.join('\n'), /P-1 line \d+: heading ".*" is not exactly "## Children"/, h);
+  }
+});
+
+test('round 3: a Children section out of place blocks', () => {
+  const p = par('P-1', 'C1');
+  p.body = p.body.replace(/## Children\nC1\n\n/, '').replace('## Milestone log\n- 2026-11-10 approved\n', '## Milestone log\n- 2026-11-10 approved\n\n## Children\nC1\n');
+  const r = g([p, kid('C1', 'merged')]);
+  assert.equal(r.clear, false);
+  assert.match(r.problems.join('\n'), /"## Children" is out of place/);
+});
+
+test('round 3: a grandchild counts, by ## Children or by parent, at any depth', () => {
+  const e1 = { ...par('E1', 'X1'), parent: 'P-1' }; // a child with its own ## Children
+  assert.equal(g([par('P-1', 'E1'), { ...e1, state: 'merged' }]).clear, false, 'X1 is missing');
+  const listed = g([par('P-1', 'E1'), { ...e1, state: 'merged' }, kid('X1', 'approved', 'E1')]);
+  assert.deepEqual(listed.open, [{ parent: 'E1', children: ['X1 (approved)'] }]);
+  const deep = g([par('P-1', 'E1'), kid('E1', 'merged'), kid('G1', 'merged', 'E1'), kid('H1', 'in progress', 'G1')]);
+  assert.deepEqual(deep.open, [{ parent: 'G1', children: ['H1 (in progress)'] }]);
+  assert.match(g([par('P-1', 'E1'), { ...e1, state: 'merged', body: e1.body.replace('X1', 'X1 to X3') }]).problems.join('\n'), /outside the accepted grammar/);
+});
+
+test('round 3: the whole tree all merged or dropped is clear; a cycle blocks', () => {
+  const tree = [par('P-1', 'E1, E2'), kid('E1', 'merged'), kid('E2', 'dropped'), { ...par('E3', 'X1'), parent: 'E1', state: 'merged' }, kid('X1', 'merged', 'E3'), kid('G1', 'merged', 'E1')];
+  const r = g(tree);
+  assert.equal(r.clear, true, r.problems.join('; '));
+  assert.deepEqual(r.done, ['P-1']);
+  const cyc = g([par('P-1', 'A-1'), kid('A-1', 'merged', 'B-1'), kid('B-1', 'merged', 'A-1')]);
+  assert.equal(cyc.clear, false);
+  assert.match(cyc.problems.join('\n'), /cycle in the ticket tree: (A-1 -> B-1 -> A-1|B-1 -> A-1 -> B-1)/);
+});
+
+test('round 3: every folder entry is read: C2.MD, stray files, folders and lock files block', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-entries-'));
+  const write = (name, o) => fs.writeFileSync(path.join(dir, name), `---\nid: ${o.id}\ntitle: x\nstate: ${o.state}\n${o.parent ? `parent: ${o.parent}\n` : ''}---\n${o.body}`);
+  write('P-1.md', par('P-1', 'C1'));
+  write('C1.md', kid('C1', 'merged'));
+  assert.equal(run(['gates', '--tickets', dir]).status, 0);
+  for (const [make, name] of [
+    [() => write('C2.MD', kid('C2', 'approved')), 'C2.MD'],
+    [() => fs.writeFileSync(path.join(dir, 'notes.txt'), 'x'), 'notes.txt'],
+    [() => fs.mkdirSync(path.join(dir, 'old')), 'old'],
+    [() => fs.mkdirSync(path.join(dir, 'C3.md')), 'C3.md'],
+    [() => fs.writeFileSync(path.join(dir, 'C1.lock'), 'coordinator 2026-11-11T10:00:00Z\n'), 'C1.lock'],
+  ]) {
+    make();
+    const r = run(['gates', '--tickets', dir]);
+    assert.equal(r.status, 1, name);
+    assert.match(r.stdout, new RegExp(`blocked: unreadable ticket .*${name.replace('.', '\\.')}`), name);
+    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+  assert.equal(run(['gates', '--tickets', dir]).status, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('round 3: a huge range is refused at once, never looped (no 2^53 problem)', () => {
+  for (const text of ['C9007199254740992–C9007199254740994', 'C10000000000000000000–C10000000000000000001', 'C0000000000000000–C0000000000000001']) {
+    const started = process.hrtime.bigint();
+    const r = allMerged(text, []);
+    assert.equal(r.clear, false, text);
+    assert.match(r.problems.join('\n'), /more than 15 digits/, text);
+    assert.ok(process.hrtime.bigint() - started < 1_000_000_000n, `${text} took over a second`);
+  }
 });
 
 test('an empty children set blocks: empty folder, [] on stdin, a parent with no children', () => {

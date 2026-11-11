@@ -76,24 +76,34 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
    1. *Tickets:* `SHIP gates` over **every** ticket (plain files: `--tickets <absolute
       tickets folder>`; another tracker: `--from -` with each ticket from `get` as JSON
       `{id, state, parent, body}`) and `--since <tag date>`. Ship takes no argument, so
-      it covers **every parent**: any child (listed in the parent's `## Children` or
-      naming it in `parent`) in a state other than `merged` or `dropped` blocks, so a
-      follow-up blocks by its state, never by its wording (decision 2026-11-11,
-      "Precedence"). Taste-pending tickets get their own line (the owner reviews each
-      and moves it to `merged`). Unknown is never read as done, so these block too: an
-      unreadable or missing child, a parent with no children, no tickets at all, a
-      second `## Children` heading, any `## Children` line outside the grammar below
-      (the message names the line), and exit 2. The fix goes in the ticket, never here.
+      it covers the **whole tree** under every root: each ticket reached through a
+      `## Children` list or a `parent` field, at any depth, must exist and be `merged`
+      or `dropped`. A follow-up therefore blocks by its state, never by its wording
+      (decision 2026-11-11, "Precedence"). Taste-pending tickets get their own line (the
+      owner reviews each and moves it to `merged`). Unknown is never read as done, so
+      these block too, each named:
+      - any folder entry that is not a regular file named exactly `<id>.md` (`C2.MD`,
+        stray files, folders, lock files);
+      - an unreadable or missing ticket, or a `parent` naming no ticket;
+      - a cycle, a root with no children, no tickets at all;
+      - a heading starting with "children" (any case or level) that is not exactly
+        `## Children`, a second one, or one out of place;
+      - a `## Children` line outside the grammar below, with its line number;
+      - exit 2.
+
+      The fix goes in the ticket, never here.
 
       `## Children` accepted grammar. Each line is blank, or a list of waves, or a plain list:
       ```text
       wave-line = wave ( " " wave )*      wave  = "Wave " N ": " list "."  (last "." optional)
       list-line = list [ "." ]            list  = entry ( ", " entry )*
-      entry     = ID | ID "–" ID          range: en dash, no spaces, same prefix, start <= end
+      entry     = ID | ID "–" ID          range: en dash, no spaces
       ID        = [A-Za-z0-9_-]+          the ticket id pattern; N = 0 | [1-9][0-9]*
       ```
-      For example `Wave 0: T00, T01. Wave 1: T10–T25.` Anything else blocks: an em dash,
-      `C10 to C12`, prose, bullets, or trailing spaces.
+      A range's ends have the same prefix and the same digit width (at most 15 digits),
+      start <= end, at most 500 ids. Example: `Wave 0: T00, T01. Wave 1: T10–T25.`
+      Anything else blocks: an em dash, `C10 to C12`, `C1–C010`, prose, bullets, or
+      trailing spaces.
    2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
       It gives `V` and `TAG`; exit 1 means no entry for a new version yet.
    3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in

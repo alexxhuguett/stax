@@ -18,30 +18,38 @@
 // spaces around the text are ignored; anything else is an argument and is refused.
 //
 // Gates (W8; decision 2026-11-11 "Precedence": follow-ups that block Ship merge first).
-// No free text is matched: a follow-up is a child ticket like any other, so it blocks by
-// its state alone, whatever its wording.
-//   1. Ship takes no argument, so it covers every parent ticket (a ticket with no
-//      `parent`). A parent's children are the ids in its "## Children" section plus every
-//      ticket whose `parent` names it. Any child in a state other than "merged" or
-//      "dropped" blocks. A parent whose children are all merged or dropped is done.
-//   2. Unknown is never read as done. These block, each naming its ticket (and line):
-//      a child listed in "## Children" with no readable ticket; a ticket file that does
-//      not parse or has an invalid id, state or parent; a ticket with neither `parent`
-//      nor "## Children"; a second "## Children" heading; any "## Children" line outside
-//      the grammar below; a range that can't be expanded; a parent with no children; no
-//      tickets or no child tickets at all.
-//   3. taste pending: every ticket in "taste pending" is reported on its own line and
+// Closed by construction: no free text is matched, and Ship is clear only when every
+// descendant of every root is known and done. A follow-up is a ticket like any other,
+// so it blocks by its state alone, whatever its wording.
+//   1. Tree. A root is a ticket with no `parent` that no "## Children" lists. Edges run
+//      from a ticket to each id in its "## Children" (any ticket that has the section,
+//      parent or not) and from a `parent` to the ticket that names it, at any depth.
+//      Every ticket reached through an edge is a descendant; each one must exist, be
+//      readable and be "merged" or "dropped". Cycles are found with an iterative walk
+//      (each ticket visited once) and block.
+//   2. Folder. Every entry in the tickets folder is read. Any entry that is not a regular
+//      file named exactly `<id>.md` (ID_RE, lower-case ".md") blocks and is named: other
+//      extensions, `C2.MD`, lock files, folders, links. A file that does not parse or has
+//      an invalid id, state or parent blocks.
+//   3. Headings. Exactly one "## Children" per ticket that has one, after "## Goal" and
+//      before "## Done when" and "## Milestone log" (when those exist). Any other heading
+//      whose text starts with "children" (any level, any case, any suffix) blocks.
+//   4. Unknown is never read as done. Also blocking: a `parent` naming no readable ticket;
+//      a root with no "## Children" or with no children; no tickets at all; no
+//      descendants at all; any "## Children" line outside the grammar below.
+//   5. taste pending: every ticket in "taste pending" is reported on its own line and
 //      blocks until the owner clears it (moves it to "merged").
 //
-// "## Children" accepted grammar (one heading per parent; its lines run to the next
-// "## " heading). Every line is blank or one of:
+// "## Children" accepted grammar (its lines run to the next "## " heading). Every line
+// is blank or one of:
 //   wave-line = wave ( " " wave )*          wave  = "Wave " N ": " list "."
 //                                            (the last wave's "." may be left out)
 //   list-line = list [ "." ]                list  = entry ( ", " entry )*
 //   entry     = ID | ID "–" ID         (a range, en dash U+2013, no spaces)
 //   ID        = [A-Za-z0-9_-]+ (the ticket id pattern of tickets.md); N = 0 | [1-9][0-9]*
-// A range's ends are one prefix plus digits (`T10–T25`, `ACME-1–ACME-4`), the
-// same prefix, start <= end, at most 500 ids; equal-width numbers keep their zero padding.
+// A range's two ends are the same prefix plus the same number of digits (1 to 15, so
+// every number is exact), start <= end, at most 500 ids (`T10–T25`, `C08–C10`,
+// `ACME-1–ACME-4`). Any other range blocks with a message (`C1–C010`, `C12–C10`).
 // Example (the v1 parent): "Wave 0: T00, T01. Wave 1: T10–T25. Wave 3: T40, T41."
 // Anything else (an em dash, "C10 to C12", prose, bullets, trailing spaces) blocks.
 //
@@ -60,7 +68,10 @@ export const ID_RE = /^[A-Za-z0-9_-]+$/;
 export const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
 const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
 const MILESTONE_RE = /^- (\S+) ([a-z][a-z ]*?)(?::|$| \(by )/;
-const CHILDREN_HEADING_RE = /^## Children\s*$/;
+const CHILDREN_LIKE_RE = /^#{1,6}[ \t]*children/i;
+const TICKET_FILE_RE = /^([A-Za-z0-9_-]+)\.md$/;
+const MAX_DIGITS = 15;
+const MAX_RANGE = 500;
 const ENTRY = '[A-Za-z0-9_-]+(?:\u2013[A-Za-z0-9_-]+)?';
 const LIST = `${ENTRY}(?:, ${ENTRY})*`;
 const WAVE = `Wave (?:0|[1-9][0-9]*): ${LIST}`;
@@ -85,20 +96,39 @@ export function checkArgs(text) {
   return { reason: `it takes no arguments, got "${shown(t)}"` };
 }
 
-/** Splits a ticket body into its "## Children" text (null when absent) and milestone lines with line numbers. */
+/**
+ * Splits a ticket body: its "## Children" text and file line (null when absent), the
+ * heading problems (rule 3), and the milestone lines with line numbers.
+ */
 function splitBody(body, bodyLine) {
   const lines = body.split(/\r?\n/);
-  const section = (name) => {
-    const at = lines.findIndex((l) => new RegExp(`^## ${name}\\s*$`).test(l));
-    if (at === -1) return null;
+  const first = (re) => lines.findIndex((l) => re.test(l));
+  const headingProblems = [];
+  const exact = [];
+  lines.forEach((l, i) => {
+    if (!CHILDREN_LIKE_RE.test(l)) return;
+    if (l === '## Children') exact.push(i);
+    else headingProblems.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children"`);
+  });
+  if (exact.length > 1) headingProblems.push(`has ${exact.length} "## Children" headings (lines ${exact.map((i) => bodyLine + i).join(', ')}); a ticket has at most one`);
+  let childrenText = null;
+  let childrenLine = null;
+  if (exact.length >= 1) {
+    const at = exact[0];
+    const goal = first(/^## Goal\s*$/);
+    const doneWhen = first(/^## Done when\s*$/);
+    const log = first(/^## Milestone log\s*$/);
+    if ((goal !== -1 && at < goal) || (doneWhen !== -1 && at > doneWhen) || (log !== -1 && at > log)) {
+      headingProblems.push(`line ${bodyLine + at}: "## Children" is out of place (it goes after "## Goal" and before "## Done when" and "## Milestone log")`);
+    }
     const end = lines.findIndex((l, i) => i > at && /^## /.test(l));
-    return { at, text: lines.slice(at + 1, end === -1 ? lines.length : end).join('\n') };
-  };
-  const ch = section('Children');
-  const ml = section('Milestone log');
-  const milestones = ml === null ? [] : ml.text.split('\n').map((text, i) => ({ text, line: bodyLine + ml.at + 1 + i })).filter((m) => m.text.startsWith('- '));
-  const childrenHeadings = lines.map((l, i) => (CHILDREN_HEADING_RE.test(l) ? bodyLine + i : null)).filter((n) => n !== null);
-  return { childrenText: ch === null ? null : ch.text, childrenLine: ch === null ? null : bodyLine + ch.at + 1, childrenHeadings, milestones };
+    childrenText = lines.slice(at + 1, end === -1 ? lines.length : end).join('\n');
+    childrenLine = bodyLine + at + 1;
+  }
+  const ml = first(/^## Milestone log\s*$/);
+  const mlEnd = ml === -1 ? -1 : lines.findIndex((l, i) => i > ml && /^## /.test(l));
+  const milestones = ml === -1 ? [] : lines.slice(ml + 1, mlEnd === -1 ? lines.length : mlEnd).map((text, i) => ({ text, line: bodyLine + ml + 1 + i })).filter((m) => m.text.startsWith('- '));
+  return { childrenText, childrenLine, headingProblems, milestones };
 }
 
 /** Why a raw ticket can't be used, or null. */
@@ -114,15 +144,26 @@ function ticket(raw, body, bodyLine, where) {
 }
 
 /**
- * Reads a plain-files tickets folder. Returns { tickets, unreadable }: a file that does
- * not parse, or whose id, state or parent is not valid, is unreadable (it blocks Ship).
+ * Reads every entry of a plain-files tickets folder. Returns { tickets, unreadable }.
+ * An entry that is not a regular file named exactly `<id>.md`, or a file that does not
+ * parse or has an invalid id, state or parent, is unreadable (it blocks Ship).
  */
 export function readFolder(dir) {
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new InputError(`tickets folder "${dir}" does not exist`);
   const tickets = [];
   const unreadable = [];
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
-    const where = path.join(dir, f);
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const d of entries) {
+    const where = path.join(dir, d.name);
+    const m = TICKET_FILE_RE.exec(d.name);
+    if (!m) {
+      unreadable.push({ where, reason: /\.lock$/.test(d.name) ? 'a lock file: a ticket write is in progress or crashed; wait and run the gate again' : 'not a ticket file (exactly <id>.md, lower-case .md)' });
+      continue;
+    }
+    if (!d.isFile()) {
+      unreadable.push({ where, reason: 'not a regular file' });
+      continue;
+    }
     let fm;
     try {
       fm = parseFrontmatter(fs.readFileSync(where, 'utf8'));
@@ -130,7 +171,7 @@ export function readFolder(dir) {
       unreadable.push({ where, reason: e.message });
       continue;
     }
-    const why = problem(fm.data) ?? (fm.data.id !== f.slice(0, -3) ? `id "${fm.data.id}" does not match the file name` : null);
+    const why = problem(fm.data) ?? (fm.data.id !== m[1] ? `id "${shown(fm.data.id)}" does not match the file name` : null);
     if (why) unreadable.push({ where, reason: why });
     else tickets.push(ticket(fm.data, fm.body, fm.bodyLine, where));
   }
@@ -157,19 +198,21 @@ export function readJson(text, where) {
   return { tickets, unreadable };
 }
 
-/** Expands one range "A–B" into its ids, or returns { reason }. */
-function expandRange(from, to) {
+/** Expands one range "A–B" into its ids, or returns { reason }. Never loops past 500 ids. */
+export function expandRange(from, to) {
+  const text = `"${shown(`${from}–${to}`)}"`;
   const x = RANGE_END_RE.exec(from);
   const y = RANGE_END_RE.exec(to);
-  if (!x || !y) return { reason: `"${shown(`${from}–${to}`)}" is not a range: both ends must end in digits` };
-  if (x[1] !== y[1]) return { reason: `"${shown(`${from}–${to}`)}" is not a range: the ends have different prefixes` };
+  if (!x || !y) return { reason: `${text} is not a range: both ends must end in digits` };
+  if (x[1] !== y[1]) return { reason: `${text} is not a range: the ends have different prefixes` };
+  if (x[2].length !== y[2].length) return { reason: `${text} is not a range: the ends have different digit widths` };
+  if (x[2].length > MAX_DIGITS) return { reason: `${text} is not a range: more than ${MAX_DIGITS} digits` };
   const a = Number(x[2]);
   const b = Number(y[2]);
-  if (a > b) return { reason: `"${shown(`${from}–${to}`)}" is not a range: it runs backwards` };
-  if (b - a > 500) return { reason: `"${shown(`${from}–${to}`)}" lists more than 500 ids` };
-  const width = x[2].length === y[2].length ? x[2].length : 0;
+  if (a > b) return { reason: `${text} is not a range: it runs backwards` };
+  if (b - a + 1 > MAX_RANGE) return { reason: `${text} lists more than ${MAX_RANGE} ids` };
   const ids = [];
-  for (let n = a; n <= b; n++) ids.push(`${x[1]}${String(n).padStart(width, '0')}`);
+  for (let i = 0; i <= b - a; i++) ids.push(`${x[1]}${String(a + i).padStart(x[2].length, '0')}`);
   return { ids };
 }
 
@@ -191,7 +234,7 @@ export function childIds(text, firstLine = 1) {
     }
     const entries = line.replace(/(^|\. )Wave (?:0|[1-9][0-9]*): /g, (m, sep) => (sep ? ', ' : '')).replace(/\.$/, '').split(', ');
     for (const e of entries) {
-      const [from, to] = e.split('\u2013');
+      const [from, to] = e.split('–');
       if (to === undefined) ids.push(from);
       else {
         const r = expandRange(from, to);
@@ -219,12 +262,37 @@ function cmp(a, b) {
   return a.localeCompare(b, 'en', { numeric: true });
 }
 
+/** The first cycle in the edge map, as [a, b, ..., a], or null. Iterative, each node once. */
+function findCycle(edges) {
+  const color = new Map(); // undefined white, 1 grey (on the path), 2 black
+  for (const start of [...edges.keys()].sort(cmp)) {
+    if (color.has(start)) continue;
+    const stack = [[start, [...(edges.get(start) ?? [])].sort(cmp), 0]];
+    const pathIds = [start];
+    color.set(start, 1);
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      if (top[2] >= top[1].length) {
+        color.set(top[0], 2);
+        stack.pop();
+        pathIds.pop();
+        continue;
+      }
+      const next = top[1][top[2]++];
+      const c = color.get(next);
+      if (c === 1) return [...pathIds.slice(pathIds.indexOf(next)), next];
+      if (c === 2) continue;
+      color.set(next, 1);
+      pathIds.push(next);
+      stack.push([next, [...(edges.get(next) ?? [])].sort(cmp), 0]);
+    }
+  }
+  return null;
+}
+
 /**
- * The gate report for { tickets, unreadable }. sinceMs limits "shipping" (null = everything).
- * Every parent counts (Ship takes no argument): its children are the ids in its
- * "## Children" plus every ticket whose `parent` names it. A child in any state but
- * merged or dropped blocks; so does a listed child with no readable ticket, and any
- * unreadable ticket file. Taste pending is reported on its own line.
+ * The gate report for { tickets, unreadable } (rules in the header). sinceMs limits
+ * "shipping" (null = everything).
  */
 export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
   const byId = new Map();
@@ -232,47 +300,60 @@ export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
     if (byId.has(t.id)) throw new InputError(`ticket id "${t.id}" appears twice`);
     byId.set(t.id, t);
   }
-  const groups = new Map(); // parent id -> Set of child ids
-  const add = (p, c) => {
-    if (!groups.has(p)) groups.set(p, new Set());
-    groups.get(p).add(c);
-  };
   const problems = unreadable.map((u) => `unreadable ticket ${u.where}: ${u.reason}`);
   if (tickets.length === 0 && unreadable.length === 0) problems.push('no tickets found: nothing shows the work is done');
+  const edges = new Map(); // ticket id -> Set of child ids
+  const edge = (p, c) => {
+    if (!edges.has(p)) edges.set(p, new Set());
+    edges.get(p).add(c);
+  };
   for (const t of tickets) {
+    for (const h of t.headingProblems) problems.push(`${t.id} ${h}`);
+    if (t.childrenText !== null) {
+      const { ids, errors } = childIds(t.childrenText, t.childrenLine);
+      for (const e of errors) problems.push(`${t.id} ## Children, ${e}`);
+      for (const c of ids) edge(t.id, c);
+    }
     if (t.parent !== null) {
-      add(t.parent, t.id);
-      continue;
+      edge(t.parent, t.id);
+      if (!byId.has(t.parent)) problems.push(`${t.id} names parent "${t.parent}", which has no readable ticket`);
     }
-    if (!groups.has(t.id)) groups.set(t.id, new Set());
-    if (t.childrenText === null) {
-      // A parent brief always has "## Children" (tickets.md); without it this may be a
-      // child that lost its `parent` key, so it is never read as a finished parent.
-      problems.push(`${t.id} has no \`parent\` and no "## Children" section, so it is neither a valid child nor a valid parent`);
-      continue;
+  }
+  const descendants = new Set();
+  for (const set of edges.values()) for (const c of set) descendants.add(c);
+  const roots = tickets.filter((t) => t.parent === null && !descendants.has(t.id)).map((t) => t.id).sort(cmp);
+  for (const r of roots) {
+    const t = byId.get(r);
+    if (t.childrenText === null) problems.push(`${r} has no \`parent\` and no "## Children" section, and no ticket lists it, so it is neither a valid child nor a valid parent`);
+    else if (!edges.has(r) || edges.get(r).size === 0) problems.push(`${r} has no children: a parent with nothing listed is never read as done`);
+  }
+  if (tickets.length > 0 && descendants.size === 0) problems.push('no child tickets found: nothing shows the work is done');
+  const cycle = findCycle(edges);
+  if (cycle) problems.push(`cycle in the ticket tree: ${cycle.join(' -> ')}`);
+  const isOpen = (c) => !byId.has(c) || !DONE.has(byId.get(c).state);
+  const label = (p, c) => (byId.has(c) ? `${c} (${byId.get(c).state})` : `${c} (listed in ${p}'s ## Children, no readable ticket)`);
+  const open = [];
+  for (const p of [...edges.keys()].sort(cmp)) {
+    const mine = [...edges.get(p)].sort(cmp).filter(isOpen).map((c) => label(p, c));
+    if (mine.length) open.push({ parent: p, children: mine });
+  }
+  // A root is done when nothing it reaches, at any depth, is open (each ticket visited once).
+  const done = [];
+  for (const r of roots) {
+    const seen = new Set([r]);
+    const queue = [r];
+    let ok = edges.has(r) && edges.get(r).size > 0;
+    while (queue.length && ok) {
+      for (const c of edges.get(queue.shift()) ?? []) {
+        if (seen.has(c)) continue;
+        seen.add(c);
+        if (isOpen(c)) ok = false;
+        queue.push(c);
+      }
     }
-    if (t.childrenHeadings.length > 1) {
-      problems.push(`${t.id} has ${t.childrenHeadings.length} "## Children" headings (lines ${t.childrenHeadings.join(', ')}); a parent has exactly one`);
-    }
-    const { ids, errors } = childIds(t.childrenText, t.childrenLine);
-    for (const e of errors) problems.push(`${t.id} ## Children, ${e}`);
-    for (const c of ids) add(t.id, c);
+    if (ok) done.push(r);
   }
   const taste = tickets.filter((t) => t.state === 'taste pending').map((t) => t.id).sort(cmp);
-  const open = [];
-  const done = [];
-  for (const p of [...groups.keys()].sort(cmp)) {
-    const mine = [];
-    for (const c of [...groups.get(p)].sort(cmp)) {
-      const t = byId.get(c);
-      if (!t) mine.push(`${c} (listed in ${p}'s ## Children, no readable ticket)`);
-      else if (!DONE.has(t.state)) mine.push(`${c} (${t.state})`);
-    }
-    if (groups.get(p).size === 0) problems.push(`${p} has no children: a parent with nothing listed is never read as done`);
-    else if (mine.length) open.push({ parent: p, children: mine });
-    else done.push(p);
-  }
-  if (tickets.length > 0 && [...groups.values()].every((g) => g.size === 0)) problems.push('no child tickets found: nothing shows the work is done');
   const shipping = [];
   for (const t of tickets) {
     const hit = t.milestones.find((m) => {
