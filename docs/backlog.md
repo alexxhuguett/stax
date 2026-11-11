@@ -177,6 +177,8 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   `check-settings.mjs` needs a test in `tests/`; USD budgets accept only whole numbers;
   staging folders are never deleted; the step-11 commit list leaves out the tickets
   folder; a vault start-here note isn't shown in the diff.
+- `/ax:explore` (from T33): the harness's `worktree-agent-<id>` branches are left behind; the
+  live prototyper launch with `run_in_background` is untested until the owner's taste run.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
