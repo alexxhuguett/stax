@@ -16,6 +16,10 @@ subset. Complete examples: [examples/domain.yml](examples/domain.yml) and
 - **Project:** the repo the session runs in. Its name is the folder name of the main
   checkout (the parent of `git rev-parse --path-format=absolute --git-common-dir`), so a
   ticket worktree resolves to the same project. `project` in project settings overrides it.
+- **Main checkout path** (`<MAIN>`, where tickets, docs and settings are written): printed
+  by `scripts/main-checkout.mjs`. It is git's main worktree, accepted only when it is not
+  bare, exists, and holds every top-level entry git tracks; otherwise the script exits 1
+  and nothing is written. The project name above keeps its own rule.
 
 ## Lookup order
 1. Built-in defaults (below).

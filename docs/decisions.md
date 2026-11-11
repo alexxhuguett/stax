@@ -782,3 +782,13 @@ coordinator's memory.
 **Why.** The coordinator granted fourth rounds the contract does not allow and wrote
 grant lines outside its grammar. This is the second coordinator mistake with the same
 cause as T09 (state kept in memory instead of checked mechanically).
+
+## 2026-11-12: How the main checkout is found (T51), stated in the config contract
+
+**Decision (owner).** `docs/contracts/config.md` states that `<MAIN>` is what
+`scripts/main-checkout.mjs` prints, and that the script refuses when it cannot prove the main
+checkout. The project-name rule (parent of the git common dir) is unchanged.
+
+**Why.** The owner approved stating precisely how the main checkout is found, as long as no
+decision and no relied-on behaviour changes. Ten components still derive the project name from
+the common dir; switching them would change behaviour, so it was not done.
