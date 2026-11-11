@@ -69,43 +69,76 @@ export function makeDeps(opts = {}) {
     },
     ...(opts.repos || {}),
   };
+  // The git files on disk, as git writes them: HEAD, worktree pointers and the shared
+  // config with every remote and setting of the repos that share it.
+  const gitFiles = {};
+  const commonConfig = {};
+  // Repos given in opts come last, so their remotes win in a shared config.
+  const order = [...Object.keys(repos).filter((d) => !(opts.repos && Object.hasOwn(opts.repos, d))), ...Object.keys(opts.repos || {})];
+  for (const dir of order) {
+    const repo = repos[dir];
+    const head = repo.branch ? `ref: refs/heads/${repo.branch}\n` : '8be41d0c0ffee0000000000000000000000000ab\n';
+    if (repo.common === `${dir}/.git`) {
+      gitFiles[`${dir}/.git/HEAD`] = head;
+    } else {
+      const wt = `${repo.common}/worktrees/${dir.split('/').pop()}`;
+      gitFiles[`${dir}/.git`] = `gitdir: ${wt}\n`;
+      gitFiles[`${wt}/HEAD`] = head;
+      gitFiles[`${wt}/commondir`] = '../..\n';
+      if (!gitFiles[`${repo.common}/HEAD`]) gitFiles[`${repo.common}/HEAD`] = 'ref: refs/heads/dev\n';
+    }
+    const cfg = (commonConfig[repo.common] ||= new Map());
+    for (const [name, r] of Object.entries(repo.remotes)) {
+      cfg.set(`remote "${name}"`, { ...(cfg.get(`remote "${name}"`) || {}), url: r.fetch, ...(r.push !== r.fetch ? { pushurl: r.push } : {}) });
+    }
+    for (const [key, value] of Object.entries(repo.config)) {
+      const parts = key.split('.');
+      const section = parts.length > 2 ? `${parts[0]} "${parts.slice(1, -1).join('.')}"` : parts[0];
+      cfg.set(section, { ...(cfg.get(section) || {}), [parts[parts.length - 1]]: value });
+    }
+  }
+  for (const [common, cfg] of Object.entries(commonConfig)) {
+    let text = '[core]\n\trepositoryformatversion = 0\n';
+    for (const [section, kv] of cfg) {
+      text += `[${section}]\n`;
+      for (const [k, v] of Object.entries(kv)) text += `\t${k} = ${v}\n`;
+    }
+    gitFiles[`${common}/config`] = text;
+  }
+  const allFiles = { ...gitFiles, ...files };
+
   const calls = [];
   function git(dir, args) {
     calls.push([dir, ...args]);
     const repo = repos[dir];
     const a = args.join(' ');
+    // Remotes are resolved from the files above; running git for them is a bug.
+    if (args[0] === 'remote' || args[0] === 'ls-remote' || (args[0] === 'config' && args[1] === '--get-regexp')) {
+      throw new Error(`fake git: remotes must be read from the config files, not with "git ${a}"`);
+    }
     if (a === 'rev-parse --path-format=absolute --git-common-dir') {
       return repo ? { code: 0, stdout: `${repo.common}\n` } : { code: 128, stdout: '' };
     }
-    if (!repo) {
-      if (args[0] === 'ls-remote' && args[1] === '--get-url') return { code: 0, stdout: `${args[2]}\n` };
-      return { code: 128, stdout: '' };
+    if (a === 'rev-parse --path-format=absolute --git-dir --git-common-dir') {
+      // Like git, look in the folder and then its parents.
+      const top = Object.keys(repos).filter((d) => dir === d || dir.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0];
+      if (!top) return { code: 128, stdout: '' };
+      const r = repos[top];
+      const gitDir = r.common === `${top}/.git` ? r.common : `${r.common}/worktrees/${top.split('/').pop()}`;
+      return { code: 0, stdout: `${gitDir}\n${r.common}\n` };
     }
+    if (!repo) return { code: 128, stdout: '' };
+
     if (a === 'rev-parse --show-toplevel') return { code: 0, stdout: `${dir}\n` };
     if (a === 'symbolic-ref --quiet --short HEAD') return repo.branch ? { code: 0, stdout: `${repo.branch}\n` } : { code: 1, stdout: '' };
     if (args[0] === 'config' && args[1] === '--get') {
       const v = repo.config[args[2]];
       return v === undefined ? { code: 1, stdout: '' } : { code: 0, stdout: `${v}\n` };
     }
-    if (args[0] === 'config' && args[1] === '--get-regexp') {
-      const lines = Object.entries(repo.config).filter(([k]) => /^remote\..*\.gh-resolved$/.test(k)).map(([k, v]) => `${k} ${v}`);
-      return lines.length ? { code: 0, stdout: `${lines.join('\n')}\n` } : { code: 1, stdout: '' };
-    }
-    if (a === 'remote') return { code: 0, stdout: Object.keys(repo.remotes).map((n) => `${n}\n`).join('') };
-    if (args[0] === 'remote' && args[1] === 'get-url') {
-      const name = args[args.length - 1];
-      const r = repo.remotes[name];
-      if (!r) return { code: 2, stdout: '' };
-      return { code: 0, stdout: `${args.includes('--push') ? r.push : r.fetch}\n` };
-    }
-    if (args[0] === 'ls-remote' && args[1] === '--get-url') {
-      const r = repo.remotes[args[2]];
-      return { code: 0, stdout: `${r ? r.fetch : args[2]}\n` };
-    }
     throw new Error(`fake git: unexpected call in ${dir}: git ${a}`);
   }
   return {
-    readFile: (p) => (Object.hasOwn(files, p) && files[p] !== null ? files[p] : null),
+    readFile: (p) => (Object.hasOwn(allFiles, p) && allFiles[p] !== null ? allFiles[p] : null),
     git,
     env: { CLAUDE_CONFIG_DIR: CONFIG_DIR, ...(opts.env || {}) },
     homedir: HOME,

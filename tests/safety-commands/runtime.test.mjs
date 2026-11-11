@@ -1,6 +1,15 @@
 // End-to-end: the hooks as Claude Code runs them (a process reading the payload on
 // stdin), against a real temporary git repository and settings files. Checks the exit
 // codes and output format, the crash path, and that each hook runs well under a second.
+//
+// Speed is measured so that machine load can't break it. Always run:
+// - CPU time: the hook process's own CPU time (node start-up included), reported by a
+//   preload, must be under LIMIT_MS; handle()'s CPU time in this process must be under
+//   HANDLE_CPU_MS. CPU time does not grow when other processes compete for the CPU.
+// - Work: handle() may start at most MAX_GIT_CALLS git processes (no scans).
+// - Wall time: under HANG_MS, a generous bound that only catches hangs.
+// Opt-in (STAX_PERF=1): the strict wall-clock bound, LIMIT_MS per process, for a quiet
+// machine.
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +30,12 @@ const HOOKS = {
 };
 const BRANCH = 't/T14-runtime';
 const LIMIT_MS = 1000; // "well under a second": the whole process, node start-up included
+const HANDLE_CPU_MS = 250;
+const MAX_GIT_CALLS = 10;
+const HANG_MS = 15000;
+const STRICT = process.env.STAX_PERF === '1';
+// Preload that reports the hook process's own CPU time on exit.
+const CPU_PRELOAD = `data:text/javascript,process.on('exit',()=>{const u=process.cpuUsage();process.stderr.write('\\nCPU_US='+(u.user+u.system)+'\\n')})`;
 
 let root;
 let repo;
@@ -102,22 +117,42 @@ describe('hooks as processes', () => {
       assert.match(r.stderr, /fail closed/);
     });
 
-    test(`${hook}: a typical payload runs well under a second`, () => {
+    test(`${hook}: a typical payload uses well under a second of CPU, and never hangs`, () => {
+      const env = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
+      const input = payload(`git fetch origin && git rebase origin/dev && git push --force-with-lease origin ${BRANCH}`);
+      const start = process.hrtime.bigint();
+      const r = spawnSync(process.execPath, ['--import', CPU_PRELOAD, HOOKS[hook]], { input, encoding: 'utf8', env, timeout: HANG_MS });
+      const ms = Number(process.hrtime.bigint() - start) / 1e6;
+      assert.equal(r.status, 0, r.stderr);
+      const m = /CPU_US=(\d+)/.exec(r.stderr);
+      assert.ok(m, `no CPU report in stderr: ${r.stderr}`);
+      const cpuMs = Number(m[1]) / 1000;
+      assert.ok(cpuMs < LIMIT_MS, `${hook} used ${cpuMs.toFixed(0)} ms of CPU; the limit is ${LIMIT_MS} ms`);
+      assert.ok(ms < HANG_MS, `${hook} took ${ms.toFixed(0)} ms of wall time; the hang limit is ${HANG_MS} ms`);
+    });
+
+    test(`${hook}: wall time is under ${LIMIT_MS} ms with STAX_PERF=1, else under the hang limit`, () => {
+      const limit = STRICT ? LIMIT_MS : HANG_MS;
       const r = run(hook, payload(`git fetch origin && git rebase origin/dev && git push --force-with-lease origin ${BRANCH}`));
       assert.equal(r.status, 0, r.stderr);
-      assert.ok(r.ms < LIMIT_MS, `${hook} took ${r.ms.toFixed(0)} ms; the limit is ${LIMIT_MS} ms`);
+      assert.ok(r.ms < limit, `${hook} took ${r.ms.toFixed(0)} ms; the limit is ${limit} ms${STRICT ? ' (STAX_PERF=1)' : ''}`);
     });
   }
 
-  test('handle() itself, with real git, takes a small fraction of a second', () => {
-    const deps = { ...defaultDeps(), env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } };
+  test('handle() itself, with real git, uses a small fraction of a second of CPU and few git calls', () => {
+    const real = defaultDeps();
+    let gitCalls = 0;
+    const deps = { ...real, env: { ...process.env, CLAUDE_CONFIG_DIR: configDir }, git: (...a) => { gitCalls += 1; return real.git(...a); } };
     const p = JSON.parse(payload(`git add -A && git commit -m "x" && git push -u origin ${BRANCH} && gh pr view 1`));
     for (const [name, handle] of [['always-stop', alwaysStop], ['repo-limits', repoLimits]]) {
-      const start = process.hrtime.bigint();
+      gitCalls = 0;
+      const before = process.cpuUsage();
       const r = handle(p, deps);
-      const ms = Number(process.hrtime.bigint() - start) / 1e6;
+      const used = process.cpuUsage(before);
+      const cpuMs = (used.user + used.system) / 1000;
       assert.equal(r.decision, 'allow', `${name}: ${r.reason}`);
-      assert.ok(ms < 300, `${name} handle() took ${ms.toFixed(0)} ms; the limit is 300 ms`);
+      assert.ok(cpuMs < HANDLE_CPU_MS, `${name} handle() used ${cpuMs.toFixed(0)} ms of CPU; the limit is ${HANDLE_CPU_MS} ms`);
+      assert.ok(gitCalls <= MAX_GIT_CALLS, `${name} handle() ran git ${gitCalls} times; the limit is ${MAX_GIT_CALLS}`);
     }
   });
 });
