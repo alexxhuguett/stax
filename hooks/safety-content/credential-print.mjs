@@ -749,23 +749,40 @@ function remoteUrlPrint(words, ctx, repo) {
 }
 
 // git remote: -v/--verbose (counted, prefixes such as --verb) must come before the
-// subcommand. With no subcommand and -v, get-url and show print URLs; an option or a
-// subcommand git doesn't know is treated as one that prints.
+// subcommand. An allow-list: bare `git remote` (names only) and the subcommands below
+// are quiet; every other form counts as a URL print (`-v`, `get-url`, `show`, `prune`,
+// which prints `URL: <url>` with the userinfo, `update`, and anything unknown).
 const REMOTE_SPEC = { long: new Map([['verbose', false]]), short: new Map([['v', 'verbose']]) };
-const REMOTE_QUIET_SUBCOMMANDS = new Set([
-  'add', 'rename', 'remove', 'rm', 'set-head', 'prune', 'update', 'set-branches', 'set-url',
+const opts = (long, short = []) => ({ long: new Map(long), short: new Map(short) });
+// Subcommands that never print a stored URL, each with its options and the options that
+// make it print anyway (they contact the remote: `add -f` fetches, `set-head -a` asks the
+// remote). Checked live with git 2.50.1 on a repo whose remote URL holds a fake
+// credential (work/handoffs/T55.md). An unknown option counts as a print.
+const REMOTE_QUIET = new Map([
+  ['add', { spec: opts([['fetch', false], ['tags', false], ['track', true], ['master', true], ['mirror', false]], [['f', 'fetch'], ['t', 'track'], ['m', 'master']]), loud: ['fetch'] }],
+  ['rename', { spec: opts([['progress', false]]), loud: [] }],
+  ['remove', { spec: opts([]), loud: [] }],
+  ['rm', { spec: opts([]), loud: [] }],
+  ['set-head', { spec: opts([['auto', false], ['delete', false]], [['a', 'auto'], ['d', 'delete']]), loud: ['auto'] }],
+  ['set-branches', { spec: opts([['add', false]]), loud: [] }],
+  ['set-url', { spec: opts([['push', false], ['add', false], ['delete', false]]), loud: [] }],
 ]);
 
 function checkGitRemote(args, words, ctx, repo) {
   const { on, pos, unknown } = parseGitOptions(args, REMOTE_SPEC, true);
-  const prints = unknown || (pos.length === 0 && on.has('verbose'))
-    || (pos.length > 0 && !REMOTE_QUIET_SUBCOMMANDS.has(pos[0]));
-  return prints ? remoteUrlPrint(words, ctx, repo) : null;
+  if (unknown) return remoteUrlPrint(words, ctx, repo);
+  if (pos.length === 0) return on.has('verbose') ? remoteUrlPrint(words, ctx, repo) : null;
+  const quiet = REMOTE_QUIET.get(pos[0]);
+  if (quiet === undefined) return remoteUrlPrint(words, ctx, repo);
+  const sub = parseGitOptions(pos.slice(1), quiet.spec, false);
+  if (sub.unknown || quiet.loud.some((name) => sub.on.has(name))) return remoteUrlPrint(words, ctx, repo);
+  return null;
 }
 
-// git ls-remote prints the URL with --get-url (or a prefix of it), and on stderr
-// ("From <url>") when no repository is named, unless -q. An unknown option counts as a
-// print.
+// git ls-remote is quiet only with a named repository, known options and no --get-url
+// (or a prefix of it); with no repository it prints "From <url>" on stderr (also counted
+// with -q, which could not be shown quiet without a live server). An unknown option
+// counts as a print. Its connection errors hide the userinfo (checked live).
 const LS_REMOTE_SPEC = {
   long: new Map([
     ['quiet', false], ['upload-pack', true], ['exec', true], ['tags', false], ['branches', false],
@@ -777,7 +794,7 @@ const LS_REMOTE_SPEC = {
 
 function checkLsRemote(args, words, ctx, repo) {
   const { on, pos, unknown } = parseGitOptions(args, LS_REMOTE_SPEC, false);
-  const prints = unknown || on.has('get-url') || (pos.length === 0 && !on.has('quiet'));
+  const prints = unknown || on.has('get-url') || pos.length === 0;
   return prints ? remoteUrlPrint(words, ctx, repo) : null;
 }
 
