@@ -1,8 +1,13 @@
 name: check
 
+# Runs only on dev, main and pull requests. Ticket branches are checked by their
+# verifier and by the local pre-push hook (decision 2026-11-11, "Nobody pushes without a
+# passing check").
 on:
   push:
-    branches: [dev, main, "t/**"]
+    branches:
+      - dev
+      - main
   pull_request:
 
 permissions:
