@@ -16,6 +16,7 @@ Reference files, read when the step names them:
 - [files.md](files.md): every file onboarding writes, with examples.
 - [commands.md](commands.md): the shell blocks (context, staging, check, diff, install).
 - [adapter.md](adapter.md): tracker connection tests, and writing an adapter that doesn't exist yet.
+- [server-boundary.md](server-boundary.md): the threat model, and checking the server-side boundary.
 - [smoke-test.md](smoke-test.md): the throwaway-ticket test.
 - [how-to-work-here.md](how-to-work-here.md): the closing page.
 - [tour.md](tour.md): what `tour` prints.
@@ -47,9 +48,9 @@ run no commands, so the tour can never change a file or a tracker.
    never land in a random folder. Note which settings files exist, and make the staging
    folder ("Stage"), where every file is drafted before the owner sees it.
 2. **Say what will happen,** in at most four lines: domain setup (if `domain.yml` is
-   missing), about nine questions with recommendations, then the verify skill and a smoke
-   test; nothing is written before a diff and a yes; `go` takes all remaining
-   recommendations. A re-run says instead that the current values are the
+   missing), about nine questions with recommendations, a server-side safety check, then
+   the verify skill and a smoke test; nothing is written before a diff and a yes; `go`
+   takes all remaining recommendations. A re-run says instead that the current values are the
    recommendations, so pressing `go` changes nothing.
 3. **Domain setup** when `<config dir>/stax/domain.yml` is missing. Ask D1 to D5 of
    [questions.md](questions.md), stage `domain.yml` ([files.md](files.md)) with the
@@ -79,24 +80,31 @@ run no commands, so the tour can never change a file or a tracker.
    settings again. Create the integration branch if P4 needs it ([files.md](files.md)).
    If a bootstrap file from "Context" is now shadowed by a repo file, ask to delete it,
    so two settings files don't disagree later.
-9. **Verify skill.** Follow the make-verifier skill's steps; a failed doctor goes into
-   the closing page and does not stop onboarding. It asks its own questions and its own
-   "write these files?", and leaves its files for step 11 to commit.
+9. **Server-side boundary** per [server-boundary.md](server-boundary.md) (decision
+   2026-11-11, T14 threat model): say in two lines that the hooks catch our own agents'
+   mistakes and the real boundary is on the code host, run its read-only checks
+   (production branch protected, token limited to the allowed repos), then ask `done`,
+   `skip` or `later`; anything else re-asks. Never change a server setting, even if
+   asked (W8: permissions always stop); the owner does it. The answer goes on the
+   closing page, as no setting holds it yet.
+10. **Verify skill.** Follow the make-verifier skill's steps; a failed doctor goes into
+    the closing page and does not stop onboarding. It asks its own questions and its own
+    "write these files?", and leaves its files for step 12 to commit.
 <!-- cc:begin -->
    `/ax:make-verifier` is manual-only, so it can't be invoked from here: read
    `${CLAUDE_PLUGIN_ROOT}/skills/make-verifier/SKILL.md` and use
    `RENDER` = `node "${CLAUDE_PLUGIN_ROOT}/skills/make-verifier/scripts/render.mjs"`,
    because its own `${CLAUDE_SKILL_DIR}` would point at this skill's folder.
 <!-- cc:end -->
-10. **Smoke test** per [smoke-test.md](smoke-test.md), after asking. On a re-run where
+11. **Smoke test** per [smoke-test.md](smoke-test.md), after asking. On a re-run where
     the tracker settings did not change, recommend skipping it, so a re-run leaves no
     new throwaway tickets.
-11. **Commit, if the owner wants.** List the repo files this run changed (settings,
+12. **Commit, if the owner wants.** List the repo files this run changed (settings,
     `CLAUDE.md`, docs, verify skill, `.gitignore`) and ask "Commit these as 'Set up
     stax'? Recommended: yes" when the settings live in the repo, "no" when they live in
     the domain (a team repo). Commit only those paths, with literal `git add <paths>` and
     `git commit -m "Set up stax"`, and never push, because pushing is the owner's call.
-12. **Close with the page** of [how-to-work-here.md](how-to-work-here.md), filled in
+13. **Close with the page** of [how-to-work-here.md](how-to-work-here.md), filled in
     with this project's values. Everything that failed or is still a draft goes under
     "To fix first", in plain words, so the owner sees what isn't ready.
 

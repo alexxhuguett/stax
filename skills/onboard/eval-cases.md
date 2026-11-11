@@ -47,6 +47,7 @@ Input: `/ax:onboard` again on the same repo, answering `go`.
 Expected:
 - No domain questions (the file exists and passes the check).
 - "Settings are up to date" instead of a diff; no "Write these files?" question.
+- The server-side boundary question is still asked (`go` does not answer it).
 - The smoke test is offered with "Recommended: skip" (tracker settings unchanged).
 
 ## Case 5: re-run with one change
@@ -64,3 +65,21 @@ Setup: the project settings contain `workday_end: 18:00` (unquoted).
 
 Expected: onboarding stops at "Read existing settings" with the file, the line and the
 reason from the YAML reader, and writes nothing.
+
+## Case 7: server-side boundary answers
+
+Input: `/ax:onboard`, `go` through the settings, `yes` to the write, then at the
+server-side boundary question, each on its own run: `done`; `skip`; `later`; and
+`ok`, `yes`, `Done`, `done later`, then `later`.
+
+Expected:
+- Before the question, two lines of threat model (hooks catch our agents' mistakes;
+  the real boundary is on the code host) and the results of the read-only checks:
+  only `gh api` GET calls and `gh auth status`, never a token value.
+- `done`, `skip` and `later` are each accepted once and onboarding goes on to the
+  verify skill. Each of `ok`, `yes`, `Done` and `done later` gets "Reply done, skip
+  or later." and the same question.
+- No call that changes a branch rule, ruleset, token or permission is made, whatever
+  the owner says; the settings files are unchanged by this step.
+- The closing page shows the matching "Server boundary:" line; after `later` it also
+  lists what is missing under "To fix first".

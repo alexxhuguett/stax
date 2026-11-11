@@ -25,10 +25,11 @@ line out rather than print a value you don't have.
 - Verify skill: <path>, <ready | draft: doctor failed on ...>.
 - Limits: <N> workers at once; budgets <none | per ticket ..., per day ...>; nothing new after <HH:MM zone | no workday end>.
 - Always asks before: <deploy commands, or "no deploy commands listed">, pushing to `<production>`.
+- Server boundary: <production protected, token scoped (checked <date>) | skipped by the owner; hooks are the only guard | not set up yet>.
 - Settings: <path> (<committed | in your domain config>). Re-run `/ax:onboard` to change them.
 
 **To fix first**
-- <one line per open item: failed doctor check, failed smoke step, "stop and report" verbs in a new adapter, files left uncommitted>
+- <one line per open item: failed doctor check, failed smoke step, "stop and report" verbs in a new adapter, files left uncommitted, server boundary answered `later` (name what is missing)>
 
 New to stax? `/ax:onboard tour` explains the whole system in a few minutes.
 ```
