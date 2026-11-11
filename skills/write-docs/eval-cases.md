@@ -101,6 +101,44 @@ Rejected, each on its own (exit 1, one line naming the path and the allow-list, 
 The same, with one of the rejected items added after the four accepted ones: still exit
 1 and nothing written, so a bad item never rides along with good ones.
 
+## Case 3b: letter case and links
+
+Same setup, with `docs.handoffs: docs/handoffs` in the project settings; `docs/handoffs/`
+holds `ACME-13.md`. Each block replaces `## Docs to update` of the case 1 note.
+
+Rejected (exit 1, one "is not a shared doc" line, nothing written), each on its own:
+
+```markdown
+## Docs to update
+- `docs/Handoffs/ACME-13.md`: fix the note.
+```
+
+```markdown
+## Docs to update
+- `DOCS/handoffs/ACME-13.md`: fix the note.
+```
+
+Both are also rejected, by the same line, with no `docs.handoffs` set and
+`docs.location: vault` (default hand-off folder `docs/handoffs`). In that location even
+`docs/architecture.md` is rejected, with the "no local files to resolve links in" line,
+because no link can be checked there.
+
+With `docs/link-code.md` a symlink to `src/orders/api.ts`, and `docs/link-note.md` a
+symlink to `docs/handoffs/ACME-13.md`, each of these is rejected on its own:
+
+```markdown
+## Docs to update
+- `docs/link-code.md`: describe the handler.
+```
+
+```markdown
+## Docs to update
+- `docs/link-note.md`: update the note.
+```
+
+Still accepted (exit 0, two items): `docs/architecture.md` and a not-yet-existing
+`docs/api/orders.md`.
+
 ## Case 4: no active run (guard)
 
 The run log's last run-level line is `2026-11-10T18:00Z run-end ACME-10 all done`.

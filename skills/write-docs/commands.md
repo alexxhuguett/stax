@@ -85,17 +85,21 @@ A missing run log prints nothing for `LAST`, so it stops the same way.
 Set `NOTE` to the hand-off note's path and `ID` to the ticket id, then run the block. It
 uses the plugin's own hand-off validator (the one the "no finish without evidence" hook
 uses), then reads `## Docs to update` by the grammar and the doc allow-list in
-`handoff-input.md`, using the docs settings from the Settings block.
+`handoff-input.md`, using the docs settings from the Settings block. Every path
+comparison ignores letter case, and with `docs.location: repo` each path is also checked
+after resolving symlinks under `MAIN`, so neither a case variant nor a link can reach a
+hand-off note or code on a case-insensitive disk.
 
 <!-- cc:begin -->
 ```sh
 node --input-type=module -e '
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
-const [note, id, root, docsPath, startHere, decisions, handoffs] = process.argv.slice(1);
+const [note, id, root, docsPath, startHere, decisions, handoffs, location, main] = process.argv.slice(1);
 const { validateHandoff, sections } = await import(pathToFileURL(root + "/hooks/agents/contracts.mjs"));
 const { parseFrontmatter } = await import(pathToFileURL(root + "/scripts/lib/frontmatter.mjs"));
-if (!docsPath || !startHere || !decisions || !handoffs) { console.error("write-docs: docs settings missing; run the Settings block first"); process.exit(1); }
+if (!docsPath || !startHere || !decisions || !handoffs || !location || !main) { console.error("write-docs: docs settings missing; run the Settings block first"); process.exit(1); }
 let text;
 try { text = fs.readFileSync(note, "utf8"); } catch { console.error(`write-docs: ${note}: cannot read the hand-off note`); process.exit(1); }
 const fail = (msgs) => { for (const m of msgs) console.error(`write-docs: ${note}: ${m}`); process.exit(1); };
@@ -106,8 +110,19 @@ const lines = docs.lines.map((l) => l.replace(/\r$/, "")).filter((l) => l.trim()
 if (lines.length === 1 && lines[0] === "None.") { console.log("[]"); process.exit(0); }
 const SEG = "[A-Za-z0-9_][A-Za-z0-9._-]*";
 const PATH = new RegExp(`^${SEG}(?:/${SEG})*\\.md$`);
-const under = (p, dir) => p.startsWith(dir + "/");
-const isDoc = (p) => PATH.test(p) && !under(p, handoffs) && (p === startHere || p === decisions || under(p, docsPath));
+const lc = (x) => x.toLowerCase();
+const under = (p, dir) => lc(p).startsWith(lc(dir) + "/");
+const placed = (p) => PATH.test(p) && !under(p, handoffs) && (lc(p) === lc(startHere) || lc(p) === lc(decisions) || under(p, docsPath));
+const real = (abs) => { let head = abs; const rest = []; while (!fs.existsSync(head)) { rest.unshift(path.basename(head)); head = path.dirname(head); } return path.join(fs.realpathSync.native(head), ...rest); };
+const top = location === "repo" ? fs.realpathSync.native(main) : null;
+const inside = (abs, dir) => { const r = path.relative(lc(dir), lc(abs)); return r !== "" && !r.startsWith("..") && !path.isAbsolute(r); };
+const resolved = (p) => {
+  const r = real(path.join(top, p));
+  const rel = path.relative(lc(top), lc(r)).split(path.sep).join("/");
+  if (rel.startsWith("..") || path.isAbsolute(rel) || !placed(rel)) return false;
+  return !inside(r, real(path.join(top, handoffs)));
+};
+const isDoc = (p) => placed(p) && (top === null || resolved(p));
 const items = []; const bad = [];
 const ITEM = /^- `([^`]+)`[:,] (\S.*)$/;
 for (const l of lines) {
@@ -119,8 +134,9 @@ for (const l of lines) {
   else bad.push(`Docs to update: not an item or "None.": ${JSON.stringify(l)}`);
 }
 if (bad.length) fail(bad);
+if (top === null && items.length) fail([`docs location "${location}" has no local files to resolve links in, so no item can be checked; nothing written`]);
 console.log(JSON.stringify(items, null, 2));
-' "$NOTE" "$ID" "${CLAUDE_PLUGIN_ROOT}" "$DOCS_PATH" "$START_HERE" "$DECISIONS" "$HANDOFFS"
+' "$NOTE" "$ID" "${CLAUDE_PLUGIN_ROOT}" "$DOCS_PATH" "$START_HERE" "$DECISIONS" "$HANDOFFS" "$DOCS_LOCATION" "$MAIN"
 ```
 <!-- cc:end -->
 

@@ -47,6 +47,18 @@ is rejected.
    `docs/`), which holds the architecture notes and the other shared docs.
 3. **Not a hand-off note:** it is not under `docs.handoffs/`, since each note belongs to
    its worker.
+4. **Letter case is ignored** in every comparison of rules 2 and 3 (docs folder,
+   start-here note, decision log, hand-off folder). On a case-insensitive disk
+   `docs/Handoffs/ACME-13.md` *is* `docs/handoffs/ACME-13.md`, so a case-sensitive test
+   would let a note overwrite another worker's note.
+5. **Links are resolved** (`docs.location: repo`): the path is joined to the main
+   checkout and resolved through every symlink (for a file that doesn't exist yet,
+   through its nearest existing parent). The resolved path must still be inside the
+   main checkout and pass rules 1 to 4, and must not be inside the resolved hand-off
+   folder. Otherwise `docs/notes.md` linking to `src/app.ts` or to a hand-off note
+   would pass on its name alone. Other docs locations have no local files to resolve,
+   so after rules 1 to 4 a note with any item is rejected there (`docs location "<name>"
+   has no local files to resolve links in`); `None.` still passes.
 
 With the default settings and `docs.location: repo`:
 
@@ -58,6 +70,9 @@ With the default settings and `docs.location: repo`:
 | `docs/diagram.png` | rejected: not `.md` |
 | `README.md`, `work/notes.md` | rejected: not under `docs/` and not the start-here note or decision log |
 | `/home/example/docs/notes.md`, `../docs/x.md`, `~/docs/x.md` | rejected: not a relative path of plain names |
+| `Docs/Architecture.md`, `DOCS/start-here.md` | accepted: case is ignored, same docs |
+| `docs/Handoffs/ACME-13.md`, `DOCS/handoffs/ACME-13.md` with `docs.handoffs: docs/handoffs` (or any non-repo location) | rejected: the hand-off folder, whatever the case |
+| `docs/notes.md` that is a symlink to `src/app.ts` or to `work/handoffs/ACME-13.md` | rejected: its resolved path is not a shared doc |
 
 The rejection line names the path and the allow-list, and nothing is written for any
 item of that note:

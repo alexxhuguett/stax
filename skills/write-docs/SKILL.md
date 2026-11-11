@@ -67,8 +67,8 @@ Run this only after the ticket's merge is on `INT`, so docs never describe unmer
 2. **Check it against the accepted input.** Run the "Hand-off check" block of
    [commands.md](commands.md). It accepts only items that name a shared doc on the
    allow-list in [handoff-input.md](handoff-input.md) (the start-here note, the
-   decision log, `.md` files under `docs.path`), so a note can never steer a write at
-   code, `.git` or another worker's note. On any problem, stop, report each problem
+   decision log, `.md` files under `docs.path`), ignoring letter case and resolving
+   links, so a note can never steer a write at code, `.git` or another worker's note. On any problem, stop, report each problem
    line as it was printed and write nothing. Never guess what a malformed note meant, otherwise a
    wrong doc change looks as authoritative as a right one.
 3. **Group the changes by note.** From the check's output, gather every item that names
