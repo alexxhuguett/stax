@@ -186,6 +186,8 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - `/ax:correct` and `/ax:retro` (from T39): only an instruction stops a subagent from
   writing a signal line to the real run log (make it mechanical); retro's argument heredoc
   could run an argument line equal to its end marker as shell (use a file or stdin).
+- An `add child` tickets verb (from T47): follow-ups approved during a build are recorded as
+  `decision: child <F> added` milestone lines on the parent instead of in `## Children`.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
