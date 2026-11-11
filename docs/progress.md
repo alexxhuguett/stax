@@ -32,7 +32,8 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   (session hooks), T23 (`tickets` skill), T25 (agents: worker,
   verifier, prototyper, researcher), T20 (`work-ticket` skill), T12 (secret scrub and evidence bundler;
   merged with follow-up T27, which gates the scrub hook's registration), T22
-  (`merge-ticket` skill). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  (`merge-ticket` skill), T08 (digest "decided for you" and coordinator claims in the
+  contracts). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
