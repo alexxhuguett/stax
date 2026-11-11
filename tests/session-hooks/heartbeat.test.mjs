@@ -2,13 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { candidateIds, defaultDeps, handle, workerTranscript } from '../../hooks/session/heartbeat.mjs';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { candidateIds, handle, workerTranscript } from '../../hooks/session/heartbeat.mjs';
 import { runHandle } from '../../hooks/session/run.mjs';
 import { RATE_WINDOW_MS } from '../../hooks/session/constants.mjs';
 import { AGENT_ID, BRANCH, SESSION, io, makeWorld, spawnHook } from './helpers.mjs';
-import { assertRuntime } from '../lib/timing.mjs';
+import { HANG_GUARD_MS, assertRuntime } from '../lib/timing.mjs';
 
-const realRun = defaultDeps().runScript;
+// The hook's own runScript, but with the test's hang guard instead of the hook's 4 s
+// SCRIPT_TIMEOUT_MS: a node start slowed by machine load must not fail the heartbeat
+// open here. The spawned test below still runs the hook's real runScript.
+const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../scripts');
+const realRun = (script, args, cwd) => new Promise((resolve) => {
+  execFile(process.execPath, [path.join(SCRIPTS, script), ...args], { cwd, encoding: 'utf8', timeout: HANG_GUARD_MS, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+  });
+});
 
 /** deps whose script runner records every call and runs the real scripts. */
 function counting(w, extra = {}) {
