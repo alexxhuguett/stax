@@ -16,8 +16,11 @@
 //   worktree is the first entry of `git worktree list --porcelain`. It is refused when git
 //   marks it bare, or when git run there does not put the checkout at that same folder on
 //   this same repo (a separate git dir, `core.worktree` elsewhere).
-// - A main worktree that holds nothing but `.git` while git tracks files is refused: that
-//   is the parent of a separate git dir named `.git`, not the checkout.
+// - The main worktree must hold the checkout: every top-level entry of the index (sparse
+//   entries aside; HEAD's tree when the index is empty) is there, as the kind git tracks. This refuses the parent of a separate git
+//   dir named `.git` and a bare clone switched to `core.bare=false`, whatever else is in
+//   the folder. With nothing tracked yet it is accepted only as git's own toplevel from
+//   outside a linked worktree.
 // - Where git refuses, or git is older than MIN_GIT, it refuses too.
 //
 // Usage: node scripts/main-checkout.mjs [--tickets]   (needs git 2.36 or later)
@@ -120,14 +123,77 @@ function confirmMain(dir, common) {
 }
 
 /**
- * Refuses a checkout with nothing but `.git` in it while git tracks files. `from` is a
- * folder whose index is the main worktree's: `main` itself, or the cwd outside a linked
- * worktree (git may not find the repo from a `core.worktree` folder).
+ * The top-level entries git tracks for the main worktree, as `{ name, type }`: those of
+ * the index, leaving out sparse-checkout (skip-worktree) entries, which are absent by
+ * design; or, when the index is empty (a bare clone never wrote one), those of HEAD's
+ * tree. `from` is a folder whose HEAD and index are the main worktree's.
  */
-function checkHoldsTracked(main, from) {
-  if (fs.readdirSync(main).some((e) => e !== '.git')) return;
-  if (git(from, ['ls-files', '-z', ':/']) === '') return;
-  throw new Fail(`main-checkout: ${main} holds none of the files git tracks, so it is not the checkout; run this from the main checkout`);
+function trackedTop(from) {
+  const types = new Map();
+  let sparse = false;
+  for (const rec of git(from, ['ls-files', '-z', '-t', '--full-name', ':/']).split('\0')) {
+    if (rec === '') continue;
+    if (rec.startsWith('S ')) {
+      sparse = true;
+      continue;
+    }
+    const file = rec.slice(2);
+    const slash = file.indexOf('/');
+    if (slash === -1) types.set(file, types.get(file) || 'leaf');
+    else types.set(file.slice(0, slash), 'tree');
+  }
+  if (types.size || sparse) return [...types].map(([name, type]) => ({ name, type }));
+  const tree = tryGit(from, ['rev-parse', '-q', '--verify', 'HEAD^{tree}']);
+  if (!tree.ok) return [];
+  const entries = [];
+  for (const rec of git(from, ['ls-tree', '-z', '--full-tree', tree.out.trim()]).split('\0')) {
+    if (rec === '') continue;
+    const tab = rec.indexOf('\t');
+    entries.push({ name: rec.slice(tab + 1), type: rec.slice(0, tab).split(' ')[1] });
+  }
+  return entries;
+}
+
+/** Whether `main` holds the tracked top-level entry, as the kind git tracks. */
+function holds(main, { name, type }) {
+  let st;
+  try {
+    st = fs.lstatSync(path.join(main, name));
+  } catch {
+    return false;
+  }
+  // A tracked folder that holds a `.git` is a linked worktree or another repo placed there.
+  if (type === 'tree') return st.isDirectory() && !fs.existsSync(path.join(main, name, '.git'));
+  if (type === 'commit') return st.isDirectory();
+  if (type === 'blob') return st.isFile() || st.isSymbolicLink();
+  return true; // 'leaf': a file, a link, or a submodule folder
+}
+
+/**
+ * Refuses a main worktree that does not hold the checkout. With files tracked, every
+ * top-level entry of the index (or of HEAD) must be there, as the same kind, so a stray
+ * `.DS_Store` or note in the parent of a separate `x/.git` proves nothing.
+ * With nothing tracked there is nothing to look for, so `main` is accepted only as git's
+ * own toplevel for this git dir, run from inside `main`; from a linked worktree or the
+ * git dir (`viaToplevel` false) that can't tell a new repo from the parent of a separate
+ * `x/.git`, so it refuses. `from` is a folder whose HEAD and index are the main worktree's.
+ */
+function checkHoldsCheckout(main, from, viaToplevel, gitDir) {
+  const entries = trackedTop(from);
+  if (entries.length) {
+    const missing = entries.filter((e) => !holds(main, e)).map((e) => e.name);
+    if (missing.length === 0) return;
+    if (missing.length === entries.length) {
+      throw new Fail(`main-checkout: ${main} holds none of the files git tracks, so it is not the checkout; run this from the main checkout`);
+    }
+    const shown = missing.slice(0, 3).join(', ') + (missing.length > 3 ? `, and ${missing.length - 3} more` : '');
+    throw new Fail(`main-checkout: ${main} lacks tracked ${shown}, so it can't be confirmed as the checkout; restore them (or git rm them) in the main checkout`);
+  }
+  if (viaToplevel) {
+    const r = tryGit(main, [`--git-dir=${gitDir}`, 'rev-parse', '--show-toplevel']);
+    if (r.ok && real(r.out.replace(/\n$/, '')) === real(main)) return;
+  }
+  throw new Fail(`main-checkout: git tracks no files yet, so ${main} can't be confirmed as the main checkout; run this from the main checkout`);
 }
 
 /** The main checkout for `cwd`, or a Fail where git refuses or the answer is unclear. */
@@ -146,7 +212,7 @@ export function mainCheckout(cwd = process.cwd()) {
   const top = gitDir === common ? tryGit(dir, ['rev-parse', '--show-toplevel']) : { ok: false };
   const main = top.ok ? top.out.replace(/\n$/, '') : confirmMain(entry.dir, common);
   if (!isDir(main)) throw new Fail(`main-checkout: ${main}: main checkout not found`);
-  checkHoldsTracked(main, top.ok ? dir : main);
+  checkHoldsCheckout(main, top.ok ? dir : main, top.ok, common);
   return fs.realpathSync.native(main);
 }
 

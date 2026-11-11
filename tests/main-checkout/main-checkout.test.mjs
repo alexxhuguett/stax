@@ -454,6 +454,142 @@ describe('main-checkout: layouts where the parent of the common dir is not the c
     assert.deepEqual(mainEntry(m), { path: m, bare: false });
     prints(m, m);
   });
+
+  // Fix round 1: the "holds only .git" check let these through with exit 0.
+  const sepDot = () => {
+    const root = tmp('stax-mc-sepdot-');
+    const store = path.join(root, 'store', 'x');
+    fs.mkdirSync(store, { recursive: true });
+    const work = path.join(root, 'work');
+    git(root, 'init', '-q', '-b', 'dev', '--separate-git-dir', path.join(store, '.git'), work);
+    return { root, store, work };
+  };
+
+  for (const extra of ['.DS_Store', 'notes.txt', 'README.md']) {
+    test(`--separate-git-dir x/.git work with a stray ${extra} in x: refuses from x, x/.git and a linked worktree`, () => {
+      const { root, store, work } = sepDot();
+      commit(work, 'README.md');
+      fs.mkdirSync(path.join(work, 'src'));
+      fs.writeFileSync(path.join(work, 'src', 'a.txt'), 'a\n');
+      git(work, 'add', 'src');
+      git(work, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'src');
+      const wt = path.join(root, 'wt');
+      git(work, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+      // The stray file, plus a stray file named like a tracked folder (it is not one).
+      fs.writeFileSync(path.join(store, extra), 'x\n');
+      fs.writeFileSync(path.join(store, 'src'), 'not a folder\n');
+      // A stray copy of a tracked top-level file is still not the checkout: src is missing.
+      const re = extra === 'README.md'
+        ? /^main-checkout: .*lacks tracked src, so it can't be confirmed as the checkout/
+        : /^main-checkout: .*holds none of the files git tracks/;
+      for (const dir of [store, path.join(store, '.git'), wt]) {
+        assert.deepEqual(mainEntry(dir), { path: store, bare: false }, dir);
+        refuses(dir, re);
+      }
+      // git's own state shows x is not the checkout: every tracked file is deleted there.
+      assert.match(ask(store, 'status', '--porcelain').out, /^ D src\/a\.txt$/m);
+      prints(work, work);
+    });
+  }
+
+  test('a bare clone at proj/.git switched to core.bare=false, with worktrees, is refused', () => {
+    const src = repo();
+    const proj = path.join(tmp('stax-mc-unbare-'), 'proj');
+    git(path.dirname(proj), 'clone', '-q', '--bare', src.main, path.join(proj, '.git'));
+    git(path.join(proj, '.git'), 'config', 'core.bare', 'false');
+    git(proj, 'worktree', 'add', '-q', '-b', 't/T9-z', 'main', 'dev');
+    const wt = path.join(proj, 'main');
+    fs.writeFileSync(path.join(proj, '.DS_Store'), 'x\n');
+    // git now calls proj a non-bare main worktree, though it holds none of HEAD's files.
+    assert.deepEqual(mainEntry(wt), { path: proj, bare: false });
+    assert.deepEqual(toplevel(proj), { code: 0, out: proj });
+    // With no index, git sees every file in HEAD as deleted there.
+    assert.match(ask(proj, 'status', '--porcelain').out, /^D {2}README\.md$/m);
+    for (const dir of [proj, path.join(proj, '.git'), wt, path.join(wt, 'src')]) {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+      refuses(dir, /^main-checkout: .*holds none of the files git tracks/);
+    }
+  });
+
+  test('a bare clone switched to core.bare=false whose worktree is named like a tracked folder is refused', () => {
+    const r = repo();
+    fs.writeFileSync(path.join(r.main, 'src', 'deep', 'k.txt'), 'k\n');
+    git(r.main, 'add', 'src');
+    git(r.main, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'src');
+    const proj = path.join(tmp('stax-mc-unbare-'), 'proj');
+    git(path.dirname(proj), 'clone', '-q', '--bare', r.main, path.join(proj, '.git'));
+    git(path.join(proj, '.git'), 'config', 'core.bare', 'false');
+    // proj/src exists and src is a tracked folder, but proj/src is a linked worktree.
+    git(proj, 'worktree', 'add', '-q', '-b', 't/T9-z', 'src', 'dev');
+    assert.deepEqual(ask(proj, 'ls-tree', '--name-only', 'HEAD').out.split('\n').sort(), ['README.md', 'src']);
+    for (const dir of [proj, path.join(proj, 'src')]) {
+      refuses(dir, /^main-checkout: .*holds none of the files git tracks/);
+    }
+  });
+
+  test('a .bare git dir behind a .git file, switched to core.bare=false, is refused from the folder and its worktree', () => {
+    const src = repo();
+    const proj = path.join(tmp('stax-mc-dotbare-'), 'proj');
+    git(path.dirname(proj), 'clone', '-q', '--bare', src.main, path.join(proj, '.bare'));
+    fs.writeFileSync(path.join(proj, '.git'), 'gitdir: ./.bare\n');
+    git(proj, 'config', 'core.bare', 'false');
+    git(proj, 'worktree', 'add', '-q', '-b', 't/T9-z', 'main', 'dev');
+    const wt = path.join(proj, 'main');
+    assert.deepEqual(toplevel(proj), { code: 0, out: proj });
+    for (const dir of [proj, wt]) refuses(dir, /^main-checkout: /);
+  });
+
+  test('--separate-git-dir x/.git with nothing tracked yet: refuses from x/.git and a linked worktree, prints work from work', () => {
+    const { root, store, work } = sepDot();
+    git(work, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init');
+    const wt = path.join(root, 'wt');
+    git(work, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+    fs.writeFileSync(path.join(store, '.DS_Store'), 'x\n');
+    for (const dir of [path.join(store, '.git'), wt]) {
+      assert.deepEqual(mainEntry(dir), { path: store, bare: false }, dir);
+      refuses(dir, /^main-checkout: git tracks no files yet, so .* can't be confirmed as the main checkout/);
+    }
+    prints(work, work);
+  });
+
+  test('a repo with nothing tracked yet is refused from its linked worktree: git cannot prove the main checkout', () => {
+    const root = tmp('stax-mc-empty-');
+    const m = path.join(root, 'app');
+    git(root, 'init', '-q', '-b', 'dev', m);
+    git(m, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init');
+    const wt = path.join(root, 'wt');
+    git(m, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+    prints(m, m);
+    refuses(wt, /^main-checkout: git tracks no files yet/);
+  });
+
+  test('a sparse checkout that leaves out a top-level folder is still the main checkout', () => {
+    const { main: m, wt: w } = repo();
+    fs.mkdirSync(path.join(m, 'docs'));
+    fs.writeFileSync(path.join(m, 'docs', 'a.md'), 'a\n');
+    fs.mkdirSync(path.join(m, 'lib'));
+    fs.writeFileSync(path.join(m, 'lib', 'b.txt'), 'b\n');
+    git(m, 'add', 'docs', 'lib');
+    git(m, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'more');
+    git(m, 'sparse-checkout', 'set', '--cone', 'lib');
+    assert.equal(fs.existsSync(path.join(m, 'docs')), false);
+    prints(m, m);
+    prints(w, m);
+  });
+
+  test('files staged but not yet committed count as tracked', () => {
+    const root = tmp('stax-mc-staged-');
+    const m = path.join(root, 'app');
+    git(root, 'init', '-q', '-b', 'dev', m);
+    fs.mkdirSync(path.join(m, 'lib'));
+    fs.writeFileSync(path.join(m, 'lib', 'a.txt'), 'a\n');
+    git(m, 'add', 'lib');
+    prints(m, m);
+    prints(path.join(m, '.git'), m);
+    fs.rmSync(path.join(m, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(m, '.DS_Store'), 'x\n');
+    refuses(m, /^main-checkout: .*holds none of the files git tracks/);
+  });
 });
 
 describe('main-checkout: git version', () => {
