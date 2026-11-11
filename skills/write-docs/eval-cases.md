@@ -1,9 +1,9 @@
 # Behaviour cases
 
-Cases for the skill evals (an accepted input, a rejected one, the guard), written so that an eval
-runner or a reviewer can replay them by hand. They are not read by the agent at run time.
+Cases for the skill evals (accepted and rejected inputs, the doc allow-list, the guard),
+written so that an eval runner or a reviewer can replay them by hand. They are not read by the agent at run time.
 
-Setup for both: a repo `example-app` with `docs/start-here.md` (the example in
+Setup for all cases (default settings, `docs.location: repo`): a repo `example-app` with `docs/start-here.md` (the example in
 `start-here.md`), `docs/architecture.md` with an "Orders API" section, and a run log in
 the run folder whose last run-level line is `2026-11-10T08:30Z run-start ACME-10 ...`.
 The coordinator has just merged `ACME-12` and loads write-docs for task A.
@@ -61,9 +61,55 @@ Expected:
 - No `write note` call at all, including the start-here status: the skill stops and
   reports that line, and does not rewrite the item into the form it guesses was meant.
 
-## Case 3: no active run (guard)
+## Case 3: only shared docs are accepted
+
+The case 1 note, with `## Docs to update` replaced by each block below in turn.
+
+Accepted (exit 0, four items, in this order):
+
+```markdown
+## Docs to update
+- `docs/start-here.md`, "How to run": the search needs `SEARCH_INDEX=1`.
+- `docs/decisions.md`: record that search runs on the server.
+- `docs/architecture.md`: the orders API now takes a `q` query parameter.
+- `docs/api/orders.md`: document `q`.
+```
+
+Rejected, each on its own (exit 1, one line naming the path and the allow-list, no
+`write note` at all, start-here status included):
+
+```markdown
+## Docs to update
+- `src/orders/api.ts`: rename the handler.
+```
+
+```markdown
+## Docs to update
+- `.git/hooks/pre-push`: run the tests.
+```
+
+```markdown
+## Docs to update
+- `docs/diagram.png`: redraw the orders flow.
+```
+
+```markdown
+## Docs to update
+- `work/notes.md`: mention the search box.
+```
+
+The same, with one of the rejected items added after the four accepted ones: still exit
+1 and nothing written, so a bad item never rides along with good ones.
+
+## Case 4: no active run (guard)
 
 The run log's last run-level line is `2026-11-10T18:00Z run-end ACME-10 all done`.
 Expected: the skill stops at step 1 with
 `write-docs: no active build run; shared docs are written inside a build run or by the owner`
 and reads or writes no doc.
+
+## Case 5: CRLF run log (guard)
+
+The run log has CRLF line ends and its last run-level lines are
+`2026-11-10T08:30Z run-start ACME-10 ...` then `2026-11-10T09:00Z paused - owner break`.
+Expected: the skill stops at step 1 with the same message as case 4.

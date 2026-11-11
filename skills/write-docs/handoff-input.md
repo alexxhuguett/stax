@@ -30,14 +30,41 @@ or a list in which every line is one of:
 ```text
 ITEM          = "- `" PATH "`" ( ":" | "," ) " " TEXT
 CONTINUATION  = "  " TEXT          # two spaces, then text; belongs to the item above
-PATH          = one or more characters, no space and no backtick; relative, not
-                starting with "/" or "~", with no ".." segment
 TEXT          = a non-space character, then anything to the end of the line
 ```
 
-`PATH` is the doc to change, relative to the docs location's root; `TEXT` (with its
-continuation lines) is what to change. Several items may name the same doc; they are
-applied together in one write.
+`TEXT` (with its continuation lines) is what to change. Several items may name the same
+doc; they are applied together in one write. `PATH` is the doc to change, relative to the
+docs location's root, and must be a **shared doc**: all of these hold, otherwise the item
+is rejected.
+
+1. **Shape:** `SEG ( "/" SEG )* ".md"`, where `SEG` is a letter, digit or `_`, then
+   letters, digits, `.`, `_` or `-`. So no absolute path, no `~`, no `..`, no space, no
+   hidden file or folder such as `.git/...` or `.stax/...`, and Markdown only.
+2. **Place:** it is exactly the start-here note (`docs.start_here`, default
+   `<docs.path>/start-here.md`), exactly the decision log (`docs.decisions`, default
+   `<docs.path>/decisions.md`), or a file under the docs folder `docs.path/` (default
+   `docs/`), which holds the architecture notes and the other shared docs.
+3. **Not a hand-off note:** it is not under `docs.handoffs/`, since each note belongs to
+   its worker.
+
+With the default settings and `docs.location: repo`:
+
+| `PATH` | Result |
+|---|---|
+| `docs/start-here.md`, `docs/decisions.md`, `docs/architecture.md`, `docs/api/orders.md` | accepted |
+| `src/orders/api.ts` | rejected: code, not under `docs/` and not `.md` |
+| `.git/hooks/pre-push` | rejected: hidden folder, not `.md` |
+| `docs/diagram.png` | rejected: not `.md` |
+| `README.md`, `work/notes.md` | rejected: not under `docs/` and not the start-here note or decision log |
+| `/home/example/docs/notes.md`, `../docs/x.md`, `~/docs/x.md` | rejected: not a relative path of plain names |
+
+The rejection line names the path and the allow-list, and nothing is written for any
+item of that note:
+
+```text
+write-docs: <note>: Docs to update: "src/orders/api.ts" is not a shared doc (allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/); nothing written
+```
 
 ## Sections passed on, not applied
 
@@ -66,7 +93,7 @@ Update the architecture doc for the new search parameter.
 
 ```text
 write-docs: work/handoffs/ACME-12.md: Docs to update: not an item or "None.": "Update the architecture doc for the new search parameter."
-write-docs: work/handoffs/ACME-12.md: Docs to update: "/home/example/docs/notes.md" must be a relative path inside the docs location
+write-docs: work/handoffs/ACME-12.md: Docs to update: "/home/example/docs/notes.md" is not a shared doc (allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/); nothing written
 ```
 
 A note whose sections are missing, renamed or out of order is rejected by the validator

@@ -16,7 +16,7 @@ decision`), routed to the project's adapter by the `tickets` skill. Never call a
 tool or edit a shared note by another route, otherwise the adapter's re-read check is
 skipped and a lost edit goes unnoticed.
 
-The shell commands for the guard and the hand-off check are in
+The shell commands for the settings, the guard and the hand-off check are in
 [commands.md](commands.md). The start-here format is in [start-here.md](start-here.md).
 The hand-off sections this skill accepts are in [handoff-input.md](handoff-input.md).
 
@@ -48,7 +48,8 @@ docs tool directly, which would skip the adapter.
 
 Do steps 1 and 2 every time, then only the task you were loaded for (A to D).
 
-1. **Guard: active build run.** Run the "Guard" block of [commands.md](commands.md). It
+1. **Guard: active build run.** Run the "Settings" block, then the "Guard" block, of
+   [commands.md](commands.md); Settings applies `run_folder` and `project`. Guard
    reads `RUN/run-log.md`; the last run-level line must be `run-start` or `resumed`. If
    not, stop with this message and write nothing, so a misfired load never edits a doc:
    `write-docs: no active build run; shared docs are written inside a build run or by the owner`
@@ -64,8 +65,11 @@ Run this only after the ticket's merge is on `INT`, so docs never describe unmer
    merge). If it is missing, stop and report `write-docs: no hand-off note for ID`, since
    the worker's account of what changed is the only input.
 2. **Check it against the accepted input.** Run the "Hand-off check" block of
-   [commands.md](commands.md). On any problem, stop, report each problem line as it
-   was printed and write nothing. Never guess what a malformed note meant, otherwise a
+   [commands.md](commands.md). It accepts only items that name a shared doc on the
+   allow-list in [handoff-input.md](handoff-input.md) (the start-here note, the
+   decision log, `.md` files under `docs.path`), so a note can never steer a write at
+   code, `.git` or another worker's note. On any problem, stop, report each problem
+   line as it was printed and write nothing. Never guess what a malformed note meant, otherwise a
    wrong doc change looks as authoritative as a right one.
 3. **Group the changes by note.** From the check's output, gather every item that names
    the same doc into one list, so each doc gets exactly one write for this hand-off.
