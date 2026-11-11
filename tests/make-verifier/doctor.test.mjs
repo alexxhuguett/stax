@@ -1,109 +1,19 @@
 // make-verifier end to end on two fixture projects (a web app and a CLI tool):
 // read settings, render, install, run the doctor once (draft mark removed only on a
 // pass), then the generated helpers: slots, launch, exec, evidence folder, cleanup.
-import { test, describe } from 'node:test';
+import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  FAKE_TOKEN, SECRET_VALUE, filesContaining, git, helpers, makeVerifier, mv, pidAlive, portFree,
+  project, run, skillText, stopAllApps, tmp,
+} from './helpers.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const fixtures = path.join(here, 'fixtures');
-const renderScript = path.resolve(here, '../../skills/make-verifier/scripts/render.mjs');
-const SECRET_VALUE = 'fixture-secret-value-7f3a9';
-const FAKE_TOKEN = 'fake-api-token-3c9e1d77b2';
-
-// Every file under `dir` (recursively) whose content includes `needle`.
-function filesContaining(dir, needle) {
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((d) => d.isFile())
-    .map((d) => path.join(d.parentPath ?? d.path, d.name))
-    .filter((f) => fs.readFileSync(f, 'utf8').includes(needle));
-}
-
-function tmp(prefix) {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `stax-mv-${prefix}-`)));
-}
-
-// The timeout only stops a hung step; a doctor run on a busy machine can take long.
-const STEP_TIMEOUT_MS = 10 * 60_000;
-
-function run(cmd, args, { cwd, env } = {}) {
-  const r = spawnSync(cmd, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: STEP_TIMEOUT_MS });
-  assert.equal(r.signal, null, `${cmd} ${args.join(' ')} was stopped (${r.signal}) after the ${STEP_TIMEOUT_MS} ms hang guard`);
-  return r;
-}
-
-function git(cwd, ...args) {
-  const r = run('git', ['-c', 'user.name=Example', '-c', 'user.email=dev@example.org', '-c', 'commit.gpgsign=false', ...args], { cwd });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-// Ports for this run of the tests, not the fixture's fixed base: another checkout running
-// the same tests at the same time (parallel workers on one machine) must not collide.
-// Slots 0 and 1 at 2 ports each: 4 ports, all free when the file starts.
-const portFree = (port) => new Promise((resolve) => {
-  const srv = net.createServer();
-  srv.once('error', () => resolve(false));
-  srv.listen(port, () => srv.close(() => resolve(true)));
-});
-async function freePortBase(count = 4) {
-  for (let i = 0; i < 200; i++) {
-    const base = 20000 + 4 * Math.floor(Math.random() * 7000);
-    const free = await Promise.all(Array.from({ length: count }, (_, k) => portFree(base + k)));
-    if (free.every(Boolean)) return base;
-  }
-  throw new Error('no 4 free ports found');
-}
-const PORT_BASE = await freePortBase();
-
-// A throwaway git repo holding a copy of a fixture project, with its own Claude config dir
-// and temp folder (the app log lives there), and its spec on this run's ports.
-function project(fixture, { withEnvFile = true } = {}) {
-  const repo = path.join(tmp(fixture), fixture);
-  fs.cpSync(path.join(fixtures, fixture), repo, { recursive: true });
-  fs.rmSync(path.join(repo, 'spec.json'));
-  fs.writeFileSync(path.join(repo, '.gitignore'), '.env.test\n');
-  git(repo, 'init', '-q');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-q', '-m', 'Start');
-  // Untracked, never committed: copied into the worktree like a real test env file.
-  if (withEnvFile) fs.writeFileSync(path.join(repo, '.env.test'), `TEST_USER_EMAIL=user@example.org\nTEST_USER_PASSWORD=${SECRET_VALUE}\nexport TEST_API_TOKEN="${FAKE_TOKEN}"  # fake, for tests\n`);
-  const env = { CLAUDE_CONFIG_DIR: tmp('config'), FIXTURE_DB_DIR: tmp('db'), TMPDIR: tmp('tmp') };
-  const spec = JSON.parse(fs.readFileSync(path.join(fixtures, fixture, 'spec.json'), 'utf8'));
-  if (spec.ports) spec.ports.base = PORT_BASE;
-  const specFile = path.join(tmp('spec'), 'spec.json');
-  fs.writeFileSync(specFile, JSON.stringify(spec, null, 2));
-  return { repo, env, spec: specFile };
-}
-
-function mv(p, ...args) {
-  return run(process.execPath, [renderScript, ...args], { cwd: p.repo, env: p.env });
-}
-
-function helpers(p, ...args) {
-  return run(process.execPath, [path.join(p.repo, '.claude/skills/verify/helpers.mjs'), ...args], { cwd: p.repo, env: p.env });
-}
-
-// The make-verifier steps up to and including the first doctor run.
-function makeVerifier(p) {
-  const settings = JSON.parse(mv(p, 'settings').stdout);
-  const staged = path.join(tmp('stage'), 'verify');
-  let r = mv(p, 'render', '--spec', p.spec, '--target', settings.verify_skill, '--out', staged);
-  assert.equal(r.status, 0, r.stderr);
-  r = mv(p, 'diff', '--staged', staged, '--installed', settings.verify_skill_abs);
-  assert.match(r.stdout, /diff: 4 file\(s\) would change/);
-  r = mv(p, 'install', '--staged', staged, '--to', settings.verify_skill_abs);
-  assert.equal(r.status, 0, r.stderr);
-  return { settings, doctor: mv(p, 'doctor', '--skill', settings.verify_skill_abs) };
-}
-
-const skillText = (p) => fs.readFileSync(path.join(p.repo, '.claude/skills/verify/SKILL.md'), 'utf8');
+// Whatever a test did or failed to do, no app it started outlives it.
+afterEach(() => stopAllApps());
 
 describe('settings and detect', () => {
   test('defaults when the project has no settings', () => {
@@ -382,5 +292,53 @@ describe('CLI tool: make-verifier end to end', () => {
     const r = helpers(p, 'env');
     assert.equal(r.status, 2);
     assert.match(r.stderr, /verify\.json is not valid JSON/);
+  });
+});
+
+describe('no app outlives the test that started it', () => {
+  const probe = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'leak-probe.mjs');
+  // A nested `node --test` must not report into this one (as scripts/check.mjs does).
+  const probeEnv = (mode, out) => {
+    const env = { ...process.env, LEAK_MODE: mode, LEAK_PROBE_OUT: out };
+    delete env.NODE_TEST_CONTEXT;
+    return env;
+  };
+  // Polls until check() holds; generous, since a loaded machine is slow to reap processes.
+  async function waitFor(check, ms) {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (await check()) return true;
+      if (Date.now() > end) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  const gone = async ({ port, pids }) => pids.every((pid) => !pidAlive(pid)) && (await portFree(port));
+
+  test('a test that fails while its app runs leaves no process and no listener', async () => {
+    const out = path.join(tmp('probe'), 'out.json');
+    const r = spawnSync(process.execPath, ['--test', probe], { env: probeEnv('fail', out), encoding: 'utf8', timeout: 10 * 60_000 });
+    assert.equal(r.status, 1, 'the probe test fails, as intended');
+    assert.match(r.stdout, /a test failing while its app runs/);
+    const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+    assert.ok(seen.pids.length >= 1, 'the app was running');
+    assert.ok(await waitFor(() => gone(seen), 60_000), `app ${seen.pids} still running or port ${seen.port} still taken`);
+  });
+
+  test('a test run killed outright (SIGKILL) still leaves no process and no listener', async () => {
+    const out = path.join(tmp('probe'), 'out.json');
+    const child = spawn(process.execPath, ['--test', probe], { env: probeEnv('hang', out), detached: true, stdio: 'ignore' });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
+    try {
+      assert.ok(await waitFor(() => fs.existsSync(out), 5 * 60_000), 'the probe never launched its app');
+      const seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+      assert.ok(seen.pids.length >= 1 && !(await portFree(seen.port)), 'the app is listening before the kill');
+      process.kill(-child.pid, 'SIGKILL'); // the runner and its test process: no cleanup code runs
+      await exited;
+      assert.ok(await waitFor(() => gone(seen), 60_000), `app ${seen.pids} still running or port ${seen.port} still taken`);
+    } finally {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {}
+    }
   });
 });
