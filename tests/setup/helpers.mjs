@@ -32,20 +32,26 @@ export function git(cwd, ...args) {
 
 /** Runs git and returns { status, stdout, stderr } instead of throwing. */
 export function gitRun(cwd, ...args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: ENV, maxBuffer: 64 * 1024 * 1024 });
+  return gitRaw({ cwd, args: ['-C', cwd, ...args] });
+}
+
+/** Runs git with `args` from `cwd`, with extra environment variables, without -C. */
+export function gitRaw({ cwd, args, env = {} }) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...ENV, ...env }, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-// Stub checks. They print the same summary lines as the real check.mjs.
+// Stub checks. They print the same summary lines as the real check.mjs. The hook runs them
+// in a temporary worktree of the pushed commit.
 export const PASS = [
-  "console.log('stub check ran in ' + process.cwd());",
+  "console.log('stub check passed in ' + process.cwd());",
   "console.log('stub GIT_DIR=' + (process.env.GIT_DIR ?? 'unset'));",
   "console.log('tests: 1 file(s), passed');",
   "console.log('check: OK');",
   '',
 ].join('\n');
 export const FAIL_TESTS = [
-  "console.log('stub check ran in ' + process.cwd());",
+  "console.log('stub check failed in ' + process.cwd());",
   "console.log('tests: 1 file(s), FAILED');",
   "console.log('lint: 0 skill(s) linted, 0 error(s), 0 warning(s)');",
   "console.log('check: FAILED');",
@@ -66,6 +72,18 @@ function copyDir(from, to) {
     fs.copyFileSync(path.join(from, name), path.join(to, name));
     fs.chmodSync(path.join(to, name), fs.statSync(path.join(from, name)).mode);
   }
+}
+
+/** Wraps a test body: a fresh world, always cleaned up. */
+export function withWorld(fn) {
+  return () => {
+    const w = makeWorld();
+    try {
+      fn(w);
+    } finally {
+      w.cleanup();
+    }
+  };
 }
 
 export function makeWorld() {
@@ -97,6 +115,12 @@ export function makeWorld() {
     },
     push(checkout, ...refspec) {
       return gitRun(checkout, 'push', 'origin', ...refspec);
+    },
+    /** The folder setup installs the hook into. */
+    installDir: path.join(fs.realpathSync(path.join(repo, '.git')), 'stax-hooks'),
+    /** Worktrees git knows about, as paths. */
+    worktrees() {
+      return git(repo, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9));
     },
     remoteHas(ref) {
       return gitRun(remote, 'rev-parse', '--verify', '--quiet', `refs/heads/${ref}`).status === 0;
