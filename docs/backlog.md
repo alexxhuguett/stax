@@ -198,6 +198,10 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   `set-state in progress` then leaves the ticket with no claim (ends fail safe: `stale` lists it).
 - Credential printing (from T49 round 3): `sendemail.smtpPass` and `github.token` reads, and
   stdin or evasion forms, are outside the T49 brief.
+- main-checkout (from T51, judged not realistic): a separate `x/.git` whose x holds a copy of
+  every tracked top-level entry, or a repo with nothing tracked run from x, prints x.
+  `docs/contracts/config.md` still defines `<MAIN>` as the parent of the common dir: owner to
+  approve aligning it with T51.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
