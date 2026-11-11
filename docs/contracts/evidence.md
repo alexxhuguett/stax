@@ -25,7 +25,8 @@ this order. A section with nothing to report says `None.`
 |---|---|
 | `ticket` | ticket id |
 | `commit` | full 40-character SHA that was verified, quoted |
-| `round` | `1` or `2` |
+| `round` | positive integer (`[1-9][0-9]*`): `1`, `2`, or an extra round `3` and up (see below) |
+| `granted_by` | only when `round` is above 2: what granted the extra round, quoted (see below); otherwise left out |
 | `date` | UTC timestamp when the verdict was written, quoted |
 | `duration_min` | integer, verification wall time |
 | `tokens` | integer, or `null` if unknown |
@@ -49,6 +50,44 @@ the Doctor must run and `n/a` is invalid; a verdict with `doctor: n/a` and an `L
 rejected as malformed. *Prevents: a dishonest `pass` on tickets with no app, and a
 skipped Doctor on tickets that do need one.* (W7 header: "Doctor result"; P4 "no finish
 without evidence".)
+
+**Extra rounds (`round` above 2).** W7 blocks a ticket after two failed rounds; an extra
+round exists only when something granted it: the coordinator under decision 2026-11-11
+"The coordinator decides narrow verification failures itself", or the owner. This is the
+**accepted grammar** (W9):
+- `round` is a plain integer matching `^[1-9][0-9]*$` and a safe integer (so `0`, `-1`,
+  `03`, `"3"` and `3.0` are rejected).
+- `round` 1 or 2: `granted_by` is absent.
+- `round` 3 or more: `granted_by` is present, a quoted string that matches the whole of
+  one of these, and names a `decision` line for the same ticket in the run log
+  (`run-log.md`):
+
+  ```text
+  ^decided-for-you ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)$
+  ^owner ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)$
+  ```
+
+  Group 1 is the timestamp of that `decision` line, exactly as written there.
+  `decided-for-you` names an accepted "Decided for you" line with outcome `extra-round`;
+  `owner` names an owner's answer (a `decision` line without the `decided-for-you:`
+  prefix) granting the round.
+- Anything else is rejected as malformed: `round` above 2 without `granted_by`,
+  `granted_by` with `round` 1 or 2, `granted_by: null`, any other text in `granted_by`.
+  A reader that has the run log also rejects a `granted_by` whose line is missing, is for
+  another ticket, or (for `decided-for-you`) does not have outcome `extra-round`.
+- The `## Header` says it in one line: `Round note: fix round 3, an extra round granted
+  by the coordinator (decided-for-you 2026-11-10T14:20Z).`
+
+*Prevents: a third or later round that nobody granted, and a verdict whose round cannot be
+traced back to the decision that allowed it.*
+
+Example frontmatter lines for a granted third round (the run-log line it names is the
+first example in `run-log.md`, "Decided for you"):
+```yaml
+ticket: ACME-14
+round: 3
+granted_by: "decided-for-you 2026-11-10T14:20Z"
+```
 
 Sections:
 1. `## Header`: ticket and title, exact commit, date, duration, token cost, Doctor result.
