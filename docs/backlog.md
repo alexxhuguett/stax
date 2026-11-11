@@ -183,6 +183,9 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   `server_boundary`) accepted by `check-settings.mjs`; until then onboarding asks again.
 - `/ax:shape` (from T34): stand-ins for other trackers must keep each stand-in's parent;
   the Children pattern ignores all-digit ids and can treat words like "W4" as ids.
+- `/ax:correct` and `/ax:retro` (from T39): only an instruction stops a subagent from
+  writing a signal line to the real run log (make it mechanical); retro's argument heredoc
+  could run an argument line equal to its end marker as shell (use a file or stdin).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
