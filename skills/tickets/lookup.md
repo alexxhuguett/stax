@@ -16,8 +16,8 @@ CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
 - `MAIN` is the main checkout, also when you run from a ticket worktree, so that every
   worktree resolves to the same project and the same tickets folder. The stax script
-  `scripts/main-checkout.mjs` reads it from the repo's files instead of running git,
-  because the command hooks block git inside a command substitution.
+  `scripts/main-checkout.mjs` asks git for it inside node, because the command hooks
+  block git inside a shell command substitution but not a `node` one.
 - `PROJECT` is the folder name of the main checkout. If the project settings set
   `project`, that name is used for the run folder only; the per-project settings file is
   still looked up as `<CFG>/stax/projects/$PROJECT.yml` (`config.md`: `<repo>.yml`).
