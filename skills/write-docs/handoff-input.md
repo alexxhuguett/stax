@@ -51,14 +51,21 @@ is rejected.
    start-here note, decision log, hand-off folder). On a case-insensitive disk
    `docs/Handoffs/ACME-13.md` *is* `docs/handoffs/ACME-13.md`, so a case-sensitive test
    would let a note overwrite another worker's note.
-5. **Links are resolved** (`docs.location: repo`): the path is joined to the main
-   checkout and resolved through every symlink (for a file that doesn't exist yet,
-   through its nearest existing parent). The resolved path must still be inside the
-   main checkout and pass rules 1 to 4, and must not be inside the resolved hand-off
-   folder. Otherwise `docs/notes.md` linking to `src/app.ts` or to a hand-off note
-   would pass on its name alone. Other docs locations have no local files to resolve,
-   so after rules 1 to 4 a note with any item is rejected there (`docs location "<name>"
-   has no local files to resolve links in`); `None.` still passes.
+5. **No symlink below the docs root** (`docs.location: repo`). The docs root is the
+   main checkout; it may itself be a symlink, and it is resolved once with realpath and
+   trusted. Below it, each existing part of the path (every folder, and the file when
+   it exists) is checked with lstat. Any symlink is rejected, whether its target exists,
+   is missing (dangling), points to itself, or is a folder or an existing doc. Parts that
+   don't exist yet are new and are created by the write. Without this rule, a link under
+   `docs/` could make the write create or overwrite code, a hand-off note, or a file
+   outside the checkout.
+6. **One spelling per doc.** An accepted path is printed with the spelling found on
+   disk for its existing parts. Items naming the same doc in different letter cases
+   print the first item's spelling, so the doc gets exactly one write.
+
+Other docs locations have no local files to check, so after rules 1 to 4 a note with
+any item is rejected there (`docs location "<name>" has no local files to check for
+symlinks`); `None.` still passes.
 
 With the default settings and `docs.location: repo`:
 
@@ -70,15 +77,18 @@ With the default settings and `docs.location: repo`:
 | `docs/diagram.png` | rejected: not `.md` |
 | `README.md`, `work/notes.md` | rejected: not under `docs/` and not the start-here note or decision log |
 | `/home/example/docs/notes.md`, `../docs/x.md`, `~/docs/x.md` | rejected: not a relative path of plain names |
-| `Docs/Architecture.md`, `DOCS/start-here.md` | accepted: case is ignored, same docs |
+| `Docs/Architecture.md`, `DOCS/start-here.md` | accepted, printed as `docs/architecture.md`, `docs/start-here.md` (spelling on disk) |
 | `docs/Handoffs/ACME-13.md`, `DOCS/handoffs/ACME-13.md` with `docs.handoffs: docs/handoffs` (or any non-repo location) | rejected: the hand-off folder, whatever the case |
-| `docs/notes.md` that is a symlink to `src/app.ts` or to `work/handoffs/ACME-13.md` | rejected: its resolved path is not a shared doc |
+| `docs/notes.md` that is a symlink, to anything (code, a hand-off note, a missing file, itself, another doc) | rejected: symlink below the docs root |
+| `docs/linked/x.md` where `docs/linked` is a symlink to a folder | rejected: symlink below the docs root |
+| any accepted path, when the main checkout is reached through a symlink | accepted: the root is resolved once and trusted |
 
 The rejection line names the path and the allow-list, and nothing is written for any
 item of that note:
 
 ```text
-write-docs: <note>: Docs to update: "src/orders/api.ts" is not a shared doc (allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/); nothing written
+write-docs: <note>: Docs to update: "src/orders/api.ts" is not a shared doc (not on the allow-list; allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/, with no symlink below the docs root); nothing written
+write-docs: <note>: Docs to update: "docs/notes.md" is not a shared doc ("docs/notes.md" is a symlink; allowed: ...); nothing written
 ```
 
 ## Sections passed on, not applied
@@ -108,7 +118,7 @@ Update the architecture doc for the new search parameter.
 
 ```text
 write-docs: work/handoffs/ACME-12.md: Docs to update: not an item or "None.": "Update the architecture doc for the new search parameter."
-write-docs: work/handoffs/ACME-12.md: Docs to update: "/home/example/docs/notes.md" is not a shared doc (allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/); nothing written
+write-docs: work/handoffs/ACME-12.md: Docs to update: "/home/example/docs/notes.md" is not a shared doc (not on the allow-list; allowed: docs/start-here.md, docs/decisions.md, or a .md file under docs/ outside work/handoffs/, with no symlink below the docs root); nothing written
 ```
 
 A note whose sections are missing, renamed or out of order is rejected by the validator

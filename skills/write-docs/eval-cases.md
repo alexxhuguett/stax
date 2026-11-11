@@ -120,24 +120,31 @@ Rejected (exit 1, one "is not a shared doc" line, nothing written), each on its 
 
 Both are also rejected, by the same line, with no `docs.handoffs` set and
 `docs.location: vault` (default hand-off folder `docs/handoffs`). In that location even
-`docs/architecture.md` is rejected, with the "no local files to resolve links in" line,
-because no link can be checked there.
+`docs/architecture.md` is rejected, with the "no local files to check for symlinks"
+line, because no link can be checked there.
 
-With `docs/link-code.md` a symlink to `src/orders/api.ts`, and `docs/link-note.md` a
-symlink to `docs/handoffs/ACME-13.md`, each of these is rejected on its own:
+## Case 3c: symlinks below the docs root
 
-```markdown
-## Docs to update
-- `docs/link-code.md`: describe the handler.
-```
+Same setup as 3b. Each of these exists under `docs/` and is named on its own as the
+only item (``- `<path>`: change.``). Each is rejected with one line saying the path
+"is a symlink", exit 1, and no `write note` at all:
 
-```markdown
-## Docs to update
-- `docs/link-note.md`: update the note.
-```
+| Item | What `docs/...` is |
+|---|---|
+| `docs/dangling-code.md` | symlink to `../src/orders/new.ts`, which does not exist |
+| `docs/dangling-note.md` | symlink to `handoffs/ACME-99.md`, which does not exist |
+| `docs/dangling-out.md` | symlink to `/tmp/example-outside.md`, which does not exist |
+| `docs/linked/x.md` | `docs/linked` is a symlink to the folder `../src` |
+| `docs/loop.md` | symlink to itself |
+| `docs/alias.md` | symlink to `architecture.md`, an existing doc |
 
-Still accepted (exit 0, two items): `docs/architecture.md` and a not-yet-existing
-`docs/api/orders.md`.
+Symlinked docs root: open the same repo through a symlink to its folder (the main
+checkout path is the link). `docs/architecture.md` and a new `docs/api/orders.md` are
+accepted, exit 0.
+
+One spelling per doc: a note naming `Docs/Architecture.md` and then
+`docs/architecture.md` prints both items with `"doc": "docs/architecture.md"`, so the
+doc gets one write.
 
 ## Case 4: no active run (guard)
 

@@ -86,9 +86,12 @@ Set `NOTE` to the hand-off note's path and `ID` to the ticket id, then run the b
 uses the plugin's own hand-off validator (the one the "no finish without evidence" hook
 uses), then reads `## Docs to update` by the grammar and the doc allow-list in
 `handoff-input.md`, using the docs settings from the Settings block. Every path
-comparison ignores letter case, and with `docs.location: repo` each path is also checked
-after resolving symlinks under `MAIN`, so neither a case variant nor a link can reach a
-hand-off note or code on a case-insensitive disk.
+comparison ignores letter case. With `docs.location: repo`, the main checkout is resolved
+once with realpath and trusted; below it, every existing part of the path is checked with
+lstat and any symlink (dangling or not) is rejected, so no link can steer a write at code,
+a hand-off note or a file outside the checkout. Printed paths use the spelling on disk,
+and items naming one doc in different letter cases print the same path, so it gets one
+write.
 
 <!-- cc:begin -->
 ```sh
@@ -113,28 +116,43 @@ const PATH = new RegExp(`^${SEG}(?:/${SEG})*\\.md$`);
 const lc = (x) => x.toLowerCase();
 const under = (p, dir) => lc(p).startsWith(lc(dir) + "/");
 const placed = (p) => PATH.test(p) && !under(p, handoffs) && (lc(p) === lc(startHere) || lc(p) === lc(decisions) || under(p, docsPath));
-const real = (abs) => { let head = abs; const rest = []; while (!fs.existsSync(head)) { rest.unshift(path.basename(head)); head = path.dirname(head); } return path.join(fs.realpathSync.native(head), ...rest); };
 const top = location === "repo" ? fs.realpathSync.native(main) : null;
-const inside = (abs, dir) => { const r = path.relative(lc(dir), lc(abs)); return r !== "" && !r.startsWith("..") && !path.isAbsolute(r); };
-const resolved = (p) => {
-  const r = real(path.join(top, p));
-  const rel = path.relative(lc(top), lc(r)).split(path.sep).join("/");
-  if (rel.startsWith("..") || path.isAbsolute(rel) || !placed(rel)) return false;
-  return !inside(r, real(path.join(top, handoffs)));
+const walk = (p) => {
+  let cur = top, gone = false; const names = [];
+  for (const seg of p.split("/")) {
+    if (!gone) {
+      let entries;
+      try { entries = fs.readdirSync(cur); } catch { return { error: "a part of it is not a folder" }; }
+      const name = entries.find((e) => e === seg) ?? entries.find((e) => lc(e) === lc(seg));
+      if (name === undefined) gone = true;
+      else {
+        cur = path.join(cur, name);
+        if (fs.lstatSync(cur).isSymbolicLink()) return { error: `"${names.concat(name).join("/")}" is a symlink` };
+        names.push(name); continue;
+      }
+    }
+    names.push(seg);
+  }
+  return { doc: names.join("/") };
 };
-const isDoc = (p) => placed(p) && (top === null || resolved(p));
-const items = []; const bad = [];
+const items = []; const bad = []; const seen = new Map();
 const ITEM = /^- `([^`]+)`[:,] (\S.*)$/;
+const reject = (p, why) => bad.push(`Docs to update: "${p}" is not a shared doc (${why}; allowed: ${startHere}, ${decisions}, or a .md file under ${docsPath}/ outside ${handoffs}/, with no symlink below the docs root); nothing written`);
 for (const l of lines) {
   const m = ITEM.exec(l);
   if (m) {
-    if (isDoc(m[1])) items.push({ doc: m[1], change: m[2] });
-    else bad.push(`Docs to update: "${m[1]}" is not a shared doc (allowed: ${startHere}, ${decisions}, or a .md file under ${docsPath}/ outside ${handoffs}/); nothing written`);
+    if (!placed(m[1])) { reject(m[1], "not on the allow-list"); continue; }
+    if (top === null) { items.push({ doc: m[1], change: m[2] }); continue; }
+    const w = walk(m[1]);
+    if (w.error) { reject(m[1], w.error); continue; }
+    const doc = seen.get(lc(w.doc)) ?? w.doc;
+    seen.set(lc(doc), doc);
+    items.push({ doc, change: m[2] });
   } else if (/^  \S/.test(l) && items.length) items[items.length - 1].change += " " + l.trim();
   else bad.push(`Docs to update: not an item or "None.": ${JSON.stringify(l)}`);
 }
 if (bad.length) fail(bad);
-if (top === null && items.length) fail([`docs location "${location}" has no local files to resolve links in, so no item can be checked; nothing written`]);
+if (top === null && items.length) fail([`docs location "${location}" has no local files to check for symlinks, so no item can be checked; nothing written`]);
 console.log(JSON.stringify(items, null, 2));
 ' "$NOTE" "$ID" "${CLAUDE_PLUGIN_ROOT}" "$DOCS_PATH" "$START_HERE" "$DECISIONS" "$HANDOFFS" "$DOCS_LOCATION" "$MAIN"
 ```
