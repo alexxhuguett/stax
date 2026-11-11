@@ -40,9 +40,10 @@ describe('repo-limits: allowed', () => {
     const deps = makeDeps({ files: { [DOMAIN_FILE]: null } });
     assert.equal(handle(bash('npm test && git status'), deps).decision, 'allow');
   });
-  test('an unparsable command with only allowed repos is left to always-stop (which asks)', () => {
-    assert.equal(decide('(git push https://github.com/example-org/app main)').decision, 'allow');
-    assert.equal(decide('gh repo clone example-org/lib && [[ -d lib ]]').decision, 'allow');
+  // Flipped in round 4 (owner decision 2026-11-11, accepted shapes): contains git or gh outside the shapes, so it blocks.
+  test('an unparsable command with only allowed repos blocks (accepted shapes)', () => {
+    assert.equal(decide('(git push https://github.com/example-org/app main)').decision, 'block');
+    assert.equal(decide('gh repo clone example-org/lib && [[ -d lib ]]').decision, 'block');
   });
   test('words that only look like paths are not repos', () => {
     assert.equal(decide('cp -R src/a dist/b && chmod -R u+w dist').decision, 'allow');
@@ -372,19 +373,31 @@ describe('repo-limits: network git/gh whose target is not proven blocks', () => 
       assert.match(decide(c).reason, REWRITE, c);
     }
   });
-  const stillAllowed = [
+  // Flipped in round 4 (owner decision 2026-11-11, accepted shapes): contains git or gh outside the shapes, so it blocks.
+  const nowBlocked = [
     ['an implicit remote on the list, in an unparsable command', '(git push)'],
     ['an implicit remote on the list, before [[ ]]', 'git push && [[ -d x ]]'],
     ['a local git command in an unparsable command', '(git status)'],
-    ['an unparsable command with no git or gh', '[[ -d dist ]] && npm test'],
     ['eval of a literal local command', 'eval "git status"'],
     ['eval of a literal push to an allowed origin', 'eval git push'],
-    ['xargs into a non-git command', 'git ls-files | xargs wc -l'],
-    ['gh commands with no repo', 'gh auth status && gh api user'],
+    ['a pipe after git', 'git ls-files | xargs wc -l'],
     ['a literal pipe into a shell, allowed target', `echo 'git fetch origin' | sh`],
     ['an export with a variable value before a push', 'export PATH="$PATH:/opt/bin" && git push'],
     ['a loop over files with a variable argument', 'for f in a b; do git add "$f"; done && git push'],
     ['a variable argument to a local git command', 'git add "$FILE" && git commit -m "$MSG"'],
+  ];
+  for (const [name, command] of nowBlocked) {
+    test(`blocked (accepted shapes): ${name}`, () => {
+      const r = decide(command);
+      assert.equal(r.decision, 'block', `${command}\n${r.reason}`);
+      assert.match(r.reason, /not one of the accepted shapes/);
+    });
+  }
+  const stillAllowed = [
+    ['an unparsable command with no git or gh', '[[ -d dist ]] && npm test'],
+    ['gh commands with no repo', 'gh auth status && gh api user'],
+    ['xargs into a non-git command', 'ls src | xargs wc -l'],
+    ['literal paths and a literal message', 'git add src/a.mjs && git commit -m "Fix the parser"'],
   ];
   for (const [name, command] of stillAllowed) {
     test(`still allowed: ${name}`, () => {
