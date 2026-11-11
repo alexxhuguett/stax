@@ -87,8 +87,11 @@ uses the plugin's own hand-off validator (the one the "no finish without evidenc
 uses), then reads `## Docs to update` by the grammar and the doc allow-list in
 `handoff-input.md`, using the docs settings from the Settings block. Every path
 comparison ignores letter case. With `docs.location: repo`, the main checkout is resolved
-once with realpath and trusted; below it, every existing part of the path is checked with
-lstat and any symlink (dangling or not) is rejected, so no link can steer a write at code,
+once with realpath, and so is the docs folder `docs.path` when it exists; both are
+trusted, even when `docs.path` is itself a symlink. Below the docs folder (for a path
+under it) or below the main checkout (for a start-here note or decision log outside it),
+every existing part of the path is checked with lstat and any symlink (dangling or not)
+is rejected, so no link can steer a write at code,
 a hand-off note or a file outside the checkout. Printed paths use the spelling on disk,
 and items naming one doc in different letter cases print the same path, so it gets one
 write.
@@ -117,9 +120,13 @@ const lc = (x) => x.toLowerCase();
 const under = (p, dir) => lc(p).startsWith(lc(dir) + "/");
 const placed = (p) => PATH.test(p) && !under(p, handoffs) && (lc(p) === lc(startHere) || lc(p) === lc(decisions) || under(p, docsPath));
 const top = location === "repo" ? fs.realpathSync.native(main) : null;
+const docsRoot = (() => { if (top === null) return null; try { return fs.realpathSync.native(path.join(top, docsPath)); } catch { return null; } })();
 const walk = (p) => {
-  let cur = top, gone = false; const names = [];
-  for (const seg of p.split("/")) {
+  let base = top, prefix = [], segs = p.split("/");
+  const n = docsPath.split("/").length;
+  if (docsRoot !== null && under(p, docsPath)) { base = docsRoot; prefix = docsPath.split("/"); segs = segs.slice(n); }
+  let cur = base, gone = false; const names = [];
+  for (const seg of segs) {
     if (!gone) {
       let entries;
       try { entries = fs.readdirSync(cur); } catch { return { error: "a part of it is not a folder" }; }
@@ -127,13 +134,13 @@ const walk = (p) => {
       if (name === undefined) gone = true;
       else {
         cur = path.join(cur, name);
-        if (fs.lstatSync(cur).isSymbolicLink()) return { error: `"${names.concat(name).join("/")}" is a symlink` };
+        if (fs.lstatSync(cur).isSymbolicLink()) return { error: `"${prefix.concat(names, name).join("/")}" is a symlink` };
         names.push(name); continue;
       }
     }
     names.push(seg);
   }
-  return { doc: names.join("/") };
+  return { doc: prefix.concat(names).join("/") };
 };
 const items = []; const bad = []; const seen = new Map();
 const ITEM = /^- `([^`]+)`[:,] (\S.*)$/;

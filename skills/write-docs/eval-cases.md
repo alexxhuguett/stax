@@ -138,9 +138,12 @@ only item (``- `<path>`: change.``). Each is rejected with one line saying the p
 | `docs/loop.md` | symlink to itself |
 | `docs/alias.md` | symlink to `architecture.md`, an existing doc |
 
-Symlinked docs root: open the same repo through a symlink to its folder (the main
-checkout path is the link). `docs/architecture.md` and a new `docs/api/orders.md` are
-accepted, exit 0.
+Symlinked docs root, two ways, each giving the same result: (1) open the same repo
+through a symlink to its folder (the main checkout path is the link); (2) make `docs`
+in the checkout a symlink to a real folder elsewhere that holds the same files and
+links. In both, `docs/architecture.md` and a new `docs/api/orders.md` are accepted,
+exit 0, and every symlink in the table above, now below the linked `docs/`, is still
+rejected.
 
 One spelling per doc: a note naming `Docs/Architecture.md` and then
 `docs/architecture.md` prints both items with `"doc": "docs/architecture.md"`, so the

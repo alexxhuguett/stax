@@ -51,14 +51,16 @@ is rejected.
    start-here note, decision log, hand-off folder). On a case-insensitive disk
    `docs/Handoffs/ACME-13.md` *is* `docs/handoffs/ACME-13.md`, so a case-sensitive test
    would let a note overwrite another worker's note.
-5. **No symlink below the docs root** (`docs.location: repo`). The docs root is the
-   main checkout; it may itself be a symlink, and it is resolved once with realpath and
-   trusted. Below it, each existing part of the path (every folder, and the file when
-   it exists) is checked with lstat. Any symlink is rejected, whether its target exists,
-   is missing (dangling), points to itself, or is a folder or an existing doc. Parts that
-   don't exist yet are new and are created by the write. Without this rule, a link under
-   `docs/` could make the write create or overwrite code, a hand-off note, or a file
-   outside the checkout.
+5. **No symlink below the docs root** (`docs.location: repo`). The trusted roots are the
+   configured docs folder `docs.path` and, for a start-here note or decision log set
+   outside it, the main checkout. Each may itself be a symlink (for example `docs/`
+   linking to a synced folder); it is resolved once with realpath and trusted. Below
+   that root, each existing part of the path (every folder, and the file when it
+   exists) is checked with lstat. Any symlink is rejected, whether its target exists,
+   is missing (dangling), points to itself, or is a folder or an existing doc. Parts
+   that don't exist yet are new and are created by the write. Without this rule, a link
+   under `docs/` could make the write create or overwrite code, a hand-off note, or a
+   file outside the checkout.
 6. **One spelling per doc.** An accepted path is printed with the spelling found on
    disk for its existing parts. Items naming the same doc in different letter cases
    print the first item's spelling, so the doc gets exactly one write.
@@ -81,7 +83,7 @@ With the default settings and `docs.location: repo`:
 | `docs/Handoffs/ACME-13.md`, `DOCS/handoffs/ACME-13.md` with `docs.handoffs: docs/handoffs` (or any non-repo location) | rejected: the hand-off folder, whatever the case |
 | `docs/notes.md` that is a symlink, to anything (code, a hand-off note, a missing file, itself, another doc) | rejected: symlink below the docs root |
 | `docs/linked/x.md` where `docs/linked` is a symlink to a folder | rejected: symlink below the docs root |
-| any accepted path, when the main checkout is reached through a symlink | accepted: the root is resolved once and trusted |
+| any accepted path, when `docs/` itself (or the main checkout) is a symlink to a real folder | accepted: the root is resolved once and trusted |
 
 The rejection line names the path and the allow-list, and nothing is written for any
 item of that note:
