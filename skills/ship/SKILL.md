@@ -55,16 +55,16 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
 
 ## Steps
 
-1. **Check the argument.** Pass the argument text, unchanged, on stdin:
+1. **Check the argument.** Pass it unchanged as one single-quoted word, never a heredoc:
 <!-- cc:begin -->
    ```sh
-   SHIP args <<'STAX_SHIP_ARGS_END'
-   $ARGUMENTS
-   STAX_SHIP_ARGS_END
+   SHIP args '$ARGUMENTS'
    ```
 <!-- cc:end -->
-   Exit 2: print its usage line and stop before any other command, so a stray word
-   (`main`, `--force`, a version) never starts a release.
+   Go on only when it exits 0 **and** prints exactly `args: ok`. Any other result
+   (exit 2, a shell error from a quote, any other exit code or output) stops before
+   any other command: print `usage: /ax:ship` (no arguments) and stop, so a stray word
+   never starts a release.
 2. **Context.** Load the `tickets` skill and run its context steps (it stops outside a
    project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy` and `RUN`, and find `CHECK`.
 3. **Pin the commit** ([commands.md](commands.md), step 3). Fetch, read `C` and `P`.
@@ -88,8 +88,10 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
         stray files, folders, lock files);
       - an unreadable or missing ticket, or a `parent` naming no ticket;
       - a cycle, a root with no children, no tickets at all;
-      - a heading starting with "children" (any case or level) that is not exactly
-        `## Children`, a second one, or one out of place;
+      - a heading (setext and indented ones too) whose text, normalised (NFKC, emphasis,
+        Unicode spaces, zero-width and look-alike letters), starts with "children" and
+        is not exactly `## Children`; a second one, or one out of place;
+      - a tickets folder that can't be listed;
       - a `## Children` line outside the grammar below, with its line number;
       - exit 2.
 
