@@ -529,3 +529,78 @@ test('T53: an unlistable tickets folder blocks with a named message, no stack tr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// T53 round 2 (evidence T53/853d8f0, item 1; extra round 3 granted as
+// "decided-for-you T53-dfy"). Each probe cleared with the listed child missing.
+const ROUND2 = [
+  ['lone CR before a heading', 'see notes\r## Children\rC2'],
+  ['lone-CR setext', 'text\r\rChildren\r---\rC2'],
+  ['setext in a blockquote', '> Children\n> ---\n> C2'],
+  ['setext === in a blockquote', '> Children\n> ===\n> C2'],
+  ['setext in a blockquote, no spaces', '>Children\n>---\n>C2'],
+  ['setext in a list in a blockquote', '> - Children\n>   ---\n> C2'],
+  ['setext in a blockquote in a list', '- > Children\n  > ---\n  > C2'],
+  ['title heading mid-body', '# P1: Children\nC2'],
+  ['bare title repeated mid-body', '# P1\nC2'],
+];
+
+test('T53 round 2: each verdict probe blocks on the parent, on a merged child and through JSON', () => {
+  for (const [name, extra] of ROUND2) {
+    const onParent = g([P1(extra), kid('C1', 'merged', 'P1')]);
+    assert.equal(onParent.clear, false, `parent: ${name}`);
+    const onChild = g([P1(''), kid('C1', 'merged', 'P1'), E1(extra.replace(/C2/g, 'X1').replace(/P1/g, 'E1'))]);
+    assert.equal(onChild.clear, false, `child: ${name}`);
+    const cli = run(['gates', '--from', '-'], JSON.stringify([P1(extra), kid('C1', 'merged', 'P1')]));
+    assert.equal(cli.status, 1, `json: ${name}`);
+    assert.doesNotMatch(cli.stdout, /gates: clear/, `json: ${name}`);
+  }
+});
+
+test('T53 rule 1: any line terminator other than LF or CRLF blocks and names the ticket', () => {
+  for (const [name, ch] of [['CR', '\r'], ['U+2028', ' '], ['U+2029', ' '], ['NEL', '\u0085'], ['VT', '\v'], ['FF', '\f']]) {
+    const r = g([P1(`x${ch}## Children${ch}C2`), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, false, name);
+    assert.match(r.problems.join('\n'), /unreadable ticket test: item 0: line \d+: a line terminator other than LF or CRLF/, name);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-eol-'));
+  const write = (o) => fs.writeFileSync(path.join(dir, `${o.id}.md`), `---\nid: ${o.id}\ntitle: x\nstate: ${o.state}\n${o.parent ? `parent: ${o.parent}\n` : ''}---\n${o.body}`);
+  write(P1(''));
+  write(kid('C1', 'merged', 'P1'));
+  assert.equal(run(['gates', '--tickets', dir]).status, 0, 'LF only is clear');
+  fs.writeFileSync(path.join(dir, 'P1.md'), fs.readFileSync(path.join(dir, 'P1.md'), 'utf8').replace(/\n/g, '\r\n'));
+  assert.equal(run(['gates', '--tickets', dir]).status, 0, 'CRLF is clear');
+  write(P1('see notes\r## Children\rC2'));
+  const r = run(['gates', '--tickets', dir]);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /blocked: unreadable ticket .*P1\.md: line \d+: a line terminator other than LF or CRLF \(\\u\{d\}\)/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('T53 rule 2: a heading-like line in a blockquote or list blocks, even an allowed one', () => {
+  for (const extra of ['> ## Goal', '- ## References', '1. ## Risk', '> > ## Size', '- > ## Owns', '> Goal\n> ---']) {
+    const r = g([P1(extra), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, false, extra);
+    assert.match(r.problems.join('\n'), /P1 line \d+: heading ".*" is not exactly "## Children"/, extra);
+  }
+  for (const ok of ['> a quote\n> more', '- a list item\n- another', '> a quote\n>\n> ---']) {
+    const r = g([P1(ok), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, true, `${ok}: ${r.problems.join('; ')}`);
+  }
+});
+
+test('T53 rule 3: the title heading is accepted only as the first heading, once', () => {
+  assert.equal(g([P1(''), kid('C1', 'merged', 'P1')]).clear, true);
+  const late = { ...P1(''), body: P1('').body.replace('# P1\n\n## Goal\nx\n', '## Goal\nx\n\n# P1: title\n') };
+  const r = g([late, kid('C1', 'merged', 'P1')]);
+  assert.equal(r.clear, false);
+  assert.match(r.problems.join('\n'), /heading "# P1: title" is not exactly "## Children" .*only the first heading, once/);
+  assert.equal(g([P1('# P1: again'), kid('C1', 'merged', 'P1')]).clear, false);
+});
+
+test('T53 rule 4: each allowed heading appears at most once', () => {
+  for (const h of ['## Goal', '## References', '## Scope', '## Done when', '## Milestone log']) {
+    const r = g([P1(`${h}\nC2\n\n${h}\nC3`), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, false, h);
+    assert.match(r.problems.join('\n'), new RegExp(`P1 line \\d+: heading "${h}" repeats line \\d+; each heading appears at most once`), h);
+  }
+});

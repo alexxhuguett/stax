@@ -31,12 +31,17 @@
 //   2. Folder. Every entry in the tickets folder is read. Any entry that is not a regular
 //      file named exactly `<id>.md` (ID_RE, lower-case ".md") blocks and is named: other
 //      extensions, `C2.MD`, lock files, folders, links. A file that does not parse or has
-//      an invalid id, state or parent blocks.
+//      an invalid id, state or parent blocks. Line endings are LF or CRLF only: a file (or
+//      a JSON body) with any other line terminator (a CR not followed by LF, U+2028,
+//      U+2029, NEL, VT or FF) blocks and is named, since Markdown may end a line there.
 //   3. Headings: an allow-list (owner rule, T53 round 1). Every heading-like line of a
 //      ticket must be exactly one heading of the ticket contract (docs/contracts/
-//      tickets.md, "Body"): "# <its id>" or "# <its id>: <ASCII title>", "## Goal",
+//      tickets.md, "Body"): the title "# <its id>" or "# <its id>: <ASCII title>" (only
+//      as the first heading-like line, once), "## Goal",
 //      "## Scope", "## Children", "## Done when", "## Owns", "## Blocked by",
 //      "## Out of scope", "## References", "## Risk", "## Size", "## Milestone log".
+//      Each appears at most once; a repeated one blocks. Only top-level lines can match:
+//      a heading-like line inside a blockquote or list item (any depth) always blocks.
 //      Any other heading-like line blocks and is named, so look-alike letters, invisible
 //      characters, digits for letters and non-ASCII or control characters block by
 //      construction; nothing is normalised or folded. Heading-like is:
@@ -45,8 +50,9 @@
 //      - a line with an HTML heading tag, opening or closing ("<h1>" to "<h6>", any
 //        case, spaces allowed), so a heading split over lines blocks at its tag;
 //      - every line of the paragraph above a setext underline (a line of only "=" or
-//        only "-" with optional spaces): the walk back stops only at a line that is
-//        empty or spaces and tabs, so a line of Unicode spaces is part of the heading.
+//        only "-" with optional spaces, also after ">" and list-mark prefixes): the walk
+//        back stops only at a line that is empty or spaces and tabs once those prefixes
+//        are dropped, so a line of Unicode spaces is part of the heading.
 //      Exactly one "## Children" per ticket that has one, after "## Goal" and before
 //      "## Done when" and "## Milestone log" (when those exist).
 //   4. Unknown is never read as done. Also blocking: a `parent` naming no readable ticket;
@@ -108,22 +114,38 @@ const ATX_LIKE_RE = /^(?:[\s\p{Z}\p{Cf}>\\*+-]|[0-9]{1,9}[.)])*#/u;
 const HTML_HEADING_RE = /<\s*\/?\s*h[1-6]/i;
 const UNDERLINE_RE = /^[\s\p{Z}\p{Cf}]*(?:=+|-+)[\s\p{Z}\p{Cf}]*$/u;
 const BLANK_RE = /^[ \t]*$/;
+// Line terminators other than LF and CRLF (CommonMark ends a line at a lone CR; Unicode at the others).
+export const OTHER_EOL_RE = /\r(?!\n)|[\u2028\u2029\u0085\v\f]/;
+const QUOTE_PREFIX_RE = /^[ \t]*>/;
+const CONTAINER_PREFIX_RE = /^[ \t]*(?:>|[-*+](?=[ \t]|$)|[0-9]{1,9}[.)](?=[ \t]|$))/;
+
+/** A line with every blockquote and list-mark prefix dropped, at any depth. */
+function inner(line, re = CONTAINER_PREFIX_RE) {
+  let l = line;
+  for (let m = re.exec(l); m; m = re.exec(l)) l = l.slice(m[0].length);
+  return l;
+}
+
+/** Whether a line sits in a blockquote or list item (it has a container prefix). */
+function inContainer(line) {
+  return CONTAINER_PREFIX_RE.test(line);
+}
 
 /** The indexes of the heading-like lines of `lines` (rule 3 in the header), in order. */
 export function headingLines(lines) {
   const found = new Set();
+  const content = lines.map((l) => inner(l));
   lines.forEach((l, i) => {
-    if (ATX_LIKE_RE.test(l) || HTML_HEADING_RE.test(l)) found.add(i);
-    if (UNDERLINE_RE.test(l)) {
-      for (let j = i - 1; j >= 0 && !BLANK_RE.test(lines[j]); j--) found.add(j);
+    if (ATX_LIKE_RE.test(l) || ATX_LIKE_RE.test(content[i]) || HTML_HEADING_RE.test(l)) found.add(i);
+    if ([l, inner(l, QUOTE_PREFIX_RE), content[i]].some((x) => UNDERLINE_RE.test(x))) {
+      for (let j = i - 1; j >= 0 && !BLANK_RE.test(lines[j]) && !BLANK_RE.test(content[j]); j--) found.add(j);
     }
   });
   return [...found].sort((a, b) => a - b);
 }
 
-/** Whether a heading line is the ticket's title or one of the contract's headings (not "## Children"). */
-function allowedHeading(line, id) {
-  if (line !== '## Children' && ALLOWED_HEADINGS.includes(line)) return true;
+/** Whether a line has the form of the ticket's title heading. */
+function isTitle(line, id) {
   if (typeof id !== 'string') return false;
   return line === `# ${id}` || (line.startsWith(`# ${id}: `) && /^[\x20-\x7e]+$/.test(line));
 }
@@ -145,11 +167,20 @@ function splitBody(body, bodyLine, id) {
   const first = (re) => lines.findIndex((l) => re.test(l));
   const headingProblems = [];
   const exact = [];
-  for (const i of headingLines(lines)) {
+  const seen = new Map(); // allowed heading -> first line index
+  const heads = headingLines(lines);
+  heads.forEach((i, n) => {
     const l = lines[i];
-    if (l === '## Children') exact.push(i);
-    else if (!allowedHeading(l, id)) headingProblems.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children" or another heading of the ticket contract`);
-  }
+    const at = `line ${bodyLine + i}: heading "${shown(l)}"`;
+    const not = `${at} is not exactly "## Children" or another heading of the ticket contract`;
+    if (inContainer(l)) headingProblems.push(`${not}: it is inside a blockquote or list, and ticket headings are top-level lines`);
+    else if (l === '## Children') exact.push(i);
+    else if (isTitle(l, id)) {
+      if (n !== 0) headingProblems.push(`${not}: the title "# ${id}" is only the first heading, once`);
+    } else if (!ALLOWED_HEADINGS.includes(l)) headingProblems.push(not);
+    else if (seen.has(l)) headingProblems.push(`${at} repeats line ${bodyLine + seen.get(l)}; each heading appears at most once`);
+    else seen.set(l, i);
+  });
   if (exact.length > 1) headingProblems.push(`has ${exact.length} "## Children" headings (lines ${exact.map((i) => bodyLine + i).join(', ')}); a ticket has at most one`);
   let childrenText = null;
   let childrenLine = null;
@@ -219,7 +250,13 @@ export function readFolder(dir) {
     }
     let fm;
     try {
-      fm = parseFrontmatter(fs.readFileSync(where, 'utf8'));
+      const text = fs.readFileSync(where, 'utf8');
+      const eol = otherEol(text);
+      if (eol) {
+        unreadable.push({ where, reason: eol });
+        continue;
+      }
+      fm = parseFrontmatter(text);
     } catch (e) {
       unreadable.push({ where, reason: e.message });
       continue;
@@ -229,6 +266,14 @@ export function readFolder(dir) {
     else tickets.push(ticket(fm.data, fm.body, fm.bodyLine, where));
   }
   return { tickets, unreadable, blockers: [] };
+}
+
+/** Why a ticket text has a line terminator other than LF or CRLF, or null (rule 2). */
+function otherEol(text) {
+  const m = OTHER_EOL_RE.exec(text);
+  if (!m) return null;
+  const line = text.slice(0, m.index).split('\n').length;
+  return `line ${line}: a line terminator other than LF or CRLF (\\u{${m[0].codePointAt(0).toString(16)}}); ticket files use LF line endings only`;
 }
 
 /** The blocker for a tickets folder that can't be listed: named, with the system's reason. */
@@ -249,7 +294,7 @@ export function readJson(text, where) {
   const unreadable = [];
   list.forEach((raw, i) => {
     const w = `${where}: item ${i}`;
-    const why = raw === null || typeof raw !== 'object' ? 'not an object' : problem(raw) ?? (typeof raw.body !== 'string' ? '"body" is not the ticket text' : null);
+    const why = raw === null || typeof raw !== 'object' ? 'not an object' : problem(raw) ?? (typeof raw.body !== 'string' ? '"body" is not the ticket text' : otherEol(raw.body));
     if (why) unreadable.push({ where: w, reason: why });
     else tickets.push(ticket(raw, raw.body, 1, `${where}: ${raw.id}`));
   });

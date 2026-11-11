@@ -83,9 +83,11 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
         stray files, folders, lock files);
       - an unreadable or missing ticket, or a `parent` naming no ticket;
       - a cycle, a root with no children, no tickets at all;
-      - any heading-like line (`#` after spaces or marks, `<h1>`-`<h6>`, setext) that is
-        not exactly a heading of the ticket contract; a second `## Children`, or one out
-        of place;
+      - any heading-like line (`#` after spaces or marks, `<h1>`-`<h6>`, setext, also in
+        a quote or list) that is not exactly a top-level heading of the ticket contract;
+        a title that is not the first heading; any heading twice; `## Children` out of
+        place;
+      - a line ending other than LF or CRLF (lone CR, U+2028, U+2029, NEL, VT, FF);
       - a tickets folder that can't be listed;
       - a `## Children` line outside the grammar below, with its line number;
       - exit 2.
