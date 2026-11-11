@@ -32,7 +32,7 @@ export function git(cwd, ...args) {
 
 /** Runs git and returns { status, stdout, stderr } instead of throwing. */
 export function gitRun(cwd, ...args) {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: ENV });
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: ENV, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 

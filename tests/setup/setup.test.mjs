@@ -108,6 +108,20 @@ test('a failure with no summary line is still refused', withWorld((w) => {
   assert.equal(w.remoteHas('dev'), false);
 }));
 
+test('a large check output is not cut off before the refusal line', withWorld((w) => {
+  assert.equal(w.setup().status, 0);
+  w.setCheck(w.repo, [
+    "process.stdout.write(('x'.repeat(199) + '\\n').repeat(10000));",
+    "process.stdout.write('tests: 1 file(s), FAILED\\ncheck: FAILED\\n', () => process.exit(1));",
+    '',
+  ].join('\n'));
+  const r = w.push(w.repo, 'HEAD:refs/heads/dev');
+  assert.notEqual(r.status, 0);
+  assert.equal((r.stderr.match(/x{199}\n/g) || []).length, 10000);
+  assert.match(r.stderr, /pre-push: push refused: node scripts\/check\.mjs failed at step tests\./);
+  assert.equal(w.remoteHas('dev'), false);
+}));
+
 test('the hook fails closed when scripts/check.mjs is missing', withWorld((w) => {
   assert.equal(w.setup().status, 0);
   git(w.repo, 'rm', '-q', 'scripts/check.mjs');

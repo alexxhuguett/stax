@@ -23,15 +23,28 @@ import { fileURLToPath } from 'node:url';
 const HOOKS_PATH = 'scripts/git-hooks';
 const USAGE = 'usage: node scripts/setup.mjs [--check]\n';
 
+// Synchronous, complete writes, so nothing is lost when process.exit follows on a pipe.
+function writeAll(fd, text) {
+  const buf = Buffer.from(text);
+  let off = 0;
+  while (off < buf.length) {
+    try {
+      off += fs.writeSync(fd, buf, off);
+    } catch (err) {
+      if (err.code !== 'EAGAIN') throw err;
+    }
+  }
+}
+
 function fail(message, code = 1) {
-  process.stderr.write(`setup: ${message}\n`);
+  writeAll(2, `setup: ${message}\n`);
   process.exit(code);
 }
 
 function parseArgs(argv) {
   if (argv.length === 0) return { check: false };
   if (argv.length === 1 && argv[0] === '--check') return { check: true };
-  process.stderr.write(`setup: unexpected argument(s): ${argv.map((a) => JSON.stringify(a)).join(' ')}\n${USAGE}`);
+  writeAll(2, `setup: unexpected argument(s): ${argv.map((a) => JSON.stringify(a)).join(' ')}\n${USAGE}`);
   process.exit(2);
 }
 
@@ -79,10 +92,10 @@ function main() {
     if (effective !== HOOKS_PATH) problems.push(`core.hooksPath is ${effective === null ? 'not set' : `"${effective}"`}, expected "${HOOKS_PATH}"`);
     if (!hookOk) problems.push(`${hook} is missing or not executable`);
     if (problems.length === 0) {
-      process.stdout.write(`setup: installed: core.hooksPath is "${HOOKS_PATH}" and the pre-push hook is executable\n`);
+      writeAll(1, `setup: installed: core.hooksPath is "${HOOKS_PATH}" and the pre-push hook is executable\n`);
       process.exit(0);
     }
-    process.stdout.write(`setup: not installed: ${problems.join('; ')}. Run: node scripts/setup.mjs\n`);
+    writeAll(1, `setup: not installed: ${problems.join('; ')}. Run: node scripts/setup.mjs\n`);
     process.exit(1);
   }
 
@@ -92,21 +105,21 @@ function main() {
   }
 
   if (local === HOOKS_PATH) {
-    process.stdout.write(`setup: already installed: core.hooksPath is "${HOOKS_PATH}"; nothing changed\n`);
+    writeAll(1, `setup: already installed: core.hooksPath is "${HOOKS_PATH}"; nothing changed\n`);
   } else {
     git(root, ['config', '--local', 'core.hooksPath', HOOKS_PATH]);
-    process.stdout.write(`setup: set core.hooksPath to "${HOOKS_PATH}" for this clone and its linked worktrees\n`);
+    writeAll(1, `setup: set core.hooksPath to "${HOOKS_PATH}" for this clone and its linked worktrees\n`);
     // Hooks in the default folder stop running once core.hooksPath is set.
     const common = path.resolve(root, git(root, ['rev-parse', '--git-common-dir']));
     const oldHooks = path.join(common, 'hooks');
     const ignored = fs.existsSync(oldHooks) ? fs.readdirSync(oldHooks).filter((n) => !n.endsWith('.sample')) : [];
-    if (ignored.length > 0) process.stdout.write(`setup: note: these hooks in ${oldHooks} no longer run: ${ignored.join(', ')}\n`);
+    if (ignored.length > 0) writeAll(1, `setup: note: these hooks in ${oldHooks} no longer run: ${ignored.join(', ')}\n`);
   }
 
   if (git(root, ['config', '--get', 'core.hooksPath'], { allowFail: true }) !== HOOKS_PATH) {
     fail(`core.hooksPath is overridden for this worktree (git config --show-origin --get core.hooksPath shows where); remove that override`);
   }
-  process.stdout.write('setup: pushes now run node scripts/check.mjs first and are refused if it fails\n');
+  writeAll(1, 'setup: pushes now run node scripts/check.mjs first and are refused if it fails\n');
 }
 
 try {
