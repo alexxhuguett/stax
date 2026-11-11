@@ -26,8 +26,8 @@ again on your own, since two workers on one ticket overwrite each other.
 The coordinator relaunches you on a ticket that already has a branch.
 1. `get ID` and read its milestone log, the hand-off note on `BRANCH` if any, and
    `git log origin/INTEGRATION..origin/BRANCH`, so that you continue instead of redoing.
-2. `claim ID BRANCH` (renews the lease for the same holder), then
-   `git fetch origin && git checkout BRANCH && git pull --ff-only`.
+2. `git fetch origin && git checkout BRANCH && git pull --ff-only`. Never claim: the
+   coordinator renewed the claim before relaunching you, and step 1 has checked it.
 3. Continue from the first unfinished step of SKILL.md, steps 6 to 12.
 
 ## Verification fix round

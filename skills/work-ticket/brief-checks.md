@@ -9,12 +9,13 @@ and a proposed fix as the reason, so that the brief is fixed before anyone build
 2. **Every "done when" item is checkable:** a test, a command or a file check, or it
    starts with `Taste item:`. A vague item ("works well", "is robust") can't be passed
    by a verifier, so the ticket fails round after round.
-3. **Parser and validator tickets define their accepted grammar in "done when":** when
-   the ticket builds anything that reads or validates input (a parser, a format reader,
-   a schema or lint rule, a validator), at least one done-when item states what input is
-   accepted (a grammar, an allow-list or an exact set of forms), and everything outside
-   it is rejected. A list of bad cases alone is not enough: the verifier always finds one
-   more case the list missed, and each find costs a full round.
+3. **Tickets that parse or match input state their accepted grammar in "done when":**
+   when the ticket builds anything that reads, validates or matches input (a parser, a
+   format reader, a schema or lint rule, a validator, a command's arguments, a hook that
+   matches commands or paths), at least one done-when item states what input is accepted
+   (a grammar, an allow-list or an exact set of forms), and that anything outside it gets
+   a clear message and no action. A list of bad cases alone is not enough: the verifier
+   always finds one more case the list missed, and each find costs a full round.
 4. **The size fits one session:** `size` is `S`, `M` or `L`. A ticket that plainly
    needs more than one session should have been split; building it anyway leaves it
    half done when the session ends.

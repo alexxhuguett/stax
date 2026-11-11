@@ -1,6 +1,6 @@
 ---
 name: work-ticket
-description: 'Builds one claimed ticket end to end as its worker: brief checks, claim, branch from the latest integration branch, baseline check, tests first, small commits, self-check, rebase, push, hand-off note and a short report. Use when you are the worker agent the coordinator launched for one ticket in its own worktree, including when it sends that ticket back for a fix round, a merge conflict or a resume. Not for a main session, and not for choosing, verifying or merging tickets: it stops unless a ticket is claimed by this worker.'
+description: 'Builds one claimed ticket end to end as its worker: guard, brief checks, branch from the latest integration branch, baseline check, tests first, small commits, self-check, rebase, push, hand-off note and a short report. Use when you are the worker agent the coordinator launched for one ticket in its own worktree, including when it sends that ticket back for a fix round, a merge conflict or a resume. Not for a main session, and not for choosing, verifying or merging tickets: it stops unless a ticket is claimed by this worker.'
 user-invocable: false
 ---
 
@@ -11,17 +11,18 @@ self-check; an independent verifier decides whether it passes.
 
 ## Names used below
 
-- `ID`: the ticket id you were given. `BRANCH`: the branch name the coordinator gave
-  you, else `t/<ID>-<short-slug>` in lowercase (`t/ACME-12-search-box`). It is also your
-  holder and actor for every ticket verb; keep it identical everywhere, otherwise your
-  heartbeats are refused as coming from someone else.
+- `ID` and `BRANCH`: the ticket id and the branch (`t/<id>-<slug>`, for example
+  `t/ACME-12-search-box`) named in your launch brief. The coordinator has already
+  claimed the ticket with `BRANCH` as holder. Never make up either one: without both,
+  step 1 stops. `BRANCH` is also your actor for every ticket write, otherwise your
+  writes and heartbeats are refused as coming from someone else.
 - `INTEGRATION`: `branches.integration` in the project settings (default `dev`).
 - `MAIN`: the main checkout,
   `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`.
 - Project settings: `.stax/config.yml` in the repo, else
   `<claude config dir>/stax/projects/<project>.yml`; a key that is not set has the default
   from the settings contract. Read them once at step 1, so that later steps never guess.
-- Ticket verbs (`get`, `claim`, `heartbeat`, `log milestone`, `set state`, `link PR`),
+- Ticket verbs (`get`, `heartbeat`, `log milestone`, `set state`, `link PR`),
   docs verbs (`write note`) and code host verbs (`open PR`) go through the `tickets`
   skill and the project's adapter. A verb with no mapping: stop and report, never
   improvise a tracker call.
@@ -50,17 +51,17 @@ self-check; an independent verifier decides whether it passes.
 
 ## Steps
 
-1. **Guard: a claimed ticket held by you.** This skill only runs as the worker of one
-   ticket, so that a session that loaded it by mistake changes nothing. You need `ID`
-   and `BRANCH` from the coordinator; then `get ID`. If the ticket is `approved` and
-   ready, `claim ID BRANCH` and `get ID` again. Go on only if it is a child ticket,
-   `state: in progress` and `claimed_by` equals `BRANCH`. Otherwise (no `ID`, ticket
-   not found, claim refused, another holder, any other state) stop, change nothing and
-   tell the user, naming what was missing:
+1. **Guard: only check, never claim.** This skill runs only as the worker of a ticket
+   the coordinator claimed for you, so that a session that loaded it by mistake changes
+   nothing. Stop if the launch brief does not name both `ID` and `BRANCH`. Otherwise
+   `get ID` (read only) and go on only if all three hold: it has a `parent` (a child
+   ticket), `state` is `in progress`, and `claimed_by` equals `BRANCH`. In every other
+   case (ticket not found, `approved` and unclaimed, another holder, any other state)
+   stop: write nothing, claim nothing, and tell the user, naming what was missing:
    "work-ticket runs only as the worker of a claimed ticket; nothing was changed.
    To build tickets, start a run with `/ax:build <parent ticket>`; <!-- cc -->
    to see a ticket's state and holder, use `/ax:status <ticket>`." <!-- cc -->
-   Never edit the ticket to force a claim.
+   Never claim or edit the ticket to get past this step: claims belong to the coordinator.
 2. **Read the brief** returned by `get ID`. Read the project's agent instructions file
    (for example `CLAUDE.md` or `AGENTS.md`), its start-here note (`read start-here`; if
    the project has none, the reading order the instructions file gives) and every
@@ -136,7 +137,7 @@ this session.
 
 Ticket `ACME-12`, holder `t/ACME-12-search-box`, integration branch `dev`:
 ```text
-get ACME-12 -> approved; claim ACME-12 t/ACME-12-search-box; get -> in progress, yours
+get ACME-12 -> child ticket, in progress, claimed_by t/ACME-12-search-box: go on
 brief checks pass (2 done-when items, 1 taste)
 git fetch origin && git checkout -b t/ACME-12-search-box origin/dev
 baseline: doctor pass, formal checks pass
