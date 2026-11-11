@@ -29,6 +29,12 @@
 //       accepted grant covers that round, or when the evidence can't be read as the run
 //       folder's evidence/ (checkEvidenceRoot, ticketVerdicts). Malformed grant lines are
 //       reported on stderr.
+//   node scripts/evidence.mjs record <ticket> <verifying|verified|failed> --round <n>
+//       --commit <full sha> --run-log <run-log.md> [--note <text>]
+//       Appends one verification record in the fixed form (RECORD_LINE_RE) under the run
+//       log's lock and prints it; refuses (exit 1) a round lower than the ticket's current
+//       count. The first such record is the cut-over: after it the gate counts only these
+//       records, and any other line naming the ticket with a verification word refuses it.
 // Exit 2: bad usage.
 
 import fs from 'node:fs';
@@ -36,6 +42,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFrontmatter } from './lib/frontmatter.mjs';
 import { scrub, loadDomainPatterns, defaultDeps as scrubDeps } from './scrub.mjs';
+import { withLock } from './tickets-plain.mjs';
 
 export const SECTIONS = ['Header', 'Done when', 'Formal checks', 'Tampering check', 'Not verified', 'For the owner'];
 export const SUMMARY_MAX_LINES = 15;
@@ -135,13 +142,15 @@ function ownerRule(line) {
  * id or a grant overlapping an earlier one grants nothing and is listed in `malformed`
  * with its line number and the first rule it breaks. `mentions` lists the other decision
  * lines that talk about a grant or an extra round in free text: they grant nothing either.
- * @returns {{ byTicket: Map<string, Array<{id, kind, a, b, line}>>, malformed: Array<{line, ticket, message}>, mentions: Array<{line, text}> }}
+ * `lines` holds the number of every checked grant line, accepted or not.
+ * @returns {{ byTicket: Map<string, Array<{id, kind, a, b, line}>>, malformed: Array<{line, ticket, message}>, mentions: Array<{line, text}>, lines: Set<number> }}
  */
 export function readGrants(text) {
   const byTicket = new Map();
   const dfySeen = new Set();
   const malformed = [];
   const mentions = [];
+  const lines = new Set();
   String(text).split(/\r?\n/).forEach((raw, i) => {
     const no = i + 1;
     if (raw.trim() === '' || raw.startsWith('#') || raw.startsWith('  ')) return;
@@ -156,6 +165,7 @@ export function readGrants(text) {
       return;
     }
     const ticket = r.ticket ?? (ev ? ev[3] : '-');
+    lines.add(no);
     if (r.rule) {
       malformed.push({ line: no, ticket, message: r.rule, text: raw });
       return;
@@ -183,7 +193,7 @@ export function readGrants(text) {
     have.push({ ...grant, line: no });
     byTicket.set(ticket, have);
   });
-  return { byTicket, malformed, mentions };
+  return { byTicket, malformed, mentions, lines };
 }
 
 /** Run-log lines about a ticket that grant nothing: malformed grant lines and free text. */
@@ -301,16 +311,57 @@ export function allVerdicts(evidenceDir) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// ---- Verification records (T56) ----
+
 /**
- * The verifications of a ticket the run log records, in the contract's grammar and the
- * forms this repo's own run log used: `verifying <T> round <n> ...`, `verifying <T> ...`,
- * several tickets in one verifying line (`verifying T24 round 3, T06 round 3`), a
- * `...; verifying <T> [round <n>]` segment of another line (`built <T> commit <sha>;
- * verifying <T> round 2`), `verified <T> <pass|fail> [...] round <n>`, `verified <T> PASS
- * on <sha>` and `failed <T> round <n> ...`. A record with no round number still says at
- * least one verification happened.
+ * The one record form, written only by `evidence.mjs record`:
+ * `<ts> verification <ticket> <verifying|verified|failed> round <n> commit <full sha>[; <note>]`.
+ */
+export const RECORD_LINE_RE = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) verification (\S+) (verifying|verified|failed) round ([1-9][0-9]*) commit ([0-9a-f]{40})(?:; (\S.*))?$/;
+export const RECORD_EVENTS = ['verifying', 'verified', 'failed'];
+// After the cut-over, a line naming a ticket with one of these words, case-insensitive,
+// that is not a record (nor a grant line) refuses that ticket: verif*, fail*, pass, round,
+// verdict (each also with any ending, which only refuses more).
+export const VERIFICATION_WORD_RE = /\b(?:verif|fail|pass|round|verdict)/i;
+// A line whose event is "verification" is a record attempt: if it is not the exact form,
+// it refuses the tickets it names even before the cut-over.
+const VERIFICATION_EVENT_RE = /^\S+\s+verification(?:\s|$)/i;
+// Historical reading: a round written as "round <n>", never "fix round <n>".
+const ROUND_RE = /(?<!\bfix\s+)\bround\s+([1-9][0-9]*)\b/i;
+const VERIFY_WORD_RE = /\b(verifying|verified|failed)\b/gi;
+
+/** The record a line holds in the fixed form, or null. */
+export function parseRecord(line) {
+  const m = RECORD_LINE_RE.exec(line);
+  if (!m || !TICKET_RE.test(m[2]) || !Number.isSafeInteger(Number(m[4]))) return null;
+  return { ticket: m[2], event: m[3], round: Number(m[4]), commit: m[5], note: m[6] };
+}
+
+/** Matches a line that names the ticket id as a word (any case, which only refuses more). */
+const namesTicket = (ticket) => new RegExp(`(?<![A-Za-z0-9_.-])${escapeRe(ticket)}(?![A-Za-z0-9_-])`, 'i');
+
+/**
+ * The verifications of a ticket the run log records.
  *
- * `verifications` lists each verification once, in run-log order (T56): a `verifying` record
+ * The **cut-over** is the log's first fixed-form record (`parseRecord`), of any ticket. From
+ * it on, only fixed-form records count, each exactly as written. Any other line after it
+ * that names the ticket together with a verification word (VERIFICATION_WORD_RE), and any
+ * other ticket's record that names it, is listed in `stray`, and the gate refuses the
+ * ticket: an unknown line never lowers the count. Grant lines (readGrants) are not stray.
+ * A line whose event is `verification` but that is not the exact form is stray wherever
+ * it is.
+ *
+ * Before the cut-over, the historical forms are read: every `verifying`, `verified` or
+ * `failed` word in a line (any case; the line's event, a `; ...` segment or free text)
+ * starts a phrase that ends at the next `;`, `(` or verification word. A `verifying`
+ * phrase records every ticket it names (`verifying T20 T22`, `verifying T24 round 3, T06
+ * round 3`), with the round written right after it. A `verified`/`failed` phrase records
+ * each comma-separated item that starts with the ticket (`verified T2 PASS round 2, T1
+ * FAIL round 3`), with the round written anywhere in the item as `round <n>` but never
+ * `fix round <n>`. A `failed` item with no round is a verification too, except a merge
+ * check or conflict (`failed T36 merge check fails`, `failed T1 merge conflict rebasing ...`, merge-ticket). Names inside parentheses record nothing.
+ *
+ * `verifications` lists each verification once, in run-log order: a `verifying` record
  * opens one; the next `verified`/`failed` record of the ticket closes it and is the same
  * verification (it gives the round when the opening line had none). A numbered record of a
  * round already listed is that verification again (a restart keeps its round). Every other
@@ -318,13 +369,19 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * (fails safe). An unnumbered verification is at least one round above every verification
  * before it, and at least the first round of every accepted grant of the ticket written
  * before it (`atLeast`), so the count can never be lower than the verifications that happened.
- * @returns {{ rounds: Map<number, number>, unknown: number[], verifications: Array<{ line, round: number|null, atLeast: number }> }}
- *   round -> first line; lines with no round; each verification
+ * @returns {{ rounds: Map<number, number>, unknown: number[], verifications: Array<{ line, round: number|null, atLeast: number }>, cutover: number|null, stray: Array<{ line, text }> }}
+ *   round -> first line; lines with no round; each verification; the cut-over line; stray lines
  */
 export function runLogRounds(runLogText, ticket) {
   const rounds = new Map();
   const unknown = [];
   const records = [];
+  const stray = [];
+  const lines = String(runLogText).split(/\r?\n/);
+  const cut = lines.findIndex((l) => parseRecord(l) !== null);
+  const cutover = cut === -1 ? null : cut + 1;
+  const grants = readGrants(runLogText);
+  const names = namesTicket(ticket);
   const word = new RegExp(`(?:^|[\\s,])${escapeRe(ticket)}(?=$|[\\s,;(])`, 'g');
   const add = (n, no, opens = false) => {
     records.push({ line: no, round: n, opens });
@@ -335,43 +392,46 @@ export function runLogRounds(runLogText, ticket) {
     for (const m of text.matchAll(word)) {
       const after = text.slice(m.index + m[0].length);
       // "<T> round <n>", or the build skill's "<T> verifier launched, round <n> on <sha>".
-      const r = /^(?:\s+(?:fresh\s+)?verifier launched,?)?\s+round ([1-9][0-9]*)\b/.exec(after);
+      const r = /^(?:\s+(?:fresh\s+)?verifier launched,?)?\s+round ([1-9][0-9]*)\b/i.exec(after);
       add(r ? Number(r[1]) : null, no, true);
     }
   };
-  String(runLogText).split(/\r?\n/).forEach((raw, i) => {
-    const no = i + 1;
-    if (raw.startsWith('  ') || raw.startsWith('#')) return;
-    const ev = EVENT_RE.exec(raw);
-    if (!ev) return;
-    const [first, ...rest] = `${ev[3]} ${ev[4] ?? ''}`.split(';');
-    // A verified or failed record, as the line's event or as a "; verified <T> ..." /
-    // "; failed <T> round <n> ..." segment of another line (T56 round 2: real line
-    // "verified T22 PASS round 2; verified T06 FAIL round 1").
-    const closing = (kind, tkt, detail) => {
-      if (tkt.replace(/,$/, '') !== ticket) return;
-      if (kind === 'verified') {
-        const r = /\bround ([1-9][0-9]*)\b/.exec(detail);
-        add(r ? Number(r[1]) : null, no);
-      } else {
-        const r = /^round ([1-9][0-9]*)\b/.exec(detail);
-        if (r) add(Number(r[1]), no);
-      }
-    };
-    const detail = (ev[4] ?? '').split(';')[0];
-    if (ev[2] === 'verifying') verifyingText(first, no);
-    else if (ev[2] === 'verified' || ev[2] === 'failed') closing(ev[2], ev[3], detail);
-    for (const seg of rest) {
-      const v = /^\s*verifying\s+(.*)$/.exec(seg);
-      if (v) {
-        verifyingText(v[1], no);
-        continue;
-      }
-      const c = /^\s*(verified|failed)\s+(\S+)\s*(.*)$/.exec(seg);
-      if (c) closing(c[1], c[2], c[3]);
+  const closingText = (kind, text, no) => {
+    for (const item of text.split(',')) {
+      const t = item.trim();
+      const first = t.split(/\s+/)[0];
+      if (first.replace(/[:.!]+$/, '') !== ticket) continue;
+      const rest = t.slice(first.length).trim();
+      const r = ROUND_RE.exec(rest);
+      if (r) add(Number(r[1]), no);
+      else if (kind === 'verified' || !/^merge (?:check|conflict)\b/i.test(rest)) add(null, no);
     }
+  };
+  lines.forEach((raw, i) => {
+    const no = i + 1;
+    const rec = parseRecord(raw);
+    if (rec) {
+      if (rec.ticket === ticket) add(rec.round, no, rec.event === 'verifying');
+      else if (names.test(raw)) stray.push({ line: no, text: raw });
+      return;
+    }
+    const after = cutover !== null && no > cutover;
+    const attempt = VERIFICATION_EVENT_RE.test(raw);
+    if ((after || attempt) && !grants.lines.has(no) && names.test(raw) && (attempt || VERIFICATION_WORD_RE.test(raw))) {
+      stray.push({ line: no, text: raw });
+      return;
+    }
+    if (after || raw.startsWith('  ') || raw.startsWith('#') || !EVENT_RE.test(raw)) return;
+    const hits = [...raw.matchAll(VERIFY_WORD_RE)];
+    hits.forEach((h, k) => {
+      const start = h.index + h[0].length;
+      const ends = [raw.length, k + 1 < hits.length ? hits[k + 1].index : raw.length, raw.indexOf(';', start), raw.indexOf('(', start)].filter((e) => e >= start);
+      const text = raw.slice(start, Math.min(...ends));
+      if (h[1].toLowerCase() === 'verifying') verifyingText(text, no);
+      else closingText(h[1].toLowerCase(), text, no);
+    });
   });
-  return { rounds, unknown, verifications: verificationsOf(records, readGrants(runLogText).byTicket.get(ticket) ?? []) };
+  return { rounds, unknown, verifications: verificationsOf(records, grants.byTicket.get(ticket) ?? []), cutover, stray };
 }
 
 /** Groups a ticket's records into verifications and gives each the round it is at least. */
@@ -554,6 +614,11 @@ export function nextRound(ticket, runLogText, evidenceDir, runLogPath) {
   checkEvidenceRoot(evidenceDir, runLogPath);
   const grants = readGrants(runLogText);
   const log = runLogRounds(runLogText, ticket);
+  if (log.stray.length) {
+    const s = log.stray[0];
+    const since = log.cutover !== null && s.line > log.cutover ? `from the cut-over (line ${log.cutover}, the first fixed-form record) on, only records written by "evidence.mjs record" count` : 'a "verification" line must be the exact form written by "evidence.mjs record"';
+    throw new Error(`${path.basename(runLogPath ?? 'run-log.md')} line ${s.line} names ${ticket} with a verification word but is not a verification record (${clip(s.text, 120)}); ${since}, so this line can't be counted and the gate can't tell the round. Ask the owner how to settle it.`);
+  }
   const { verdicts } = ticketVerdicts(evidenceDir, ticket);
   const firstRecord = Math.min(...log.rounds.values(), ...log.unknown);
   if (verdicts.length === 0 && Number.isFinite(firstRecord)) {
@@ -568,6 +633,54 @@ export function nextRound(ticket, runLogText, evidenceDir, runLogPath) {
   const grant = grantFor(grants, ticket, round);
   if (!grant) return { ok: false, ...out };
   return { ok: true, grant, grantedBy: citation(grant), ...out };
+}
+
+/** Thrown for bad `record` input (exit 2), as opposed to a refusal (exit 1). */
+export class RecordUsageError extends Error {}
+
+/** The fixed-form record line for the given fields, after checking each one. */
+export function recordLine({ ticket, event, round, commit, note }, now = new Date()) {
+  const bad = (m) => {
+    throw new RecordUsageError(m);
+  };
+  if (typeof ticket !== 'string' || !TICKET_RE.test(ticket)) bad(`"${ticket}" is not a ticket id (letters, digits, ".", "_", "-")`);
+  if (!RECORD_EVENTS.includes(event)) bad(`"${event}" is not a record event; use ${RECORD_EVENTS.join(', ')}`);
+  if (typeof round !== 'string' || !/^[1-9][0-9]*$/.test(round) || !Number.isSafeInteger(Number(round))) bad(`--round "${round}" is not a positive whole number`);
+  if (typeof commit !== 'string' || !SHA_RE.test(commit)) bad(`--commit "${commit}" is not a full 40-character lowercase SHA; use the output of git rev-parse <commit>`);
+  if (note !== undefined && (!/^\S[^\r\n]*$/.test(note) || note.trim() === '')) bad('--note must be one line of text that starts with a non-space character');
+  const line = `${now.toISOString().slice(0, 16)}Z verification ${ticket} ${event} round ${Number(round)} commit ${commit}${note === undefined ? '' : `; ${note.trimEnd()}`}`;
+  if (!parseRecord(line)) bad(`the record would not be in the fixed form: ${line}`);
+  return line;
+}
+
+/** The round count the run log records for a ticket: never lowered by an unknown record. */
+export function recordedCount(runLogText, ticket) {
+  const log = runLogRounds(runLogText, ticket);
+  return Math.max(0, ...log.rounds.keys(), ...log.verifications.map((v) => v.atLeast));
+}
+
+/**
+ * Appends one fixed-form verification record to the run log under its lock
+ * (<run-log>.lock, the tickets script's lock rules), after refusing a round lower than the
+ * ticket's current count. Returns the line written.
+ */
+export function appendRecord(runLogPath, fields, { now = new Date() } = {}) {
+  const line = recordLine(fields, now);
+  const dir = path.dirname(path.resolve(runLogPath));
+  return withLock(dir, path.basename(runLogPath), 'evidence-record', () => {
+    let text;
+    try {
+      text = fs.readFileSync(runLogPath, 'utf8');
+    } catch (err) {
+      throw new Error(`cannot read the run log ${runLogPath}: ${err.message}`);
+    }
+    const count = recordedCount(text, fields.ticket);
+    if (Number(fields.round) < count) {
+      throw new Error(`round ${Number(fields.round)} is lower than ${fields.ticket}'s current count (round ${count}) in ${runLogPath}; a record never lowers the count. Nothing written.`);
+    }
+    fs.appendFileSync(runLogPath, `${text === '' || text.endsWith('\n') ? '' : '\n'}${line}\n`);
+    return line;
+  });
 }
 
 /** <run folder>/evidence/<ticket>/<sha>/, after checking the ticket id and the SHA. */
@@ -932,7 +1045,8 @@ const USAGE = `usage:
   node scripts/evidence.mjs create --run-folder <dir> --ticket <id> --commit <full sha> [--replace]
   node scripts/evidence.mjs validate <verdict.md> [--run-log <run-log.md>] [--evidence <run folder>/evidence]
   node scripts/evidence.mjs finish <bundle folder>
-  node scripts/evidence.mjs rounds <ticket> --run-log <run-log.md> --evidence <run folder>/evidence`;
+  node scripts/evidence.mjs rounds <ticket> --run-log <run-log.md> --evidence <run folder>/evidence
+  node scripts/evidence.mjs record <ticket> <verifying|verified|failed> --round <n> --commit <full sha> --run-log <run-log.md> [--note <text>]`;
 
 function usage(message) {
   process.stderr.write(`evidence: ${message}\n${USAGE}\n`);
@@ -1027,6 +1141,18 @@ function main(argv) {
     }
     process.stdout.write(`round: ${r.round}\n`);
     if (r.grantedBy) process.stdout.write(`granted_by: "${r.grantedBy}"\n`);
+  } else if (cmd === 'record') {
+    const { positional, opts } = parseOptions(rest, ['--round', '--commit', '--run-log', '--note']);
+    if (positional.length !== 2) usage('record takes a ticket id and an event (verifying, verified or failed)');
+    for (const k of ['round', 'commit', 'run-log']) if (!opts[k]) usage(`--${k} is required`);
+    let line;
+    try {
+      line = appendRecord(opts['run-log'], { ticket: positional[0], event: positional[1], round: opts.round, commit: opts.commit, note: opts.note });
+    } catch (err) {
+      if (err instanceof RecordUsageError) usage(err.message);
+      fail(`refused: ${err.message}`);
+    }
+    process.stdout.write(`${line}\n`);
   } else if (cmd === 'finish') {
     if (rest.length !== 1) usage('finish takes one bundle folder');
     let result;

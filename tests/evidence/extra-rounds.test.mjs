@@ -912,3 +912,236 @@ test('T56: every segment form of the real run log is read as written', () => {
   assert.deepEqual(ev('T36'), [[7, null], [9, 4]], '"; verifying T36", and "workers: T36" is not a record');
   assert.deepEqual(ev('T49'), [[8, 2]]);
 });
+
+// ---- T56 fix round 2: historical lines (before the cut-over), one test per round-2 probe ----
+// Each probe: rounds 1 and 2 have verdicts, the line under test records round 3 (or 4, 5),
+// and that round's bundle is lost. Probe ids are the verdict's (evidence/T56/b4dc8eb...).
+
+const LOST_ROUND = /refused: the run log records round (\d+) of T1 \(line (\d+)\), but the evidence has no verdict for that round/;
+const lost = (stderr) => LOST_ROUND.exec(stderr)?.slice(1, 3);
+const B12 = [1, 2];
+
+test('T56 probes F1, F1b: a "failed T1" with no round, as a line or a segment, counts', () => {
+  for (const line of ['2026-11-11T10:40Z failed T1 on 3333333: done-when 1 fails', '2026-11-11T10:40Z merged T2 on dev; failed T1 on 3333333: done-when 1 fails']) {
+    const r = gate(t1Run([V1, V2, G1, line], B12), 'T1');
+    assert.equal(r.status, 1, line);
+    assert.deepEqual(unnumbered(r.stderr), ['4', '3'], `${line}\n${r.stderr}`);
+  }
+});
+
+test('T56 probes F2, F2b: a "failed" round not right after the ticket is read', () => {
+  for (const line of ['2026-11-11T10:40Z failed T1 on 3333333 round 3: done-when 1', '2026-11-11T10:40Z failed T1 FAIL round 3 on 3333333']) {
+    const r = gate(t1Run([V1, V2, G1, line], B12), 'T1');
+    assert.equal(r.status, 1, line);
+    assert.deepEqual(lost(r.stderr), ['3', '4'], `${line}\n${r.stderr}`);
+  }
+});
+
+test('T56 probe F3: "...; verifying" naming no ticket, then an unnumbered "failed T1", counts', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:35Z built T1 fix round 2 commit 3333333; verifying', '2026-11-11T10:40Z failed T1 on 3333333: done-when 1'], B12), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['5', '3'], r.stderr);
+});
+
+test('T56 probe F4: "verifying T1" closed by an unnumbered "failed T1" is one verification, refused', () => {
+  const r = gate(t1Run([V1, V2, G1, '2026-11-11T10:35Z verifying T1', '2026-11-11T10:40Z failed T1 on 3333333: done-when 1'], B12), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['4', '3'], r.stderr);
+});
+
+test('T56 probe F5: a merge check "failed T1 merge check ..." is not a verification', () => {
+  for (const line of ['2026-11-11T10:25Z failed T1 merge check fails: lint', '2026-11-11T10:25Z failed T1 merge conflict rebasing 1234567 onto 89abcde: src/x.ts']) {
+    const r = gate(t1Run([V1, V2, line], B12), 'T1');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /refused: T1 round 3 has no accepted grant/, line);
+  }
+});
+
+test('T56 probe F6: in an owner range, a round recorded only as an unnumbered "failed" counts', () => {
+  const OG = '2026-11-11T10:45Z decision T1 owner-grant: g1; rounds 4-5; owner said yes';
+  const V3 = '2026-11-11T10:40Z verified T1 FAIL round 3 on 3333333';
+  const r = gate(t1Run([V1, V2, G1, V3, OG, '2026-11-11T10:50Z failed T1 on 4444444: done-when 2'], [1, 2, 3]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['6', '4'], r.stderr);
+});
+
+test('T56 probes S1 to S7: segments, multi-ticket lines, capitals and parentheses are records', () => {
+  const numbered = [
+    ['S1', '2026-11-11T10:40Z merged T2 on dev; failed T1 round 3 on 3333333: done-when 1'],
+    ['S3', '2026-11-11T10:40Z verified T2 PASS round 2, T1 FAIL round 3 on 3333333'],
+    ['S3b', '2026-11-11T10:40Z verified T2, T1 FAIL round 3 on 3333333'],
+    ['S4', '2026-11-11T10:40Z merged T3; verified T2 PASS round 1; verified T1 FAIL round 3 on 3333333'],
+    ['S5', '2026-11-11T10:40Z merged T2;Verified T1 FAIL round 3 on 3333333'],
+    ['S6', '2026-11-11T10:40Z merged T2 (then verified T1 FAIL round 3 on 3333333)'],
+  ];
+  for (const [id, line] of numbered) {
+    const r = gate(t1Run([V1, V2, G1, line], B12), 'T1');
+    assert.equal(r.status, 1, id);
+    assert.deepEqual(lost(r.stderr), ['3', '4'], `${id}\n${r.stderr}`);
+  }
+  const s2 = gate(t1Run([V1, V2, G1, '2026-11-11T10:40Z merged T2; verified T1 FAIL on 3333333'], B12), 'T1');
+  assert.deepEqual(unnumbered(s2.stderr), ['4', '3'], `S2\n${s2.stderr}`);
+  // S7 (fails safe): free text "; verified T1 by hand" counts as one more verification.
+  const s7 = gate(t1Run([V1, '2026-11-11T10:25Z signal T2 note; verified T1 by hand earlier'], [1]), 'T1');
+  assert.equal(s7.status, 1, s7.stdout);
+  assert.deepEqual(unnumbered(s7.stderr), ['2', '2'], s7.stderr);
+});
+
+test('T56 probes M1, M2: "fix round <n>" is never read as the verification\'s round', () => {
+  for (const line of ['2026-11-11T10:40Z verified T1 FAIL after fix round 1 on 3333333', '2026-11-11T10:40Z merged T2; verified T1 FAIL after fix round 2 on 3333333']) {
+    const r = gate(t1Run([V1, V2, G1, line], B12), 'T1');
+    assert.equal(r.status, 1, line);
+    assert.deepEqual(unnumbered(r.stderr), ['4', '3'], `${line}\n${r.stderr}`);
+  }
+});
+
+test('T56 probe G2: an owner range used by segment records, the unnumbered round 5 lost, is refused', () => {
+  const OG = '2026-11-11T10:45Z decision T1 owner-grant: g1; rounds 4-5; owner said yes';
+  const V3 = '2026-11-11T10:40Z verified T1 FAIL round 3 on 3333333';
+  const r = gate(t1Run([V1, V2, G1, V3, OG, '2026-11-11T10:50Z merged T2; verified T1 FAIL round 4 on 4444444', '2026-11-11T10:55Z merged T3; verified T1 FAIL on 5555555'], [1, 2, 3, { round: 4, granted_by: '"owner T1-g1"' }]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(unnumbered(r.stderr), ['7', '5'], r.stderr);
+});
+
+test('T56: a ticket named inside another ticket\'s free text is not a record of it', () => {
+  // "follow-up T55 blocks T40" in a verified line of T49 records nothing for T40.
+  const log = '2026-11-11T22:08Z verified T49 PASS round 3 on eb0f989 (follow-up T55 blocks T40)\n2026-11-11T22:09Z verified T49 PASS round 3; blocks T40, verified by hand\n';
+  assert.deepEqual(runLogRounds(log, 'T40').verifications, []);
+});
+
+// ---- T56 fix round 2: the record command and the cut-over ----
+
+const C1 = sha('a');
+const recordCmd = (run, args) => spawnSync(process.execPath, [SCRIPT, 'record', ...args, '--run-log', path.join(run, 'run-log.md')], { encoding: 'utf8' });
+const readLog = (run) => fs.readFileSync(path.join(run, 'run-log.md'), 'utf8');
+const TS = '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z';
+
+test('record: appends exactly one fixed-form line and prints it', () => {
+  const run = runFolder('2026-11-11T09:00Z approved T1 something', [], { record: false });
+  let r = recordCmd(run, ['T1', 'verifying', '--round', '1', '--commit', C1]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`^${TS} verification T1 verifying round 1 commit ${C1}\\n$`));
+  // The log had no final newline; the record starts on its own line.
+  assert.equal(readLog(run), `2026-11-11T09:00Z approved T1 something\n${r.stdout}`);
+  r = recordCmd(run, ['T1', 'failed', '--round', '1', '--commit', C1, '--note', 'done-when 2 fails open']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, new RegExp(`^${TS} verification T1 failed round 1 commit ${C1}; done-when 2 fails open\\n$`));
+  assert.equal(readLog(run).split('\n').length, 4);
+  // The gate reads both as one verification of round 1.
+  fs.mkdirSync(path.join(run, 'evidence', 'T1', C1), { recursive: true });
+  fs.writeFileSync(path.join(run, 'evidence', 'T1', C1, 'verdict.md'), verdict('T1', 1).replace(/^commit: .*$/m, `commit: "${C1}"`));
+  const g = gate(run, 'T1');
+  assert.equal(g.status, 0, g.stderr);
+  assert.equal(g.stdout, 'round: 2\n');
+});
+
+test('record: refuses a round lower than the current count, from numbered and unnumbered records', () => {
+  for (const [log, count] of [[[V1, V2], 2], [[V1, '2026-11-11T10:20Z verifying T1'], 2], [[V1, V2, G1, '2026-11-11T10:40Z failed T1 on 3333333: x'], 3]]) {
+    const run = t1Run(log, []);
+    const before = readLog(run);
+    const low = recordCmd(run, ['T1', 'verifying', '--round', String(count - 1), '--commit', C1]);
+    assert.equal(low.status, 1, log.join('\n'));
+    assert.match(low.stderr, new RegExp(`round ${count - 1} is lower than T1's current count \\(round ${count}\\)`));
+    assert.equal(readLog(run), before, 'nothing written');
+    for (const ok of [count, count + 1]) {
+      const r = recordCmd(run, ['T1', 'verifying', '--round', String(ok), '--commit', C1]);
+      assert.equal(r.status, 0, `${ok}: ${r.stderr}`);
+    }
+  }
+});
+
+test('record: bad input is refused and writes nothing', () => {
+  const run = t1Run([V1], []);
+  const before = readLog(run);
+  for (const args of [
+    ['T1', 'passed', '--round', '1', '--commit', C1],
+    ['T1', 'verifying', '--round', '0', '--commit', C1],
+    ['T1', 'verifying', '--round', '1.5', '--commit', C1],
+    ['T1', 'verifying', '--round', '2', '--commit', 'abc1234'],
+    ['T1', 'verifying', '--round', '2', '--commit', C1, '--note', 'two\nlines'],
+    ['T1', 'verifying', '--round', '2', '--commit', C1, '--note', ' '],
+    ['T 1', 'verifying', '--round', '2', '--commit', C1],
+    ['T1', 'verifying', '--commit', C1],
+    ['T1', '--round', '2', '--commit', C1],
+  ]) {
+    const r = recordCmd(run, args);
+    assert.equal(r.status, 2, args.join(' '));
+    assert.equal(r.stdout, '', args.join(' '));
+  }
+  assert.equal(spawnSync(process.execPath, [SCRIPT, 'record', 'T1', 'verifying', '--round', '2', '--commit', C1], { encoding: 'utf8' }).status, 2, 'no --run-log');
+  const missing = spawnSync(process.execPath, [SCRIPT, 'record', 'T1', 'verifying', '--round', '2', '--commit', C1, '--run-log', path.join(tmp(), 'run-log.md')], { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /cannot read the run log/);
+  assert.equal(readLog(run), before);
+});
+
+test('record: takes the run log\'s lock and refuses while another writer holds it', () => {
+  const run = t1Run([V1], []);
+  const lock = path.join(run, 'run-log.md.lock');
+  fs.writeFileSync(lock, `someone ${new Date().toISOString().slice(0, 19)}Z\n`);
+  const r = recordCmd(run, ['T1', 'verifying', '--round', '2', '--commit', C1]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /lock busy/);
+  assert.equal(readLog(run), `${V1}\n`);
+  assert.ok(fs.existsSync(lock), 'another writer\'s lock is left alone');
+  fs.rmSync(lock);
+  assert.equal(recordCmd(run, ['T1', 'verifying', '--round', '2', '--commit', C1]).status, 0);
+  assert.equal(fs.existsSync(lock), false, 'its own lock is removed');
+});
+
+const REC = (event, round, note) => `2026-11-12T01:00Z verification T1 ${event} round ${round} commit ${sha(String(round))}${note ? `; ${note}` : ''}`;
+
+test('cut-over: before the first fixed-form record, historical lines count as before', () => {
+  // V1 is historical and counted; the fixed records count exactly.
+  const lines = [V1, REC('verifying', 2), REC('failed', 2, 'done-when 1 fails open'), G1];
+  let r = gate(t1Run(lines, [1, 2]), 'T1');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'round: 3\ngranted_by: "decided-for-you T1-dfy"\n', 'the grant line after the cut-over is not a stray line');
+  r = gate(t1Run(lines, [2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /records round 1 of T1 \(line 1\)/);
+  // A historical free-text line before the cut-over does not refuse.
+  r = gate(t1Run(['2026-11-11T10:00Z started T1 fix round 1', V1, REC('verified', 2)], [1, 2]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /refused: T1 round 3 has no accepted grant/);
+});
+
+test('cut-over: after it, any other line naming the ticket with a verification word refuses, naming the line', () => {
+  const head = [V1, REC('verifying', 2), REC('verified', 2)];
+  for (const line of [
+    '2026-11-12T02:00Z verified T1 FAIL round 3 on 3333333',
+    '2026-11-12T02:00Z started T1 fix round 2',
+    '2026-11-12T02:00Z built t1 commit 3333333; Verifying',
+    '2026-11-12T02:00Z merged T2; T1 passes',
+    '2026-11-12T02:00Z decision T1 verdict lost',
+    '2026-11-12T02:00Z decision T1: failure noted',
+    '# T1 round 3 notes',
+    '  T1 verified by hand',
+    `2026-11-12T02:00Z verification T1 verified round 3 commit ${sha('3').slice(0, 7)}`,
+    `2026-11-12T02:00Z verification T1 verified round three commit ${sha('3')}`,
+    `2026-11-12T02:00Z verification T2 verified round 1 commit ${sha('3')}; T1 failed too`,
+  ]) {
+    const r = gate(t1Run([...head, line], [1, 2]), 'T1');
+    assert.equal(r.status, 1, line);
+    assert.match(r.stderr, /refused: run-log\.md line 4 names T1 with a verification word but is not a verification record/, `${line}\n${r.stderr}`);
+  }
+  // Lines that name the ticket without a verification word, or another ticket only, are fine.
+  for (const line of ['2026-11-12T02:00Z merged T1 as abc1234', '2026-11-12T02:00Z verified T10 FAIL round 1', '2026-11-12T02:00Z approved T1-x round gate']) {
+    const r = gate(t1Run([...head, line], [1, 2]), 'T1');
+    assert.equal(r.status, 1, line);
+    assert.match(r.stderr, /refused: T1 round 3 has no accepted grant/, `${line}\n${r.stderr}`);
+  }
+});
+
+test('cut-over: a malformed "verification" line refuses its ticket even before any fixed record', () => {
+  const r = gate(t1Run([V1, `2026-11-12T02:00Z verification T1 verifying round 2 commit ${sha('2').slice(0, 7)}`], [1]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /run-log\.md line 2 names T1 with a verification word but is not a verification record/);
+});
+
+test('cut-over: records count exactly, a lost bundle of a recorded round is refused', () => {
+  const r = gate(t1Run([REC('verifying', 1), REC('verified', 1), REC('verifying', 2), REC('failed', 2)], [1]), 'T1');
+  assert.equal(r.status, 1, r.stdout);
+  assert.deepEqual(lost(r.stderr), ['2', '3']);
+  assert.deepEqual(runLogRounds([REC('verifying', 1), REC('verified', 1)].join('\n'), 'T1').verifications.map((v) => [v.line, v.round]), [[1, 1]]);
+});
