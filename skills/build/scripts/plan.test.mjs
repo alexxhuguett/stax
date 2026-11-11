@@ -47,7 +47,7 @@ test('arguments on the command line instead of stdin are refused', () => {
 const T = (o) => ({ wave: 1, owns: [], blocked_by: [], parent: 'P', state: 'approved', ...o });
 const NOW = Date.UTC(2026, 10, 11, 12, 0, 0);
 
-test('running comes from heartbeats; free slots never count a claimed ticket without one', () => {
+test('a claimed ticket keeps its slot without a heartbeat; it is only flagged', () => {
   const tickets = [
     { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
     T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:55Z', owns: ['a/'] }),
@@ -56,14 +56,42 @@ test('running comes from heartbeats; free slots never count a claimed ticket wit
     T({ id: 'D', owns: ['b/x'] }),
     T({ id: 'E', owns: ['e/'] }),
     T({ id: 'F', owns: ['f/'] }),
-    T({ id: 'G', owns: ['g/'], parent: 'OTHER' }),
   ];
-  const r = slots(tickets.filter((t) => t.id !== 'G'), { parent: 'P', limit: 2, nowMs: NOW });
+  const r = slots(tickets, { parent: 'P', limit: 4, nowMs: NOW });
   assert.deepEqual(r.running, ['A']);
   assert.deepEqual(r.claimed_not_running.map((n) => [n.id, n.why]), [['B', 'no heartbeat for 30 min'], ['C', 'no heartbeat recorded']]);
+  assert.deepEqual(r.slot_holders, ['A', 'B', 'C']);
   assert.equal(r.free_slots, 1);
   assert.deepEqual(r.start, ['E']);
   assert.deepEqual(r.skipped.map((s) => s.id), ['D', 'F']);
+});
+
+test('a quiet live worker at 11 minutes still holds its slot', () => {
+  const tickets = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:49Z', owns: ['a/'] }),
+    T({ id: 'B', owns: ['b/'] }),
+  ];
+  const r = slots(tickets, { parent: 'P', limit: 1, nowMs: NOW });
+  assert.deepEqual(r.running, []);
+  assert.deepEqual(r.claimed_not_running.map((n) => [n.id, n.why]), [['A', 'no heartbeat for 11 min']]);
+  assert.equal(r.free_slots, 0);
+  assert.deepEqual(r.start, []);
+  assert.match(r.skipped[0].reason, /no free slot \(1 of 1 in use\)/);
+});
+
+test('a paused ticket holds a slot; verifying and blocked ones do not', () => {
+  const tickets = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'paused', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T09:00Z', owns: ['a/'] }),
+    T({ id: 'V', state: 'verifying', claimed_by: 't/V-v', heartbeat_at: '2026-11-11T09:00Z', owns: ['v/'] }),
+    T({ id: 'K', state: 'blocked', claimed_by: 't/K-k', heartbeat_at: '2026-11-11T09:00Z', owns: ['k/'] }),
+    T({ id: 'B', owns: ['b/'] }),
+  ];
+  const r = slots(tickets, { parent: 'P', limit: 2, nowMs: NOW });
+  assert.deepEqual(r.slot_holders, ['A']);
+  assert.equal(r.free_slots, 1);
+  assert.deepEqual(r.start, ['B']);
 });
 
 test('only the parent\'s children start, a blocker must be merged, and a parent id is checked', () => {
