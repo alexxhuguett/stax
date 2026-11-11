@@ -709,3 +709,19 @@ ticket id take work (fails open); keeping atomic claims in one place closes that
 **Why:** CI on `dev` failed 7 times, always from the coordinator's own ticket and docs
 commits ("the real work/tickets plan has no overlap inside any wave"), because `dev` was
 pushed without running the check.
+
+## 2026-11-11: Command hooks check accepted shapes; threat model stated (T14)
+- **Threat model:** the safety hooks catch our own agents' mistakes, not a deliberately
+  malicious agent. Verification checks the hooks against the accepted command shapes (the
+  grammar), not against new evasion techniques beyond it.
+- **Whole-command allow-list:** if a Bash command's raw text contains `git` or `gh`
+  anywhere, the command must match one of a few accepted shapes (simple commands joined
+  only by `&&` or `;`, literal arguments, no env prefixes, wrappers, variables or
+  substitutions in git/gh arguments, no git config or remote changes before a network
+  call; URLs normalised before checking). Anything else containing git/gh is blocked with
+  a message saying how to rewrite it.
+- **The real boundary is server-side:** branch protection or rulesets on main, and scoped
+  credentials per domain (a fine-grained token limited to the allowed repos).
+  `/ax:onboard` documents and helps set this up (follow-up ticket T26).
+**Why:** three rounds showed that interpreting arbitrary shell has no end; accepted
+shapes close the class for our own agents, and the server enforces what hooks can't.
