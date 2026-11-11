@@ -301,5 +301,90 @@ test('a failing tracker stops the view; it is never shown as an empty one', asyn
   const { opts } = fixture();
   await assert.rejects(show('', { ...opts, findReady: "echo 'tracker unreachable' >&2; exit 1" }), /^Error: status: find ready failed: tracker unreachable$/);
   const out = await show('', { ...opts, get: `${opts.get} && test {id} != ACME-16` });
-  assert.ok(out.includes('- ACME-16: could not be read: exit 1'));
+  assert.ok(out.includes('- ACME-16: unreadable, get failed: exit 1'));
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1: cases from the verifier's fixtures (evidence T37, round 1)
+
+test('parent roll-up reads its own Children even when nothing else names it', async () => {
+  const { opts, dir } = fixture();
+  fs.writeFileSync(path.join(dir, 'P2.md'), ticket('P2', { title: '"Parent two"', state: 'in progress', wave: 0, owns: [], blocked_by: [], size: 'M', risk: 'normal', taste: 'false' },
+    { body: '## Children\nWave 1: B1, B2.\n' }));
+  fs.writeFileSync(path.join(dir, 'B1.md'), ticket('B1', child('Blocked child', 'blocked', { wave: 5, parent: 'P2', blocked_reason: '"needs the owner"' })));
+  fs.writeFileSync(path.join(dir, 'B2.md'), ticket('B2', child('Stale worker', 'in progress', { wave: 5, parent: 'P2', ...claim('2026-11-10T09:00Z') })));
+  const out = await show('P2', opts);
+  assert.match(out, /^P2 Parent two \(in progress\): 0 of 2 done, 1 in flight, 1 blocked, 0 left\./);
+  assert.ok(out.includes('- B2 Stale worker: claimed, not running. No heartbeat for 3 h from t/x; restart or release it.'));
+  assert.ok(out.includes('- B1 Blocked child: blocked. needs the owner.'));
+  assert.ok(!out.includes('Needs you: nothing'));
+  assert.ok(out.includes('Counts may be short: with no list verb'));
+});
+
+// A fake adapter: tickets as JSON, ids in `fail` fail to read, anything else unknown is not found.
+function fakeRun(records, fail = {}) {
+  return (cmd) => {
+    if (cmd === 'READY') return { status: 0, stdout: '{"ready":[]}', stderr: '' };
+    const id = cmd.replace(/^GET /, '');
+    if (fail[id]) return { status: 1, stdout: '', stderr: fail[id] };
+    if (!records[id]) return { status: 1, stdout: '', stderr: `${id}: ticket not found` };
+    return { status: 0, stdout: JSON.stringify(records[id]), stderr: '' };
+  };
+}
+const rec = (id, fm, body = '') => ({ frontmatter: { id, title: `J ${id}`, wave: 1, parent: 'JP2', owns: [], blocked_by: [], size: 'S', taste: false, ...fm }, body, milestones: [] });
+const fakeOpts = (records, fail, logLines = []) => {
+  const runFolder = tmp();
+  fs.writeFileSync(path.join(runFolder, 'run-log.md'), logLines.join('\n'));
+  return { now: NOW, get: 'GET {id}', findReady: 'READY', run: fakeRun(records, fail), where: { main: runFolder, run_folder: runFolder, budgets: { per_ticket_usd: null, per_ticket_tokens: null } } };
+};
+
+test('a child the parent names but get cannot read is counted and listed as unreadable', async () => {
+  const records = { JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nWave 8: JA8, JX8.\n'), JA8: rec('JA8', { state: 'approved', wave: 8 }) };
+  const out = await show('JP2', fakeOpts(records, { JX8: 'permission denied reading JX8' }));
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 2 done, 0 in flight, 1 left, 1 unreadable\./);
+  assert.ok(out.includes('Needs you\n- JX8: unreadable, get failed: permission denied reading JX8'));
+});
+
+test('a heartbeat more than 2 minutes in the future is not running, and flagged', async () => {
+  const hb = (ts) => ({ state: 'in progress', claimed_by: 't/w', claimed_at: '2026-11-10T11:00Z', heartbeat_at: ts, lease_until: '2026-11-10T13:00Z' });
+  const records = {
+    JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nA5, A6, A7.\n'),
+    A5: rec('A5', hb('2026-11-10T12:05Z')),
+    A6: rec('A6', hb('2027-11-10T12:00Z')),
+    A7: rec('A7', hb('2026-11-10T12:01:30Z')),
+  };
+  const opts = fakeOpts(records, {}, ['2026-11-10T08:00Z started A5 w', '2026-11-10T08:00Z started A6 w', '2026-11-10T08:00Z started A7 w']);
+  const agents = await show('agents', opts);
+  assert.match(agents, /^Agents at 12:00Z: 1 worker running, 2 claimed, not running,/);
+  assert.ok(agents.includes('- A5 J A5: claimed, not running. Heartbeat in the future (12:05Z), so not a real one (t/w).'));
+  assert.ok(agents.includes('- A6 J A6: claimed, not running. Heartbeat in the future (2027-11-10 12:00Z), so not a real one (t/w).'));
+  assert.ok(agents.includes('- A7 J A7: running (t/w), on it 1 h, heartbeat under 1 min ago.'));
+  const roll = await show('JP2', opts);
+  assert.ok(roll.includes('- A6 J A6: claimed, not running. Heartbeat in the future (2027-11-10 12:00Z), so not a real one from t/w; restart or release it.'));
+  assert.match(await show('A6', opts), /^A6 J A6: in progress, claimed, not running\.\nNeeds you: heartbeat in the future/);
+});
+
+test('a claim with a missing or unreadable heartbeat is claimed, not running', async () => {
+  const records = {
+    JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nJ1, J2, J3.\n'),
+    J1: rec('J1', { state: 'in progress', claimed_by: 't/J1', claimed_at: '2026-11-10T10:00Z' }),
+    J2: rec('J2', { state: 'in progress', claimed_by: 't/J2', claimed_at: '2026-11-10T10:00Z', heartbeat_at: '2026-11-10T11:59:30.000Z' }),
+    J3: rec('J3', { state: 'in progress', claimed_by: null, heartbeat_at: '2026-11-10T11:59Z' }),
+  };
+  const out = await show('JP2', fakeOpts(records));
+  assert.ok(out.includes('- J1 J J1: claimed, not running. No readable heartbeat (missing) from t/J1; restart or release it.'));
+  assert.ok(out.includes('- J2 J J2: claimed, not running. No readable heartbeat ("2026-11-10T11:59:30.000Z") from t/J2; restart or release it.'));
+  assert.ok(out.includes('- J3 J J3: in progress with no claim, so nobody is on it'));
+});
+
+test('decided-for-you near misses in spacing or separators are malformed, never skipped', () => {
+  const text = [
+    '2026-11-11T09:25Z decision A9  decided-for-you: extra-round; -; follow-up -; double space',
+    '2026-11-11T09:26Z decision\tA9 decided-for-you: extra-round; -; follow-up -; tab',
+    '2026-11-11T09:19Z decision A9 DECIDED_FOR_YOU: x',
+    '2026-11-11T09:20Z decision decided-for-you: extra-round; -; follow-up -; no ticket',
+    '2026-11-11T09:21Z decision - the owner chose CSV',
+    '2026-11-11T09:22Z started A9 round 3 (decided for you)',
+  ].join('\n');
+  assert.deepEqual(decidedForYou(text), [1, 2, 3, 4].map((n) => `- Malformed run-log line ${n}: does not match the decided-for-you pattern.`));
 });
