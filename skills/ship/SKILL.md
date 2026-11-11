@@ -15,9 +15,11 @@ code and no history: it only fast-forwards production, adds a tag and runs the d
   tag, because other people and agents build on them (W8);
 - make a merge commit on `PROD`: production moves only as a fast-forward to `C`, so it
   holds exactly what was checked;
-- put git inside a command substitution or a pipe (`$(git ...)`, `git ... | head`): the
+- put git inside a command substitution (dollar-parenthesis or backticks) or a pipe: the
   safety hooks block it, and a value hidden in a substitution is never shown to the
-  owner. Run each git command alone, read its output, type the value into the next;
+  owner. Run each git command alone with literal values (`git -C <MAIN> ...`, `<MAIN>`
+  noted from an earlier step), read its output, type the value into the next. A
+  non-git value may come from `node <plugin>/scripts/main-checkout.mjs`;
 - waive a failed gate, even when asked: the owner clears it at its source (the ticket,
   the CHANGELOG, CI), so the record says why it was cleared;
 - take the hook's permission prompt as the approval: always ask in the chat first; the
