@@ -454,23 +454,68 @@ export function normalizeTicket(json) {
   };
 }
 
-/** Ids a parent's "## Children" section names: id-shaped words with a digit; "T10–T25" ranges expanded. */
-export function childrenIds(body) {
-  const lines = body.split('\n');
-  const start = lines.findIndex((l) => /^## +Children *$/.test(l));
-  if (start < 0) return [];
-  const out = [];
-  for (const l of lines.slice(start + 1)) {
-    if (/^## /.test(l)) break;
-    for (const tok of l.split(/[\s,;:.()`*]+/)) {
-      const r = /^([A-Za-z_-]*?)([0-9]+)[\u2013\u2014]([A-Za-z_-]*?)([0-9]+)$/.exec(tok);
-      if (r && r[1] === r[3] && Number(r[4]) >= Number(r[2]) && Number(r[4]) - Number(r[2]) <= 500) {
-        const width = r[2].length;
-        for (let k = Number(r[2]); k <= Number(r[4]); k++) out.push(`${r[1]}${String(k).padStart(width, '0')}`);
-      } else if (ID_RE.test(tok) && /[0-9]/.test(tok)) out.push(tok);
+// "## Children" accepted grammar, the same as /ax:ship's (T36). One heading per parent; its
+// lines run to the next "## " heading. Every line is blank or one of:
+//   wave-line = wave ( " " wave )*          wave  = "Wave " N ": " list "."
+//                                            (the last wave's "." may be left out)
+//   list-line = list [ "." ]                list  = entry ( ", " entry )*
+//   entry     = ID | ID "<en dash>" ID     (a range, en dash U+2013, no spaces)
+//   ID        = [A-Za-z0-9_-]+; N = 0 | [1-9][0-9]*
+// A range's ends are one prefix plus digits, the same prefix, start <= end, at most 500
+// ids; equal-width numbers keep their zero padding. Anything else is an error, never skipped.
+const ENTRY = '[A-Za-z0-9_-]+(?:–[A-Za-z0-9_-]+)?';
+const LIST = `${ENTRY}(?:, ${ENTRY})*`;
+const WAVE = `Wave (?:0|[1-9][0-9]*): ${LIST}`;
+export const WAVE_LINE_RE = new RegExp(`^${WAVE}(?:\\. ${WAVE})*\\.?$`);
+export const LIST_LINE_RE = new RegExp(`^${LIST}\\.?$`);
+const RANGE_END_RE = /^(.*?)([0-9]+)$/;
+
+function expandRange(from, to) {
+  const x = RANGE_END_RE.exec(from);
+  const y = RANGE_END_RE.exec(to);
+  const r = `"${shown(`${from}–${to}`)}" is not a range`;
+  if (!x || !y) return { reason: `${r}: both ends must end in digits` };
+  if (x[1] !== y[1]) return { reason: `${r}: the ends have different prefixes` };
+  const a = Number(x[2]);
+  const b = Number(y[2]);
+  if (a > b) return { reason: `${r}: it runs backwards` };
+  if (b - a > 500) return { reason: `${r}: it lists more than 500 ids` };
+  const width = x[2].length === y[2].length ? x[2].length : 0;
+  const ids = [];
+  for (let n = a; n <= b; n++) ids.push(`${x[1]}${String(n).padStart(width, '0')}`);
+  return { ids };
+}
+
+/** The ids a parent's "## Children" section names, and every line or heading outside the grammar. */
+export function parseChildren(body) {
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
+  const heads = lines.map((l, i) => (/^## Children\s*$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  if (!heads.length) return { ids: [], errors: ['no "## Children" section'] };
+  const ids = [];
+  const errors = [];
+  let k = 0;
+  for (const line of lines.slice(heads[0] + 1)) {
+    if (/^## /.test(line)) break;
+    k++;
+    if (line === '') continue;
+    const at = `## Children line ${k}`;
+    if (!WAVE_LINE_RE.test(line) && !LIST_LINE_RE.test(line)) {
+      errors.push(`${at}: "${shown(line)}" is outside the accepted grammar (Wave N: id, id–id.)`);
+      continue;
+    }
+    const entries = line.replace(/(^|\. )Wave (?:0|[1-9][0-9]*): /g, (m, sep) => (sep ? ', ' : '')).replace(/\.$/, '').split(', ');
+    for (const e of entries) {
+      const [from, to] = e.split('–');
+      if (to === undefined) ids.push(from);
+      else {
+        const r = expandRange(from, to);
+        if (r.reason) errors.push(`${at}: ${r.reason}`);
+        else ids.push(...r.ids);
+      }
     }
   }
-  return [...new Set(out)];
+  if (heads.length > 1) errors.push('a second "## Children" heading; a parent has exactly one');
+  return { ids: [...new Set(ids)], errors };
 }
 
 /**
@@ -496,15 +541,28 @@ export async function gather({ getCmd, findReadyCmd, logIds = [], extraIds = [],
   const tickets = new Map();
   const notTickets = new Set();
   const errors = [];
-  const soft = new Set(); // ids that may not be tickets (run log, Children): "not found" is not an error
+  const soft = new Set(); // ids that may not be tickets (run-log ticket fields): "not found" is not an error
+  const seen = new Set(); // every id ever queued, so each is fetched once
   const queue = [];
+  const notFound = (id, message = 'no such ticket') => ({ id, message, notFound: true });
   const add = (id, isSoft) => {
-    if (!isSoft) soft.delete(id); // named by a ticket or find ready: "not found" is an error
-    if (!ARG_ID_RE.test(id) || tickets.has(id) || notTickets.has(id) || queue.includes(id) || errors.some((e) => e.id === id)) return;
+    if (!isSoft) {
+      soft.delete(id); // named by a ticket, a Children list or find ready: "not found" is an error
+      if (notTickets.has(id)) {
+        notTickets.delete(id);
+        errors.push(notFound(id));
+      }
+    }
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (!ARG_ID_RE.test(id)) {
+      if (!isSoft) errors.push({ id, message: 'not a ticket id this command can read' });
+      return;
+    }
     if (isSoft) soft.add(id);
     queue.push(id);
   };
-  const childrenOf = new Map(); // parent id -> the ids its Children section names
+  const childrenOf = new Map(); // parent id -> { ids, errors } from its Children section
   extraIds.forEach((id) => add(id, false));
   ready.forEach((id) => add(id, false));
   logIds.forEach((id) => add(id, true));
@@ -515,7 +573,9 @@ export async function gather({ getCmd, findReadyCmd, logIds = [], extraIds = [],
   }
   function took(id, r) {
     if (r.status !== 0) {
-      if (soft.has(id) && /not found|could not resolve/i.test(r.stderr)) notTickets.add(id);
+      const nf = /not found|could not resolve/i.test(r.stderr);
+      if (soft.has(id) && nf) notTickets.add(id);
+      else if (nf) errors.push(notFound(id, r.stderr.split('\n')[0]));
       else errors.push({ id, message: r.stderr.split('\n')[0] || `exit ${r.status}` });
       return;
     }
@@ -530,14 +590,11 @@ export async function gather({ getCmd, findReadyCmd, logIds = [], extraIds = [],
     if (t.parent) add(t.parent, false);
     t.blocked_by.forEach((b) => add(b, false));
     if (!t.parent) {
-      const kids = childrenIds(t.body);
+      const kids = parseChildren(t.body);
       childrenOf.set(id, kids);
-      kids.forEach((c) => add(c, true));
+      kids.ids.forEach((c) => add(c, false));
     }
   }
-  // A Children word that is no ticket (like "0" in "Wave 0") is not a run-log problem.
-  const logSet = new Set(logIds);
-  for (const id of [...notTickets]) if (!logSet.has(id)) notTickets.delete(id);
   return { tickets, ready, notTickets, errors, childrenOf };
 }
 
@@ -613,7 +670,7 @@ function flightLine(t, events, now) {
 }
 
 /** Items that need the owner, over a set of tickets and the run log. */
-function needsYou(list, all, events, errors, now) {
+function needsYou(list, all, events, errors, now, parentId = null) {
   const out = [];
   for (const t of list) {
     const live = liveness(t, now);
@@ -637,7 +694,11 @@ function needsYou(list, all, events, errors, now) {
   if (lastBroken && !events.some((e) => e.event === 'dev-fixed' && e.n > lastBroken.n)) out.push(`- dev is broken: ${sentence(lastBroken.detail)} (run log line ${lastBroken.n})`);
   const lastStart = events.filter((e) => e.event === 'run-start' || e.event === 'resumed').at(-1)?.n ?? 0;
   for (const e of events.filter((x) => x.event === 'budget-hit' && x.n > lastStart)) out.push(`- ${e.ticket === '-' ? 'Run' : e.ticket} budget hit: ${sentence(e.detail)}`);
-  for (const err of errors) out.push(`- ${err.id}: unreadable, get failed: ${err.message}`);
+  for (const err of errors) {
+    const named = parentId && all.get(parentId) && parseChildren(all.get(parentId).body).ids.includes(err.id) ? `named in ${parentId}'s Children, but ` : '';
+    if (err.notFound) out.push(`- ${err.id}: ${named}no such ticket.`);
+    else out.push(`- ${err.id}: unreadable, get failed: ${err.message}`);
+  }
   return out;
 }
 
@@ -696,16 +757,28 @@ function section(title, lines, out) {
 
 export const SHORT_NOTE = 'Counts may be short: with no list verb, a ticket that no Children list, blocker, run-log line or find ready names is not seen.';
 
-function rollup(heading, list, ctx, childIds = []) {
+/**
+ * A roll-up of `list`. For a parent, `parent` is { ticket, children: parseChildren(...) }:
+ * every child its Children section names is counted, whatever its own `parent` field says,
+ * and a mismatch, a missing or unreadable child, or a Children line outside the grammar
+ * is flagged under Needs you, never dropped.
+ */
+function rollup(heading, list, ctx, parent = null) {
   const { tickets, ready, events, errors, now } = ctx;
+  const childIds = parent ? parent.children.ids : [];
   list = [...list].sort(byOrder);
-  // A child the parent names, or a blocker, that `get` could not read is counted and listed, never dropped.
   const unreadable = errors.filter((e) => childIds.includes(e.id) || list.some((t) => t.blocked_by.includes(e.id)));
   const c = counts(list);
   c.unreadable = unreadable.filter((e) => childIds.includes(e.id)).length;
   c.total += c.unreadable;
   const out = [`${heading}: ${countLine(c)}.`];
-  const needs = needsYou(list, tickets, events, unreadable, now);
+  const needs = needsYou(list, tickets, events, unreadable, now, parent?.ticket.id);
+  if (parent) {
+    for (const t of list.filter((x) => x.parent !== parent.ticket.id)) {
+      needs.push(`- ${label(t)}: named in ${parent.ticket.id}'s Children, but its parent field is ${t.parent ?? 'empty'}.`);
+    }
+    for (const err of parent.children.errors) needs.push(`- ${label(parent.ticket)}: ${err}; its children may be missing here.`);
+  }
   if (needs.length) section('Needs you', needs, out);
   else out.push('', 'Needs you: nothing.');
   section('In flight', list.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state)).map((t) => flightLine(t, events, now)), out);
@@ -953,8 +1026,9 @@ export async function show(arg, opts = {}) {
   if (isParent(t)) {
     // Every child the parent's Children section names was read by gather; children that
     // name this parent but are missing from that list are included too.
-    const list = [...g.tickets.values()].filter((c) => c.parent === t.id);
-    return [...rollup(`${label(t)} (${t.state})`, list, ctx, g.childrenOf.get(t.id) ?? []), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
+    const children = g.childrenOf.get(t.id) ?? parseChildren(t.body);
+    const list = [...g.tickets.values()].filter((c) => c.id !== t.id && (c.parent === t.id || children.ids.includes(c.id)));
+    return [...rollup(`${label(t)} (${t.state})`, list, ctx, { ticket: t, children }), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
   }
   return viewTicket(t, ctx).join('\n');
 }
