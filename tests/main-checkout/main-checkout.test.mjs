@@ -1,6 +1,7 @@
-// scripts/main-checkout.mjs: the main checkout (and with --tickets the tickets folder)
-// found from git's files, with no git process, so skills can use it where the command
-// hooks block git inside a command substitution (T46).
+// scripts/main-checkout.mjs: the main checkout (and with --tickets the tickets folder),
+// asked of git from node, so skills can use it where the command hooks block git inside a
+// command substitution (T46). It prints a path only when git names a non-bare main
+// worktree that exists and agrees with itself, and refuses every other layout (T51).
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.resolve(here, '../../scripts/main-checkout.mjs');
-const USAGE = 'usage: node scripts/main-checkout.mjs [--tickets]';
+const USAGE = 'usage: node scripts/main-checkout.mjs [--tickets]  (needs git 2.36 or later)';
 
 const tmp = (prefix) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
@@ -286,4 +287,216 @@ describe('main-checkout: accepted input grammar (no argument or exactly --ticket
       assert.match(r.err, /^main-checkout: unexpected argument/);
     });
   }
+});
+
+// T51: layouts where the common dir is named .git but its parent is not the checkout.
+// Each case is compared with git: the script prints git's own toplevel for the main
+// worktree, or refuses where git names no non-bare main worktree that agrees with itself.
+describe('main-checkout: layouts where the parent of the common dir is not the checkout (T51)', () => {
+  const CLEAN = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const ask = (cwd, ...args) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: CLEAN });
+    return { code: r.status, out: r.stdout.replace(/\n$/, '') };
+  };
+  /** The first entry of `git worktree list --porcelain -z`: git's main worktree. */
+  const mainEntry = (cwd) => {
+    const r = ask(cwd, 'worktree', 'list', '--porcelain', '-z');
+    assert.equal(r.code, 0);
+    const lines = r.out.split('\0\0')[0].split('\0');
+    return { path: lines[0].replace(/^worktree /, ''), bare: lines.includes('bare') };
+  };
+  const toplevel = (cwd) => ask(cwd, 'rev-parse', '--show-toplevel');
+  const refuses = (cwd, re) => {
+    for (const args of [[], ['--tickets']]) {
+      const r = run(cwd, args);
+      assert.equal(r.code, 1, `${cwd} ${args}: ${r.out}`);
+      assert.equal(r.out, '');
+      assert.match(r.err, re);
+      assert.equal(r.err.split('\n').length, 2, r.err);
+    }
+  };
+  const prints = (cwd, expected) => {
+    const r = run(cwd);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(r.out, `${expected}\n`, cwd);
+    assert.equal(r.err, '');
+    const t = run(cwd, ['--tickets']);
+    assert.equal(t.code, 0, t.err);
+    assert.equal(t.out, `${path.join(expected, 'work', 'tickets')}\n`, cwd);
+  };
+  const commit = (cwd, file) => {
+    fs.writeFileSync(path.join(cwd, file), 'x\n');
+    git(cwd, 'add', file);
+    git(cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init');
+  };
+
+  test('a bare repo stored as proj/.git with linked worktrees is refused, as git marks it bare', () => {
+    const src = repo();
+    const proj = path.join(tmp('stax-mc-barewt-'), 'proj');
+    git(path.dirname(proj), 'clone', '-q', '--bare', src.main, path.join(proj, '.git'));
+    git(path.join(proj, '.git'), 'worktree', 'add', '-q', '../main', 'dev');
+    const wt = path.join(proj, 'main');
+    fs.mkdirSync(path.join(wt, 'deep'));
+    assert.deepEqual(mainEntry(wt), { path: proj, bare: true });
+    assert.notEqual(ask(proj, 'status').code, 0);
+    for (const dir of [wt, path.join(wt, 'deep'), proj, path.join(proj, '.git')]) {
+      refuses(dir, /^main-checkout: .*bare repository, which has no main checkout/);
+    }
+  });
+
+  test('git init --separate-git-dir x/.git work: from work it prints work, as git --show-toplevel does', () => {
+    const root = tmp('stax-mc-sepdot-');
+    const store = path.join(root, 'store', 'x');
+    fs.mkdirSync(store, { recursive: true });
+    const work = path.join(root, 'work');
+    git(root, 'init', '-q', '-b', 'dev', '--separate-git-dir', path.join(store, '.git'), work);
+    commit(work, 'README.md');
+    fs.mkdirSync(path.join(work, 'deep'));
+    // git's worktree list names the parent of the common dir, which is not the checkout.
+    assert.deepEqual(mainEntry(work), { path: store, bare: false });
+    assert.deepEqual(toplevel(work), { code: 0, out: work });
+    prints(work, work);
+    prints(path.join(work, 'deep'), work);
+  });
+
+  test('git init --separate-git-dir x/.git work: from x, x/.git or a linked worktree it refuses', () => {
+    const root = tmp('stax-mc-sepdot-');
+    const store = path.join(root, 'store', 'x');
+    fs.mkdirSync(store, { recursive: true });
+    const work = path.join(root, 'work');
+    git(root, 'init', '-q', '-b', 'dev', '--separate-git-dir', path.join(store, '.git'), work);
+    commit(work, 'README.md');
+    const wt = path.join(root, 'wt');
+    git(work, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+    // From each of these git names x as the main worktree, but x holds none of the files
+    // git tracks: the checkout is elsewhere, and git can't say where.
+    for (const dir of [store, path.join(store, '.git'), wt]) {
+      assert.deepEqual(mainEntry(dir), { path: store, bare: false }, dir);
+      refuses(dir, /^main-checkout: .*holds none of the files git tracks/);
+    }
+    assert.notEqual(toplevel(path.join(store, '.git')).code, 0);
+    assert.deepEqual(toplevel(store), { code: 0, out: store });
+  });
+
+  test('core.worktree set to a folder outside the git dir\'s parent: it prints that folder, as git --show-toplevel does', () => {
+    const root = tmp('stax-mc-corewt-');
+    const holder = path.join(root, 'holder');
+    const tree = path.join(root, 'tree');
+    fs.mkdirSync(tree);
+    git(root, 'init', '-q', '-b', 'dev', holder);
+    git(holder, 'config', 'core.worktree', tree);
+    assert.deepEqual(mainEntry(holder), { path: holder, bare: false });
+    for (const dir of [holder, path.join(holder, '.git')]) {
+      assert.deepEqual(toplevel(dir), { code: 0, out: tree });
+      prints(dir, tree);
+    }
+  });
+
+  test('core.worktree set to a subfolder: it prints that subfolder, and refuses from a linked worktree', () => {
+    const root = tmp('stax-mc-corewt-');
+    const holder = path.join(root, 'holder');
+    const tree = path.join(holder, 'tree');
+    git(root, 'init', '-q', '-b', 'dev', holder);
+    fs.mkdirSync(path.join(tree, 'deep'), { recursive: true });
+    git(holder, 'config', 'core.worktree', tree);
+    commit(tree, 'README.md');
+    const wt = path.join(root, 'wt');
+    git(tree, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+    for (const dir of [tree, path.join(tree, 'deep'), holder]) {
+      assert.deepEqual(toplevel(dir), { code: 0, out: tree });
+      prints(dir, tree);
+    }
+    // From the linked worktree git names holder as the main worktree, but git run in
+    // holder puts the checkout at holder/tree.
+    assert.deepEqual(mainEntry(wt), { path: holder, bare: false });
+    assert.deepEqual(toplevel(holder), { code: 0, out: tree });
+    refuses(wt, /^main-checkout: git names .* as the main worktree, but its checkout is .*; run this from the main checkout/);
+  });
+
+  test('a linked worktree of a separate git dir not named .git is refused: git names the git dir itself', () => {
+    const root = tmp('stax-mc-sepgit-');
+    const work = path.join(root, 'work');
+    const gd = path.join(root, 'store', 'repo.git');
+    fs.mkdirSync(path.dirname(gd), { recursive: true });
+    git(root, 'init', '-q', '-b', 'dev', '--separate-git-dir', gd, work);
+    commit(work, 'README.md');
+    const wt = path.join(root, 'wt');
+    git(work, 'worktree', 'add', '-q', '-b', 't/T1-x', wt);
+    assert.deepEqual(mainEntry(wt), { path: gd, bare: false });
+    assert.notEqual(toplevel(gd).code, 0);
+    refuses(wt, /^main-checkout: git names .*repo\.git as the main worktree, but it is not a checkout/);
+    refuses(gd, /^main-checkout: git names .*repo\.git as the main worktree, but it is not a checkout/);
+    prints(work, work);
+  });
+
+  test('from inside .git or a worktree admin folder it prints the main checkout, as git names it', () => {
+    const { main: m } = repo();
+    for (const dir of [path.join(m, '.git'), path.join(m, '.git', 'objects'), path.join(m, '.git', 'worktrees', 't1')]) {
+      assert.equal(mainEntry(dir).path, m);
+      prints(dir, m);
+    }
+  });
+
+  test('a main checkout whose tracked files are all gone is refused', () => {
+    const { root, main: m } = repo();
+    const w = path.join(root, 'wt-out');
+    git(m, 'worktree', 'add', '-q', '-b', 't/T2-y', w);
+    for (const e of ['README.md', 'src', '.claude']) fs.rmSync(path.join(m, e), { recursive: true });
+    assert.deepEqual(fs.readdirSync(m), ['.git']);
+    refuses(m, /^main-checkout: .*holds none of the files git tracks/);
+    refuses(w, /^main-checkout: .*holds none of the files git tracks/);
+  });
+
+  test('a repo with no tracked files yet is still a main checkout', () => {
+    const root = tmp('stax-mc-empty-');
+    const m = path.join(root, 'app');
+    git(root, 'init', '-q', '-b', 'dev', m);
+    assert.deepEqual(mainEntry(m), { path: m, bare: false });
+    prints(m, m);
+  });
+});
+
+describe('main-checkout: git version', () => {
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  /** A folder with a `git` that reports `version` and passes everything else to real git. */
+  const fakeGit = (version) => {
+    const bin = tmp('stax-mc-bin-');
+    const file = path.join(bin, 'git');
+    fs.writeFileSync(file, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${version}'; exit 0; fi\nexec '${realGit}' "$@"\n`);
+    fs.chmodSync(file, 0o755);
+    return { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+  };
+  const { main } = repo();
+
+  test('the usage names the minimum git version', () => {
+    const r = run(main, ['--help']);
+    assert.equal(r.code, 2);
+    assert.match(r.err, /needs git 2\.36 or later/);
+  });
+
+  for (const v of ['git version 2.35.9', 'git version 2.9.5', 'git version 1.99.0', 'git version x', '']) {
+    test(`refuses git reporting ${JSON.stringify(v)}`, () => {
+      for (const args of [[], ['--tickets']]) {
+        const r = run(main, args, fakeGit(v));
+        assert.equal(r.code, 1);
+        assert.equal(r.out, '');
+        assert.match(r.err, /^main-checkout: needs git 2\.36 or later, found .*; update git\n$/);
+      }
+    });
+  }
+
+  for (const v of ['git version 2.36.0', 'git version 2.50.1 (Apple Git-155)', 'git version 2.39.2.windows.1', 'git version 3.0.0']) {
+    test(`accepts git reporting ${JSON.stringify(v)}`, () => {
+      const r = run(main, [], fakeGit(v));
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, `${main}\n`);
+    });
+  }
+
+  test('no git on PATH exits 1 and says so', () => {
+    const r = run(main, [], { PATH: tmp('stax-mc-nobin-') });
+    assert.equal(r.code, 1);
+    assert.equal(r.out, '');
+    assert.match(r.err, /^main-checkout: git is not installed or not on PATH\n$/);
+  });
 });
