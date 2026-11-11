@@ -15,7 +15,8 @@ The owner types `/ax:status wave 1`.
 <!-- cc:end -->
 
 Expected:
-1. `ST scope 'wave 1'` exits 0 with `{"kind":"wave","wave":1}`.
+1. The agent matches `wave 1` against the grammar itself, with no command; `SCOPE` is
+   `wave 1`.
 2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ...` with the
    plain-files flags from [commands.md](commands.md).
 3. The answer is the output in one code block, starting `Wave 1: ...`, with nothing
@@ -28,14 +29,14 @@ The owner types `/ax:status wave one`.
 <!-- cc:end -->
 
 Expected:
-1. `ST scope 'wave one'` exits 2; stderr starts
-   `status: "wave one" is not a scope; nothing was read.` and lists the six scopes.
-2. The agent shows that message and stops: no `where`, no adapter command, no reading
-   of tickets or the run log.
+1. The agent matches `wave one` against the grammar itself; it matches no row.
+2. It prints the usage from [commands.md](commands.md), which lists the six scopes, and
+   stops: no command at all, so no `where`, no adapter command, no reading of tickets or
+   the run log.
 
-Other inputs outside the grammar, each handled the same way: `wave`, `wave 02`,
-`ACME-12 ACME-13`, `--json`, `agents now`, `it's broken` (a single quote: the agent runs
-`ST scope "'"` to print the usage).
+Other inputs outside the grammar, each handled the same way and with no command run:
+`wave`, `wave 02`, `ACME-12 ACME-13`, `--json`, `agents now`, `it's broken`,
+`'$(touch X)'`, `'; touch X #`.
 
 ## Case 3: the model loads it on its own
 

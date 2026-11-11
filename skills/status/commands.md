@@ -11,11 +11,23 @@ ST="${CLAUDE_SKILL_DIR}/scripts/status.mjs"
 
 ## Step 1: check the argument
 
-```sh
-node "$ST" scope 'wave 2'      # exit 0: {"kind":"wave","wave":2}
-node "$ST" scope 'T1 T2'       # exit 2: the usage on stderr, nothing read
-node "$ST" scope ''            # exit 0: {"kind":"overview"}
+No command runs in this step, so typed text never reaches a shell. Match the trimmed
+argument against the table in SKILL.md. `wave 2`, `ACME-12`, `agents` and nothing at all
+match; `wave x`, `T1 T2`, `--json`, `it's` and `$(id)` do not. On no match, print this
+usage as is and stop:
+
+```text
+usage: /ax:status [scope]
+  (nothing)     one-screen overview
+  <ticket id>   one ticket: state, worker, last milestones, evidence   (ACME-12)
+  <parent id>   roll-up of a parent ticket's children                  (ACME-10)
+  agents        running workers and verifiers
+  wave <n>      roll-up of one wave                                    (wave 2)
+  digest        the latest morning digest, and "Decided for you" since it
 ```
+
+A matched value holds only `[A-Za-z0-9 _-]`, so it is safe in single quotes in step 5.
+`node "$ST" scope '<value>'` checks the same grammar for direct callers and tests.
 
 ## Step 2: find the project
 
