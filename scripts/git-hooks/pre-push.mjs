@@ -17,6 +17,20 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 
 const PREFIX = 'pre-push:';
+
+// Synchronous, complete writes. process.stderr.write is asynchronous on a pipe, and the
+// process.exit that follows would cut off the check output and the refusal line.
+function writeAll(fd, text) {
+  const buf = Buffer.from(text);
+  let off = 0;
+  while (off < buf.length) {
+    try {
+      off += fs.writeSync(fd, buf, off);
+    } catch (err) {
+      if (err.code !== 'EAGAIN') throw err;
+    }
+  }
+}
 const ZERO_SHA = /^0+$/;
 
 /** True when every ref line on stdin is a delete (local object name all zeros). */
@@ -43,7 +57,7 @@ export function failingSteps(output, status) {
 }
 
 function refuse(reason) {
-  process.stderr.write(`${PREFIX} push refused: ${reason}. Fix it and push again; never use --no-verify.\n`);
+  writeAll(2, `${PREFIX} push refused: ${reason}. Fix it and push again; never use --no-verify.\n`);
   process.exit(1);
 }
 
@@ -62,13 +76,13 @@ function main() {
   for (const name of localVars.split('\n').map((s) => s.trim()).filter(Boolean)) delete env[name];
   delete env.NODE_TEST_CONTEXT;
 
-  process.stderr.write(`${PREFIX} running node scripts/check.mjs in ${root}\n`);
+  writeAll(2, `${PREFIX} running node scripts/check.mjs in ${root}\n`);
   const r = spawnSync(process.execPath, [check], { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
   if (r.error) refuse(`could not run node scripts/check.mjs (${r.error.message})`);
-  process.stderr.write(r.stdout);
-  process.stderr.write(r.stderr);
+  writeAll(2, r.stdout);
+  writeAll(2, r.stderr);
   if (r.status === 0) {
-    process.stderr.write(`${PREFIX} check passed\n`);
+    writeAll(2, `${PREFIX} check passed\n`);
     process.exit(0);
   }
   refuse(`node scripts/check.mjs failed at step ${failingSteps(`${r.stdout}\n${r.stderr}`, r.status).join(', ')}`);
