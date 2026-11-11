@@ -19,10 +19,11 @@ follow-up <id>`, `blocked; fail-open; follow-up <- or id>`. Nothing else.
 
 ## Round 1 failed
 
-A fix round (W7 allows two rounds). When a worker slot is free, `set state ID "in
-progress"` (actor `coordinator`, reason `fix round <n+1>: <failing items>`) and relaunch the
-worker with the fix-round line ([launch.md](launch.md)). Until a slot is free it stays
-`verifying`, so it never shows as claimed, not running.
+A fix round (W7 allows two rounds), through SKILL.md "Recount, then launch": `SLOTS
+--for ID`; on `launch: ok`, `set state ID "in progress"` (actor `coordinator`, reason
+`fix round <n+1>: <failing items>`) and relaunch the worker at once with the fix-round
+line ([launch.md](launch.md)). On `launch: wait` it stays `verifying` until a later
+pass, so it never shows as claimed, not running.
 
 ## Round 2 failed
 

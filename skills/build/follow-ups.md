@@ -11,7 +11,7 @@ needs work outside its `owns`. Names are those of SKILL.md.
    screen or behaviour the plan did not have.
 3. **No taste impact:** nothing about how something looks, reads or flows.
 
-Anything else is new scope: create it `proposed` (below, without step 4), log
+Anything else is new scope: create it `proposed` (below, without steps 2 to 5), log
 `proposed <F> follow-up from ID: <need>`, and leave `ID` blocked with the question for
 the owner. Approving new scope yourself changes what the owner approved.
 
@@ -41,7 +41,14 @@ in a restart instead.
 3. Log `approved <F> follow-up for ID, approved by the coordinator (W4): <need>`, and
    `log milestone ID decision "waits for follow-up <F>"` (actor `coordinator`), so both
    tickets say why `ID` is waiting.
-4. `F` starts like any ready ticket (SKILL.md step 9). When `F` is merged and a slot
-   is free, move `ID` back with `set state ID "in progress"` (actor `coordinator`,
-   reason `follow-up <F> merged`) and relaunch its worker at once with the restart
-   line, so `ID` never sits claimed with nobody on it.
+4. **Add `F` to the parent's children:** `log milestone PARENT decision "child <F>
+   added: follow-up for ID (W4)"` (actor `coordinator`). No verb edits a ticket's body,
+   so this line is how `PARENT` lists a child created after the plan: SKILL.md step 1
+   reads the ids under `## Children` and every `child <F> added` line, so a tracker
+   adapter that builds `SLOTS --from` from that list finds `F` (plain files also find it
+   by its `parent` key). Never edit the parent's file by hand.
+5. `F` starts like any ready ticket (SKILL.md step 9). Once `F` is merged, `ID` goes
+   back through SKILL.md "Recount, then launch": `SLOTS --for ID`; on `launch: ok`,
+   `set state ID "in progress"` (actor `coordinator`, reason `follow-up <F> merged`)
+   and relaunch its worker at once with the restart line, so `ID` never sits claimed
+   with nobody on it. On `launch: wait`, it stays `blocked` until a later pass.

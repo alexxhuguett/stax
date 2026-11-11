@@ -11,6 +11,13 @@
 //                       [--limit <n> | --config <settings.yml>] [--now <ts>] [--json]
 //       Which children of <parent> may start now. Prints running, claimed-not-running,
 //       free slots and the ids to start, in order. Exit 0 ok, 2 bad usage or input.
+//       --run-log <file>: also reads the run state (below); unless it is "active",
+//       nothing starts and a "run:" line says why (the pause guard).
+//       --for <id>: "recount, then launch" for one launch or relaunch; adds a last line
+//       "launch: ok <id>: <why>" (exit 0) or "launch: wait <id>: <why>" (exit 1).
+//   node plan.mjs run --run-log <file>
+//       Prints "run: <active|paused|stopped|ended|none>" from the last run-level line.
+//       Exit 0 (any state), 2 when the log is missing or a line is malformed.
 //
 // Accepted argument grammar (the whole text on stdin; one trailing newline and spaces
 // around it are ignored, nothing else is trimmed):
@@ -34,6 +41,19 @@
 //   - start: ready children of <parent> (approved, every blocker merged or taste
 //     pending, the same-surface rule), in wave then natural id order, that overlap no
 //     holder or earlier pick and share no surface with one, while free slots remain.
+//
+// Run state (the pause guard; the run-level lines of docs/contracts/run-log.md, read as
+// /ax:pause's runctl.mjs reads them): the last of run-start, run-end, and paused,
+// resumed or stopped with ticket "-". run-start and resumed: active; run-end: ended;
+// paused, stopped: themselves; no such line: none. Only "active" may start work.
+//
+// Launch check (--for <id>, one launch or relaunch, always on a fresh recount):
+//   - approved: ok only when the id is in "start" (ready, no overlap, a free slot);
+//   - verifying or blocked (fix round, extra round, follow-up merged): ok only with a
+//     free slot, and, with no claim, no overlap with a holder's files or surface;
+//   - in progress: ok, a restart in the slot it already holds;
+//   - paused: wait, it continues only through /ax:resume;
+//   - anything else, a ticket of another parent, or a run that is not active: wait.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -194,19 +214,83 @@ export function slots(tickets, { parent, limit, nowMs }) {
   };
 }
 
+const LOG_LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
+const RUN_EVENTS = new Set(['run-start', 'run-end', 'paused', 'resumed', 'stopped']);
+
+/** The run state from a run log's text: { state, line } of the last run-level line. */
+export function runState(text) {
+  let last = null;
+  text.split('\n').forEach((raw, i) => {
+    const line = raw.replace(/\r$/, '');
+    if (line.trim() === '' || line.startsWith('#') || line.startsWith('  ')) return;
+    const m = LOG_LINE_RE.exec(line);
+    if (!m || parseTs(m[1]) === null) throw new InputError(`run log line ${i + 1}: not "<timestamp> <event> <ticket> <detail>"; fix or remove that line, then retry`);
+    const [, , event, ticket] = m;
+    if (RUN_EVENTS.has(event) && (event.startsWith('run-') || ticket === '-')) last = { event, line: i + 1 };
+  });
+  if (!last) return { state: 'none', line: null };
+  const state = last.event === 'run-start' || last.event === 'resumed' ? 'active' : last.event === 'run-end' ? 'ended' : last.event;
+  return { state, line: last.line };
+}
+
+/** Applies the pause guard and the launch check to a slot report. */
+export function decide(r, tickets, { run = null, forId = null } = {}) {
+  const out = { ...r, run, paused: tickets.filter((t) => t.parent === r.parent && t.state === 'paused').map((t) => t.id).sort(compareIds) };
+  const hold = run !== null && run.state !== 'active';
+  if (hold) {
+    out.skipped = [...r.skipped, ...r.start.map((id) => ({ id, reason: `run is ${run.state}` }))];
+    out.start = [];
+  }
+  if (forId === null) return out;
+  const t = tickets.find((x) => x.id === forId);
+  const wait = (why) => ({ ...out, launch: { id: forId, ok: false, why } });
+  const ok = (why) => ({ ...out, launch: { id: forId, ok: true, why } });
+  if (!t) return wait('not a ticket here');
+  if (t.parent !== r.parent) return wait(`not a child of ${r.parent}`);
+  if (hold) return wait(`run is ${run.state}${run.line ? ` (run log line ${run.line})` : ''}; start nothing`);
+  if (t.state === 'paused') return wait('paused; it continues only through /ax:resume');
+  if (t.state === 'in progress') return ok('restart in the slot it holds');
+  if (t.state === 'approved') {
+    if (out.start.includes(forId)) return ok(`a free slot (${r.slot_holders.length + 1} of ${r.limit} once launched)`);
+    const s = r.skipped.find((x) => x.id === forId);
+    return wait(s ? s.reason : 'not ready');
+  }
+  if (t.state === 'verifying' || t.state === 'blocked') {
+    if (r.free_slots < 1) return wait(`no free slot (${r.slot_holders.length} of ${r.limit} in use)`);
+    if (t.claimed_by === null) {
+      const others = tickets.filter((h) => h.id !== forId && !h.isParent && (HOLD_STATES.has(h.state) || (h.state === 'blocked' && h.claimed_by !== null)));
+      const clash = others.find((h) => ownsOverlaps(t.owns, h.owns).length > 0);
+      if (clash) return wait(`owns overlap with ${clash.id}`);
+      const surf = t.surface !== null && others.find((h) => h.surface === t.surface);
+      if (surf) return wait(`surface "${t.surface}" is in use by ${surf.id}`);
+    }
+    return ok(`a free slot (${r.slot_holders.length + 1} of ${r.limit} once relaunched)`);
+  }
+  return wait(`state "${t.state}" is not launched`);
+}
+
 export function format(r) {
   const lines = [`slots: ${r.parent} at ${r.at}, limit ${r.limit}, slots held ${r.slot_holders.length}${r.slot_holders.length ? ` (${r.slot_holders.join(', ')})` : ''}, running ${r.running.length}${r.running.length ? ` (${r.running.join(', ')})` : ''}, free ${r.free_slots}`];
   for (const n of r.claimed_not_running) lines.push(`claimed, not running: ${n.id} held by ${n.holder ?? '(no claim)'}: ${n.why}; keeps its slot`);
   lines.push(`start: ${r.start.length ? r.start.join(', ') : 'none'}`);
   for (const s of r.skipped) lines.push(`not now: ${s.id}: ${s.reason}`);
   lines.push(`open children: ${r.open_children.length ? r.open_children.join(', ') : 'none'}`);
+  if (r.paused && r.paused.length) lines.push(`paused: ${r.paused.join(', ')} (continue only through /ax:resume)`);
+  if (r.run && r.run.state !== 'active') lines.push(`run: ${r.run.state}; start nothing`);
+  if (r.launch) lines.push(`launch: ${r.launch.ok ? 'ok' : 'wait'} ${r.launch.id}: ${r.launch.why}`);
   return lines.join('\n');
+}
+
+/** A run log's text; a missing file fails, so the guard never reads "no log" as "active". */
+export function readRunLog(file) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new InputError(`run log "${file}" does not exist`);
+  return fs.readFileSync(file, 'utf8');
 }
 
 class UsageError extends Error {}
 
 function parseSlotArgs(argv) {
-  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false };
+  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false, runLog: null, forId: null };
   const need = (i, flag) => {
     if (argv[i + 1] === undefined) throw new UsageError(`${flag} needs a value`);
     return argv[i + 1];
@@ -219,7 +303,11 @@ function parseSlotArgs(argv) {
     else if (a === '--from') o.from = need(i++, a);
     else if (a === '--config') o.config = need(i++, a);
     else if (a === '--now') o.now = need(i++, a);
-    else if (a === '--limit') {
+    else if (a === '--run-log') o.runLog = need(i++, a);
+    else if (a === '--for') {
+      o.forId = need(i++, a);
+      if (!ARG_RE.test(o.forId)) throw new UsageError(`--for needs a ticket id, got "${shown(o.forId)}"`);
+    } else if (a === '--limit') {
       const v = need(i++, a);
       if (!/^[1-9][0-9]*$/.test(v)) throw new UsageError(`--limit must be an integer >= 1, got "${v}"`);
       o.limit = Number(v);
@@ -260,16 +348,31 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
         ? readJson(o.from === '-' ? stdin() : fs.readFileSync(o.from, 'utf8'), o.from === '-' ? 'stdin' : o.from)
         : readFolder(o.tickets);
       const limit = o.limit ?? (o.config ? limitFromConfig(o.config) : null) ?? 4;
-      const r = slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() });
+      const run = o.runLog !== null ? runState(readRunLog(o.runLog)) : null;
+      const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId });
       stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${format(r)}\n`);
-      return 0;
+      return r.launch && !r.launch.ok ? 1 : 0;
     } catch (e) {
       if (!(e instanceof InputError) && e.code !== 'ENOENT') throw e;
       stderr.write(`build slots: ${e.message}\n`);
       return 2;
     }
   }
-  stderr.write(`build: unknown command "${shown(cmd ?? '')}"; use "args" or "slots"\n`);
+  if (cmd === 'run') {
+    if (rest.length !== 2 || rest[0] !== '--run-log') {
+      stderr.write('build run: usage: plan.mjs run --run-log <file>\n');
+      return 2;
+    }
+    try {
+      stdout.write(`run: ${runState(readRunLog(rest[1])).state}\n`);
+      return 0;
+    } catch (e) {
+      if (!(e instanceof InputError)) throw e;
+      stderr.write(`build run: ${e.message}\n`);
+      return 2;
+    }
+  }
+  stderr.write(`build: unknown command "${shown(cmd ?? '')}"; use "args", "slots" or "run"\n`);
   return 2;
 }
 

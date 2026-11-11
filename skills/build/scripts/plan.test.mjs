@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, slots as rawSlots, readFolder, readJson } from './plan.mjs';
+import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide } from './plan.mjs';
 
 const slots = (list, o) => rawSlots(readJson(JSON.stringify(list), 'test'), o);
 
@@ -118,6 +118,100 @@ test('reads a plain-files folder with heartbeats', () => {
     const r = run(['slots', '--parent', 'P', '--tickets', dir, '--now', '2026-11-11T12:00Z', '--json']);
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(JSON.parse(r.stdout).running, ['A']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// "Recount, then launch": each launch reads a fresh count that includes the launch before it.
+const recount = (list, forId, run = null) => {
+  const tickets = readJson(JSON.stringify(list), 'test');
+  return decide(rawSlots(tickets, { parent: 'P', limit: 2, nowMs: NOW }), tickets, { run, forId });
+};
+const ACTIVE = { state: 'active', line: 1 };
+
+test('two relaunches in one pass at the limit start at most one', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:58Z', owns: ['a/'] }),
+    T({ id: 'F', state: 'verifying', claimed_by: 't/F-f', heartbeat_at: '2026-11-11T11:00Z', owns: ['f/'] }),
+    T({ id: 'K', state: 'blocked', claimed_by: 't/K-k', heartbeat_at: '2026-11-11T11:00Z', owns: ['k/'] }),
+  ];
+  const first = recount(list, 'F', ACTIVE);
+  assert.equal(first.launch.ok, true, first.launch.why);
+  // The fix round moves F to "in progress" right before its launch.
+  list.find((t) => t.id === 'F').state = 'in progress';
+  const second = recount(list, 'K', ACTIVE);
+  assert.equal(second.launch.ok, false);
+  assert.match(second.launch.why, /no free slot \(2 of 2 in use\)/);
+  // A new ticket after both is refused the same way.
+  list.push(T({ id: 'N', owns: ['n/'] }));
+  assert.equal(recount(list, 'N', ACTIVE).launch.ok, false);
+});
+
+test('a restart keeps its own slot; a paused ticket waits for /ax:resume', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:00Z', owns: ['a/'] }),
+    T({ id: 'Z', state: 'paused', claimed_by: 't/Z-z', heartbeat_at: '2026-11-11T09:00Z', owns: ['z/'] }),
+  ];
+  assert.equal(recount(list, 'A', ACTIVE).launch.ok, true);
+  const z = recount(list, 'Z', ACTIVE);
+  assert.equal(z.launch.ok, false);
+  assert.match(z.launch.why, /only through \/ax:resume/);
+  assert.deepEqual(z.paused, ['Z']);
+});
+
+test('a relaunch with no claim waits while another ticket holds its files', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'K', state: 'blocked', owns: ['src/lib/'] }),
+    T({ id: 'G', state: 'verifying', claimed_by: 't/G-g', owns: ['src/lib/date.ts'] }),
+  ];
+  const r = recount(list, 'K', ACTIVE);
+  assert.equal(r.launch.ok, false);
+  assert.match(r.launch.why, /owns overlap with G/);
+});
+
+test('the run state comes from the last run-level line', () => {
+  const log = (...lines) => lines.map((l) => `${l}\n`).join('');
+  assert.equal(runState('').state, 'none');
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P /ax:build P, limit 2')).state, 'active');
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z paused - owner leaving', '  A t/A-a 1234567 tests')).state, 'paused');
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z paused - x', '2026-11-11T12:00Z resumed - A continues')).state, 'active');
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z stopped - stop')).state, 'stopped');
+  // A ticket-level stop or pause is not a run-level line.
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z stopped A stop A', '2026-11-11T11:01Z paused A x')).state, 'active');
+  assert.equal(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z run-end P all done')).state, 'ended');
+  assert.throws(() => runState('not a line\n'), /run log line 1/);
+});
+
+test('a pass after a paused line starts nothing (command line, plain files)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-plan-'));
+  try {
+    const tickets = path.join(dir, 'tickets');
+    fs.mkdirSync(tickets);
+    const head = (id, extra) => `---\nid: ${id}\ntitle: ${id}\n${extra}wave: 1\nowns:\n  - ${id.toLowerCase()}/\nblocked_by: []\nsize: S\nrisk: normal\ntaste: false\n---\n# ${id}: ${id}\n`;
+    fs.writeFileSync(path.join(tickets, 'P.md'), '---\nid: P\ntitle: Parent\nstate: in progress\nwave: 0\nowns: []\nblocked_by: []\nsize: S\nrisk: normal\ntaste: false\n---\n# P: Parent\n');
+    fs.writeFileSync(path.join(tickets, 'B.md'), head('B', 'state: approved\nparent: P\n'));
+    const log = path.join(dir, 'run-log.md');
+    fs.writeFileSync(log, '2026-11-11T10:00Z run-start P /ax:build P, limit 2\n');
+    const args = ['slots', '--parent', 'P', '--tickets', tickets, '--limit', '2', '--now', '2026-11-11T12:00Z', '--run-log', log];
+    let r = run([...args, '--for', 'B']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^start: B$/m);
+    assert.match(r.stdout, /^launch: ok B: /m);
+    fs.appendFileSync(log, '2026-11-11T11:00Z paused - owner leaving\n');
+    r = run(args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^start: none$/m);
+    assert.match(r.stdout, /^run: paused; start nothing$/m);
+    r = run([...args, '--for', 'B']);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /^launch: wait B: run is paused \(run log line 2\); start nothing$/m);
+    assert.equal(run(['run', '--run-log', log]).stdout, 'run: paused\n');
+    // A missing run log never reads as an active run.
+    assert.equal(run([...args.slice(0, -1), path.join(dir, 'nope.md')]).status, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
