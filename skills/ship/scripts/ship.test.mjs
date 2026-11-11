@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, gates, readJson, changelog, toMs, childIds } from './ship.mjs';
+import { checkArgs, gates, formatGates, readJson, readFolder, changelog, toMs, childIds } from './ship.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ship.mjs');
 const run = (args, input = '') => spawnSync(process.execPath, [SCRIPT, ...args], { input, encoding: 'utf8' });
@@ -17,16 +17,16 @@ const g = (list, o) => gates(readJson(JSON.stringify(list), 'test'), o);
 const t = (id, state, body = '') => ({ id, state, body: `# ${id}\n\n## Goal\nx\n${body.includes('## Milestone log') ? body : `${body}\n## Milestone log\n- 2026-11-10 approved\n`}` });
 
 test('one valid input: no arguments is accepted', () => {
-  for (const input of ['', '\n', '   \n']) {
-    const r = run(['args'], input);
-    assert.equal(r.status, 0);
+  for (const args of [['args'], ['args', ''], ['args', '\n'], ['args', '   \n']]) {
+    const r = run(args);
+    assert.equal(r.status, 0, JSON.stringify(args));
     assert.equal(r.stdout, 'args: ok\n');
     assert.equal(r.stderr, '');
   }
 });
 
 test('one invalid input: any argument prints the usage on one line and stops', () => {
-  const r = run(['args'], 'v1.0.0\n');
+  const r = run(['args', 'v1.0.0\n']);
   assert.equal(r.status, 2);
   assert.equal(r.stdout, '');
   const lines = r.stderr.trimEnd().split('\n');
@@ -34,6 +34,57 @@ test('one invalid input: any argument prints the usage on one line and stops', (
   assert.match(lines[0], /^ship: it takes no arguments, got "v1\.0\.0"\. usage: \/ax:ship /);
   for (const bad of ['--force', 'main', '\t', 'yes', 'x\ny']) assert.ok(checkArgs(bad).reason, bad);
   assert.equal(run(['args', 'extra']).status, 2);
+});
+
+// T53: the argument reaches the script through argv, as SKILL.md step 1 types it, and
+// step 1 goes on only on exit 0 with exactly "args: ok".
+const SKILL = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'SKILL.md'), 'utf8');
+const step1 = () => {
+  const m = /1\. \*\*Check the argument\.\*\*[\s\S]*?```sh\n([\s\S]*?)\n *```/.exec(SKILL);
+  assert.ok(m, 'SKILL.md step 1 has a sh block');
+  return m[1].trim();
+};
+// What Claude Code does: put the typed text in place of $ARGUMENTS, then run the block.
+const runStep1 = (typed) => {
+  const cmd = step1().replace('$ARGUMENTS', () => typed).replace(/^SHIP /, `"${process.execPath}" "${SCRIPT}" `);
+  const r = spawnSync('/bin/sh', ['-c', cmd], { encoding: 'utf8', input: '' });
+  return { ...r, goesOn: r.status === 0 && r.stdout === 'args: ok\n' };
+};
+
+test('T53: SKILL.md passes the argument as one quoted argv word, never a heredoc', () => {
+  assert.equal(step1(), "SHIP args '$ARGUMENTS'");
+  assert.doesNotMatch(SKILL, /<</, 'no heredoc anywhere in SKILL.md');
+  assert.match(SKILL, /Go on only when it exits 0 \*\*and\*\* prints exactly `args: ok`/);
+  assert.match(SKILL, /any other exit\s+code\s+or\s+output\)\s+stops\s+before\s+any\s+other\s+command/);
+});
+
+test('T53: step 1 goes on only with no argument; every argument stops it, STAX_SHIP_ARGS_END included', () => {
+  for (const typed of ['', ' ', '   ']) assert.equal(runStep1(typed).goesOn, true, JSON.stringify(typed));
+  for (const typed of ['STAX_SHIP_ARGS_END', 'main', '--force', 'v1.0.0', '\t', 'x y', '*', '$(echo hi)', '`echo hi`', '$HOME', 'a\nb', '\nSTAX_SHIP_ARGS_END\n']) {
+    const r = runStep1(typed);
+    assert.equal(r.goesOn, false, JSON.stringify(typed));
+    assert.equal(r.status, 2, JSON.stringify(typed));
+    assert.match(r.stderr, /usage: \/ax:ship /, JSON.stringify(typed));
+  }
+  const end = runStep1('STAX_SHIP_ARGS_END');
+  assert.match(end.stderr, /^ship: it takes no arguments, got "STAX_SHIP_ARGS_END"\. usage: /);
+});
+
+test('T53: a quote in the argument is a shell error, and step 1 stops on it', () => {
+  for (const typed of ["it's", "'", "STAX_SHIP_ARGS_END'"]) {
+    const r = runStep1(typed);
+    assert.equal(r.goesOn, false, typed);
+    assert.notEqual(r.status, 0, typed);
+  }
+});
+
+test('T53: two argv words, or any non-empty word, give the usage and exit 2', () => {
+  for (const args of [['args', '', ''], ['args', 'a', 'b'], ['args', 'STAX_SHIP_ARGS_END'], ['args', '--'], ['args', ' ']]) {
+    const r = run(args);
+    assert.equal(r.status, 2, JSON.stringify(args));
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /usage: \/ax:ship /);
+  }
 });
 
 // A parent with a "## Children" section, and a child of it.
@@ -279,4 +330,117 @@ test('changelog: newest released entry, untagged, not empty', () => {
   assert.equal(r.status, 0);
   assert.match(r.stdout, /^version: 0\.1\.0 tag: v0\.1\.0 /);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// T53: round-4 probes (evidence T36/330b136, item 4). Each reported "gates: clear" with a
+// child named only under a heading the gate did not recognise; each must now block.
+const P1 = (extra) => ({ id: 'P1', state: 'in progress', body: `# P1\n\n## Goal\nx\n\n## Children\nC1\n\n## Notes\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 approved\n` });
+const E1 = (extra) => ({ id: 'E1', state: 'merged', parent: 'P1', body: `# E1\n\n## Goal\nx\n\n## Notes\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 merged\n` });
+const ROUND4 = [
+  ['1 leading space', ' ## Children'],
+  ['3 leading spaces', '   ## Children'],
+  ['a tab', '\t## Children'],
+  ['setext dashes', 'Children\n--------'],
+  ['setext equals', 'Children\n========'],
+  ['setext, second line of the paragraph', 'Notes and\nChildren\n---'],
+  ['emphasis', '## **Children**'],
+  ['underscores', '## __Children__'],
+  ['Cyrillic С', '## Сhildren'],
+  ['Cyrillic і and е', '## Chіldrеn'],
+  ['Greek ι', '## Chιldren'],
+  ['NBSP', '## Children'],
+  ['NBSP after the space', '##  Children'],
+  ['ZWSP', '## ​Children'],
+  ['ZWJ inside', '## Chil‍dren'],
+  ['fullwidth', '## Ｃhildren'],
+  ['mathematical bold', '## \u{1d402}hildren'],
+  ['accent', '## Chíldren'],
+  ['small capitals', '## ᴄʜɪʟᴅʀᴇɴ'],
+  ['digit one for l', '## Chi1dren'],
+  ['ideographic space', '##　Children'],
+  ['quoted', '> ## Children'],
+  ['in a list', '- ## Children'],
+  ['HTML', '<h2>Children</h2>'],
+  ['no space', '##Children'],
+  ['closing hashes', '## Children ##'],
+  ['a level-3 heading', '### Children'],
+];
+
+test('T53 round 4: a heading that reads as Children on the parent blocks (C2 missing)', () => {
+  for (const [name, heading] of ROUND4) {
+    const r = g([P1(`${heading}\nC2`), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, false, name);
+    assert.match(r.problems.join('\n'), /P1 line \d+: heading ".*" is not exactly "## Children"/, name);
+  }
+});
+
+test('T53 round 4: the same heading on a merged child blocks (X1 missing)', () => {
+  for (const [name, heading] of ROUND4) {
+    const r = g([P1(''), kid('C1', 'merged', 'P1'), E1(`${heading}\nX1`)]);
+    assert.equal(r.clear, false, name);
+    assert.match(r.problems.join('\n'), /E1 line \d+: heading ".*" is not exactly "## Children"/, name);
+  }
+});
+
+test('T53 round 4: control cases stay clear (one exact heading, other headings, prose)', () => {
+  assert.equal(g([P1(''), kid('C1', 'merged', 'P1')]).clear, true);
+  assert.equal(g([P1(''), kid('C1', 'merged', 'P1'), E1('')]).clear, true);
+  for (const ok of ['## Childhood notes', '## Child tickets', 'Notes about the children\n---', 'Children are listed above.', '---']) {
+    const r = g([P1(ok), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, true, `${ok}: ${r.problems.join('; ')}`);
+  }
+});
+
+test('T53 round 4: from a tickets folder, the V1 shape with a hidden heading exits 1', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-round4-'));
+  const write = (o) => fs.writeFileSync(path.join(dir, `${o.id}.md`), `---\nid: ${o.id}\ntitle: x\nstate: ${o.state}\n${o.parent ? `parent: ${o.parent}\n` : ''}---\n${o.body}`);
+  write({ id: 'V1', state: 'in progress', body: '# V1\n\n## Goal\nx\n\n## Children\nWave 0: T00.\n\n## Milestone log\n- 2026-11-10 approved\n\n## Notes\n ## Children\nT99\n' });
+  write(kid('T00', 'merged', 'V1'));
+  const r = run(['gates', '--tickets', dir]);
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(r.stdout, /gates: clear/);
+  assert.match(r.stdout, /blocked: V1 line \d+: heading " ## Children" is not exactly "## Children"/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('T53: an unlistable tickets folder blocks with a named message, no stack trace', () => {
+  // Through the module: readdir fails as it does on a folder with no read permission.
+  const real = fs.readdirSync;
+  fs.readdirSync = () => {
+    throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+  };
+  let read;
+  try {
+    read = readFolder(os.tmpdir());
+  } finally {
+    fs.readdirSync = real;
+  }
+  const r = gates(read);
+  assert.equal(r.clear, false);
+  assert.deepEqual(r.problems, [`tickets folder "${os.tmpdir()}" cannot be listed (EACCES): check that it exists and you may read it, then run the gate again`]);
+  assert.match(formatGates(r), /^gates: blocked\n/);
+  // Through the command line, with a real folder that can't be read (when the user is not root).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-unlistable-'));
+  const locked = path.join(dir, 'tickets');
+  fs.mkdirSync(locked);
+  fs.chmodSync(locked, 0o000);
+  try {
+    let listable = true;
+    try {
+      fs.readdirSync(locked);
+    } catch {
+      listable = false;
+    }
+    const c = run(['gates', '--tickets', locked]);
+    if (!listable) {
+      assert.equal(c.status, 1);
+      assert.match(c.stdout, /^gates: blocked\n/);
+      assert.match(c.stdout, /blocked: tickets folder ".*tickets" cannot be listed \(EACCES\)/);
+      assert.equal(c.stderr, '');
+    }
+    assert.doesNotMatch(c.stderr, /\n\s+at /, 'no stack trace');
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

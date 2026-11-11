@@ -3,9 +3,10 @@
 // from the tickets (W8), and the CHANGELOG entry for the version (P1).
 //
 // Command line:
-//   node ship.mjs args
-//       Reads the command's argument text on stdin. Exit 0 and "args: ok" when it is
-//       empty; otherwise one usage line on stderr and exit 2. Nothing else is read.
+//   node ship.mjs args ['<argument text>']
+//       The command's argument text comes as at most one argv word (the skill quotes
+//       it); stdin is never read. Exit 0 and "args: ok" when there is no word or it is
+//       empty; otherwise one usage line on stderr and exit 2.
 //   node ship.mjs gates (--tickets <folder> | --from <file|->) [--since <timestamp>]
 //       Exit 0 "gates: clear", 1 "gates: blocked" (with one line per blocker), 2 bad
 //       usage or input. Also lists the tickets merged since <timestamp> (the last tag).
@@ -14,8 +15,8 @@
 //       is no released entry or it is already tagged (the tag names, one per line, in
 //       <file>), 2 bad usage or input.
 //
-// Accepted argument grammar (the whole text on stdin): empty. One trailing newline and
-// spaces around the text are ignored; anything else is an argument and is refused.
+// Accepted argument grammar (the one argv word): empty. One trailing newline and spaces
+// around the text are ignored; anything else, or a second word, is refused.
 //
 // Gates (W8; decision 2026-11-11 "Precedence": follow-ups that block Ship merge first).
 // Closed by construction: no free text is matched, and Ship is clear only when every
@@ -33,7 +34,16 @@
 //      an invalid id, state or parent blocks.
 //   3. Headings. Exactly one "## Children" per ticket that has one, after "## Goal" and
 //      before "## Done when" and "## Milestone log" (when those exist). Any other heading
-//      whose text starts with "children" (any level, any case, any suffix) blocks.
+//      whose normalised text starts with "children" blocks (owner rule, W9). A heading is
+//      a line that, after normalising, starts with "#" once any leading non-letters are
+//      dropped (leading spaces, ">", list marks, emphasis), an HTML <h1>-<h6> line, or
+//      a line of the paragraph above a setext underline ("---" or "==="). Normalising:
+//      NFKD with combining marks removed (covers NFKC forms and accents), every Unicode
+//      space as " ", zero-width and other format characters removed, and look-alike
+//      letters (Cyrillic, Greek, small capitals, ...) folded to Latin. Its text is the
+//      heading's letters only (no "#", emphasis, tags, spaces or punctuation),
+//      lower-case; digits and "|" that look like "l" or "o" are folded in a second
+//      reading, and either reading starting with "children" counts.
 //   4. Unknown is never read as done. Also blocking: a `parent` naming no readable ticket;
 //      a root with no "## Children" or with no children; no tickets at all; no
 //      descendants at all; any "## Children" line outside the grammar below.
@@ -68,7 +78,6 @@ export const ID_RE = /^[A-Za-z0-9_-]+$/;
 export const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/;
 const STATES = ['proposed', 'approved', 'in progress', 'verifying', 'merged', 'taste pending', 'blocked', 'paused', 'dropped'];
 const MILESTONE_RE = /^- (\S+) ([a-z][a-z ]*?)(?::|$| \(by )/;
-const CHILDREN_LIKE_RE = /^#{1,6}[ \t]*children/i;
 const TICKET_FILE_RE = /^([A-Za-z0-9_-]+)\.md$/;
 const MAX_DIGITS = 15;
 const MAX_RANGE = 500;
@@ -88,6 +97,56 @@ export function shown(v) {
   return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
 }
 
+// Look-alike letters folded to Latin before matching headings (after NFKD).
+const LOOKALIKES = {
+  a: 'аАαΑɑａ', b: 'вВьЬβΒƅ', c: 'сСϲϹᴄⅽꮯᏟ', d: 'ԁԀᴅⅾᎠꭰ', e: 'еЕεΕᴇҽꭼᎬ', g: 'ɡցԍ', h: 'һҺНηΗʜհᎻꮋ',
+  i: 'іІιΙɪıɩӀӏǀᎥ', j: 'јЈϳ', k: 'кКκΚᴋ', l: 'ӏӀʟℓǀⅼᏞꮮ', m: 'мМΜᴍ', n: 'пПηΝɴոռ', o: 'оОοΟσօᴏ',
+  p: 'рРρΡᴘ', q: 'ԛԚ', r: 'гГʀᴦꭱᏒ', s: 'ѕЅꜱ', t: 'тТτΤᴛ', u: 'υսᴜ', v: 'νᴠ', w: 'ԝԜᴡ', x: 'хХχΧ',
+  y: 'уУγΥ', z: 'Ζᴢ',
+};
+const FOLD = new Map();
+for (const [latin, chars] of Object.entries(LOOKALIKES)) for (const ch of chars) FOLD.set(ch, latin);
+// Characters that look like "l" or "o" but are not letters, read in the second reading.
+const DIGIT_FOLD = new Map([['1', 'l'], ['|', 'l'], ['!', 'l'], ['0', 'o']]);
+
+/** A line normalised for heading checks: NFKD without marks, Unicode spaces as " ", format characters gone, look-alikes folded, lower-case. */
+export function normalise(line) {
+  return [...line.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\p{Cf}\u180e]/gu, '').replace(/[\p{Z}\s]/gu, ' ')]
+    .map((ch) => FOLD.get(ch) ?? ch)
+    .join('')
+    .toLowerCase();
+}
+
+/** Whether a heading's text (already normalised, markers removed) starts with "children" in either reading. */
+function childrenText(text) {
+  const plain = text.replace(/<[^>]*>/g, '');
+  if (plain.replace(/[^\p{L}]/gu, '').startsWith('children')) return true;
+  const start = plain.replace(/^[^\p{L}]*/u, '');
+  return [...start].map((ch) => DIGIT_FOLD.get(ch) ?? ch).join('').replace(/[^\p{L}]/gu, '').startsWith('children');
+}
+
+/**
+ * The lines of `lines` that are headings whose normalised text starts with "children"
+ * (the header's rule 3), as indexes, in order.
+ */
+export function childrenLikeHeadings(lines) {
+  const norm = lines.map(normalise);
+  const atx = (n) => /^#/.test(n.replace(/^[^#\p{L}]*/u, ''));
+  const html = (n) => /^<h[1-6]\b/.test(n.replace(/^[^<\p{L}]*/u, ''));
+  const found = new Set();
+  norm.forEach((n, i) => {
+    if (atx(n) && childrenText(n.replace(/^[^#\p{L}]*/u, '').replace(/^#+/, ''))) found.add(i);
+    else if (html(n) && childrenText(n.replace(/^[^<\p{L}]*/u, ''))) found.add(i);
+    if (/^ *(=+|-+) *$/.test(n)) {
+      // A setext underline: every line of the paragraph above it is heading text.
+      for (let j = i - 1; j >= 0 && norm[j].trim() !== '' && !atx(norm[j]); j--) {
+        if (childrenText(norm[j])) found.add(j);
+      }
+    }
+  });
+  return [...found].sort((a, b) => a - b);
+}
+
 /** Checks the argument text. Returns { ok: true } when empty, else { reason }. */
 export function checkArgs(text) {
   if (typeof text !== 'string') return { reason: 'no argument text' };
@@ -105,11 +164,11 @@ function splitBody(body, bodyLine) {
   const first = (re) => lines.findIndex((l) => re.test(l));
   const headingProblems = [];
   const exact = [];
-  lines.forEach((l, i) => {
-    if (!CHILDREN_LIKE_RE.test(l)) return;
+  for (const i of childrenLikeHeadings(lines)) {
+    const l = lines[i];
     if (l === '## Children') exact.push(i);
     else headingProblems.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children"`);
-  });
+  }
   if (exact.length > 1) headingProblems.push(`has ${exact.length} "## Children" headings (lines ${exact.map((i) => bodyLine + i).join(', ')}); a ticket has at most one`);
   let childrenText = null;
   let childrenLine = null;
@@ -149,10 +208,23 @@ function ticket(raw, body, bodyLine, where) {
  * parse or has an invalid id, state or parent, is unreadable (it blocks Ship).
  */
 export function readFolder(dir) {
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new InputError(`tickets folder "${dir}" does not exist`);
+  let stat;
+  try {
+    stat = fs.statSync(dir);
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw new InputError(`tickets folder "${dir}" does not exist`);
+    return { tickets: [], unreadable: [], blockers: [unlistable(dir, e)] };
+  }
+  if (!stat.isDirectory()) throw new InputError(`tickets folder "${dir}" does not exist`);
   const tickets = [];
   const unreadable = [];
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  let listed;
+  try {
+    listed = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    return { tickets: [], unreadable: [], blockers: [unlistable(dir, e)] };
+  }
+  const entries = listed.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const d of entries) {
     const where = path.join(dir, d.name);
     const m = TICKET_FILE_RE.exec(d.name);
@@ -175,7 +247,12 @@ export function readFolder(dir) {
     if (why) unreadable.push({ where, reason: why });
     else tickets.push(ticket(fm.data, fm.body, fm.bodyLine, where));
   }
-  return { tickets, unreadable };
+  return { tickets, unreadable, blockers: [] };
+}
+
+/** The blocker for a tickets folder that can't be listed: named, with the system's reason. */
+function unlistable(dir, e) {
+  return `tickets folder "${dir}" cannot be listed (${e.code ?? 'error'}): check that it exists and you may read it, then run the gate again`;
 }
 
 /** Reads tickets as JSON from a tracker adapter: [{ id, state, parent?, body }]. Same result as readFolder. */
@@ -294,14 +371,14 @@ function findCycle(edges) {
  * The gate report for { tickets, unreadable } (rules in the header). sinceMs limits
  * "shipping" (null = everything).
  */
-export function gates({ tickets, unreadable = [] }, { sinceMs = null } = {}) {
+export function gates({ tickets, unreadable = [], blockers = [] }, { sinceMs = null } = {}) {
   const byId = new Map();
   for (const t of tickets) {
     if (byId.has(t.id)) throw new InputError(`ticket id "${t.id}" appears twice`);
     byId.set(t.id, t);
   }
-  const problems = unreadable.map((u) => `unreadable ticket ${u.where}: ${u.reason}`);
-  if (tickets.length === 0 && unreadable.length === 0) problems.push('no tickets found: nothing shows the work is done');
+  const problems = [...blockers, ...unreadable.map((u) => `unreadable ticket ${u.where}: ${u.reason}`)];
+  if (tickets.length === 0 && unreadable.length === 0 && blockers.length === 0) problems.push('no tickets found: nothing shows the work is done');
   const edges = new Map(); // ticket id -> Set of child ids
   const edge = (p, c) => {
     if (!edges.has(p)) edges.set(p, new Set());
@@ -416,8 +493,8 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
   const [cmd, ...rest] = argv;
   try {
     if (cmd === 'args') {
-      if (rest.length !== 0) throw new UsageError('pass the argument text on stdin, not as arguments');
-      const r = checkArgs(stdin());
+      // Never stdin: the text comes as one quoted argv word, so no heredoc marker can end it.
+      const r = rest.length > 1 ? { reason: `it takes no arguments, got "${shown(rest.join(' '))}"` } : checkArgs(rest[0] ?? '');
       if (r.reason) {
         stderr.write(`ship: ${r.reason}. ${USAGE}\n`);
         return 2;
