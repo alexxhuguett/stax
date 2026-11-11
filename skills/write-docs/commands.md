@@ -75,7 +75,8 @@ is removed first, so a CRLF line such as `paused -` still counts. Continuation l
 (two leading spaces) and `#` lines are skipped, as the run-log contract says.
 
 ```sh
-awk '{ sub(/\r$/, "") }
+test -f "$RUN/run-log.md" || echo "write-docs: no active build run; shared docs are written inside a build run or by the owner" >&2
+test -f "$RUN/run-log.md" && awk '{ sub(/\r$/, "") }
   /^#/ || /^  / || NF < 3 { next }
   $2 == "run-start" || $2 == "run-end" { last = $2 }
   ($2 == "paused" || $2 == "resumed" || $2 == "stopped") && $3 == "-" { last = $2 }
@@ -85,8 +86,8 @@ awk '{ sub(/\r$/, "") }
   }' "$RUN/run-log.md"
 ```
 
-It exits 1 unless the build run is active. A missing run log makes `awk` exit non-zero
-with a read error: stop with the same `no active build run` line. The decision is made inside `awk`, with no
+It exits 1 unless the build run is active; a missing run log prints the same `no active
+build run` line and exits 1. The decision is made inside `awk`, with no
 shell `case`, because the command hooks can't read a `case` and block it.
 
 ## Hand-off check
