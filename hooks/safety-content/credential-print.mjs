@@ -48,21 +48,23 @@ export function hasCredentialUrl(text) {
 
 /**
  * A git config key read that can print a credential in any repo: the key names
- * `credential` or `extraheader` anywhere (any letter case), or holds a URL with a
- * credential. Always blocked.
+ * `credential` or `extraheader` anywhere (any letter case), its variable name (the part
+ * after the last `.`) contains `pass`, `token` or `secret` (`sendemail.smtpPass`,
+ * `github.token`), or it holds a URL with a credential. Always blocked.
  */
 export function isSecretConfigKey(key) {
-  return /credential|extraheader/i.test(key) || hasCredentialUrl(key);
+  const variable = key.slice(key.lastIndexOf('.') + 1);
+  return /credential|extraheader/i.test(key) || /pass|token|secret/i.test(variable) || hasCredentialUrl(key);
 }
 
 /**
- * A git config key read that can print a remote URL: the key names `url` or `http`
- * (remote.<n>.url, pushurl, url.<base>.insteadOf, http.*), or holds a regular-expression
- * character other than `.`. Blocked unless the target repo is known to hold no
- * credential URL.
+ * A git config key read that can print a remote URL: the key names `url`, `http` or
+ * `proxy` (remote.<n>.url, pushurl, url.<base>.insteadOf, http.*, remote.<n>.proxy,
+ * core.gitProxy), or holds a regular-expression character other than `.`. Blocked
+ * unless the target repo is known to hold no credential URL.
  */
 export function isUrlConfigKey(key) {
-  return /url|http/i.test(key) || /[*+?()[\]{}|^$\\]/.test(key);
+  return /url|http|proxy/i.test(key) || /[*+?()[\]{}|^$\\]/.test(key);
 }
 
 // ---- Reading a command the way a shell does ----
@@ -77,12 +79,15 @@ const REDIRECT_OPS = ['<<<', '<<-', '<<', '<>', '<&', '>>', '>&', '>|', '<', '>'
  * command substitutions (`$(...)` and backticks, also inside double quotes and unquoted
  * here-documents) to be checked as commands of their own.
  * `ok` is false when a quote, substitution or here-document is not closed.
- * @returns {{ commands: string[][], subs: string[], ok: boolean }}
+ * `inputs` are the here-document bodies and here-strings, each with the index in
+ * `commands` of the command that reads it on stdin.
+ * @returns {{ commands: string[][], subs: string[], inputs: { cmd: number, text: string }[], ok: boolean }}
  */
 export function parseShell(text) {
   const n = text.length;
   const commands = [];
   const subs = [];
+  const inputs = [];
   let ok = true;
   let words = [];
   let heredocs = [];
@@ -269,22 +274,26 @@ export function parseShell(text) {
     i = skipBlanks(i + op.length);
     const target = readWord(i);
     if (op === '<<' || op === '<<-') {
-      if (target.started) heredocs.push({ delim: target.word, strip: op === '<<-', expand: !target.quoted });
+      if (target.started) heredocs.push({ delim: target.word, strip: op === '<<-', expand: !target.quoted, cmd: commands.length });
     }
+    if (op === '<<<' && target.started) inputs.push({ cmd: commands.length, text: target.word });
     return target.end;
   }
 
   function readHeredocs(i) {
     for (const h of heredocs) {
+      const body = [];
       for (;;) {
         if (i >= n) { ok = false; break; }
         let lineEnd = text.indexOf('\n', i);
         if (lineEnd === -1) lineEnd = n;
-        const line = text.slice(i, lineEnd);
-        if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) { i = lineEnd + 1; break; }
+        const line = h.strip ? text.slice(i, lineEnd).replace(/^\t+/, '') : text.slice(i, lineEnd);
+        if (line === h.delim) { i = lineEnd + 1; break; }
         if (h.expand) scanSubs(i, lineEnd);
+        body.push(line);
         i = lineEnd + 1;
       }
+      inputs.push({ cmd: h.cmd, text: body.join('\n') });
     }
     heredocs = [];
     return i;
@@ -317,7 +326,7 @@ export function parseShell(text) {
   }
   endCommand();
   if (heredocs.length > 0) ok = false;
-  return { commands, subs, ok };
+  return { commands, subs, inputs, ok };
 }
 
 // ---- Matching ----
@@ -398,6 +407,13 @@ function checkText(text, ctx, depth, strictVia) {
     const found = checkText(sub, ctx, depth + 1, null);
     if (found) return found;
   }
+  // A here-document or here-string read by a shell is a script: checked, strictly.
+  for (const input of parsed.inputs) {
+    const words = parsed.commands[input.cmd];
+    if (!words || !words.some((w) => SHELLS.has(basename(w)))) continue;
+    const found = checkText(input.text, ctx, depth + 1, 'shell here-document');
+    if (found) return found;
+  }
   return null;
 }
 
@@ -405,7 +421,11 @@ function checkSimple(words, ctx, depth) {
   const start = checkStart(words, ctx, depth);
   if (start) return start;
   for (let i = 1; i < words.length; i++) {
-    const found = checkAt(words.slice(i), ctx, depth);
+    // A quoted `;` or `+` word ends the command that `find -exec` runs.
+    let end = i;
+    while (end < words.length && words[end] !== ';' && words[end] !== '+') end += 1;
+    if (end === i) continue;
+    const found = checkAt(words.slice(i, end), ctx, depth);
     if (found) return found;
   }
   return null;
@@ -434,8 +454,11 @@ function checkStart(words, ctx, depth) {
 function checkAt(rest, ctx, depth) {
   const name = basename(rest[0]);
   const args = rest.slice(1);
+  // A command word the hook cannot resolve (`$(which gh)`, `"$GH"`, a backtick) may be
+  // gh or git, so it is read as both.
+  if (/^[$`]/.test(name)) return checkGh(rest) || checkGit(rest, ctx, depth);
   if (name === 'gh') return checkGh(rest);
-  if (name === 'git') return checkGit(rest, ctx);
+  if (name === 'git') return checkGit(rest, ctx, depth);
   if (name.startsWith('git-credential-')) {
     return args.filter((w) => !w.startsWith('-')).includes('get') ? hit('git credential helper get', rest) : null;
   }
@@ -447,17 +470,27 @@ function checkAt(rest, ctx, depth) {
   return null;
 }
 
-// sh|bash|zsh|dash|ksh|fish -c '<command>': the command string is checked, strictly.
+// Shell options that take the next word as their value.
+const SHELL_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']);
+
+// sh|bash|zsh|dash|ksh|fish -c '<command>': with -c (alone, in a cluster such as -lc, or
+// --command), the command string is the first word that is not an option, after any
+// other options, option values and `--`. It is checked, strictly.
 function checkShell(name, args, ctx, depth) {
+  let dashC = false;
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
     if (w.startsWith('--command=')) return checkText(w.slice('--command='.length), ctx, depth + 1, `${name} -c`);
-    if (w === '--' || !(w.startsWith('-') || w.startsWith('+'))) return null;
-    if (w === '-o' || w === '+o' || w === '-O' || w === '+O') { i += 1; continue; }
-    if (w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.includes('c'))) {
+    if (w === '--') {
       const cmd = args[i + 1];
-      return cmd === undefined ? null : checkText(cmd, ctx, depth + 1, `${name} -c`);
+      return dashC && cmd !== undefined ? checkText(cmd, ctx, depth + 1, `${name} -c`) : null;
     }
+    if (!(w.startsWith('-') || w.startsWith('+')) || w === '-' || w === '+') {
+      return dashC ? checkText(w, ctx, depth + 1, `${name} -c`) : null;
+    }
+    if (w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.includes('c'))) dashC = true;
+    // -o/-O take a value, also at the end of a cluster (`-eo pipefail`).
+    if (SHELL_VALUE.has(w) || /^[-+][A-Za-z]*[oO]$/.test(w)) i += 1;
   }
   return null;
 }
@@ -477,28 +510,58 @@ function checkDashC(name, args, ctx, depth) {
   return null;
 }
 
-const ENV_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P']);
+// env's long options (GNU and BSD), true when the option takes the next word as its
+// value. Matched by unique prefix, as getopt_long does.
+const ENV_LONG = new Map([
+  ['ignore-environment', false], ['null', false], ['unset', true], ['chdir', true],
+  ['split-string', true], ['debug', false], ['argv0', true], ['default-signal', false],
+  ['ignore-signal', false], ['block-signal', false], ['list-signal-handling', false],
+  ['help', false], ['version', false],
+]);
+// Short options that take a value, alone or at the end of a cluster (`-iu NAME`).
+const ENV_SHORT_VALUE = new Set(['u', 'C', 'S', 'P', 'L', 'U', 'a']);
+
+/** The long option `typed` (without `--`) names: an exact name or a unique prefix, else null. */
+function resolveLong(typed, names) {
+  if (names.has(typed)) return typed;
+  const found = [...names.keys()].filter((name) => name.startsWith(typed));
+  return typed !== '' && found.length === 1 ? found[0] : null;
+}
 
 // env with no command prints every variable (checked only at the start of a command);
-// env -S '<command>' splits its string into a command, checked strictly. The command
-// env runs is checked from its own start.
+// env -S '<command>' (also in a cluster such as -iS, or --split-string and its prefixes)
+// splits its string into a command, checked strictly. The command env runs is checked
+// from its own start.
 function checkEnv(words, ctx, depth, atStart) {
   let i = 1;
   while (i < words.length) {
     const w = words[i];
-    if (w === '--help' || w === '--version') return null;
     let split = null;
-    if (w === '-S' || w === '--split-string') split = { value: words[i + 1], next: i + 2 };
-    else if (w.startsWith('--split-string=')) split = { value: w.slice('--split-string='.length), next: i + 1 };
-    else if (/^-S./.test(w)) split = { value: w.slice(2), next: i + 1 };
+    if (w === '--') { i += 1; break; }
+    if (w.startsWith('--')) {
+      const eq = w.indexOf('=');
+      const name = resolveLong(eq === -1 ? w.slice(2) : w.slice(2, eq), ENV_LONG);
+      if (name === 'help' || name === 'version') return null;
+      const value = eq !== -1 ? w.slice(eq + 1) : words[i + 1];
+      if (name === 'split-string') split = { value, next: eq !== -1 ? i + 1 : i + 2 };
+      else i += name !== null && ENV_LONG.get(name) && eq === -1 ? 2 : 1;
+    } else if (w.startsWith('-')) {
+      let next = i + 1;
+      for (let k = 1; k < w.length; k++) {
+        if (!ENV_SHORT_VALUE.has(w[k])) continue;
+        const attached = w.slice(k + 1);
+        const value = attached !== '' ? attached : words[i + 1];
+        if (attached === '') next = i + 2;
+        if (w[k] === 'S') split = { value, next };
+        break;
+      }
+      i = next;
+    } else if (ASSIGNMENT_RE.test(w)) i += 1;
+    else break;
     if (split) {
       if (split.value === undefined) return null;
       return checkText([split.value, ...words.slice(split.next)].join(' '), ctx, depth + 1, 'env -S');
     }
-    if (w === '--') { i += 1; break; }
-    if (ENV_VALUE.has(w)) i += 2;
-    else if (w.startsWith('-') || ASSIGNMENT_RE.test(w)) i += 1;
-    else break;
   }
   while (i < words.length && ASSIGNMENT_RE.test(words[i])) i += 1;
   if (i >= words.length) return atStart ? hit('environment dump', words) : null;
@@ -552,30 +615,96 @@ function checkGh(words) {
 
 // ---- git ----
 
-const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
+// git's own options before the subcommand. git reads these by exact name (no prefixes).
+const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source']);
+const GIT_FLAGS = new Set([
+  '-p', '-P', '--paginate', '--no-pager', '--no-replace-objects', '--no-lazy-fetch', '--no-optional-locks',
+  '--no-advice', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+  '--exec-path', '--html-path', '--man-path', '--info-path', '-v', '--version', '-h', '--help',
+]);
+const GIT_EQUALS = ['--git-dir=', '--work-tree=', '--namespace=', '--config-env=', '--super-prefix=', '--attr-source=', '--exec-path=', '--list-cmds='];
 
-// A path the hook can resolve: literal, with no expansion left in it (`~/` is fine).
-const LITERAL_PATH_RE = /^(?:~\/|~$|[^~$`])[^$`]*$/;
+// A path the hook can resolve: literal, with no expansion left in it (`~/` is fine) and
+// no `{}` placeholder (xargs -I{}, find -exec).
+const LITERAL_PATH_RE = /^(?:~\/|~$|[^~$`{}])[^$`{}]*$/;
 
-function checkGit(words, ctx) {
+/**
+ * Reads options the way git's parse-options does: a long option by its exact name or a
+ * unique prefix (`--li` is `--list`), `--no-<name>` turns one off, short flags may be
+ * clustered and repeated (`-vv`, `-zl`), and an option that takes a value takes the
+ * rest of its cluster or the next word (`-tbool`, `-t bool`, `--file=F`, `--fil F`).
+ * `spec.long` maps each long name to true when it takes a value; `spec.short` maps a
+ * letter to its long name. An unknown or ambiguous option sets `unknown`.
+ * @returns {{ on: Map<string, number>, pos: string[], unknown: boolean }}
+ */
+function parseGitOptions(args, spec, stopAtNonOption) {
+  const on = new Map();
+  const pos = [];
+  let unknown = false;
+  const count = (name) => on.set(name, (on.get(name) || 0) + 1);
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (w === '--') { pos.push(...args.slice(i + 1)); break; }
+    if (w.startsWith('--')) {
+      const eq = w.indexOf('=');
+      const typed = eq === -1 ? w.slice(2) : w.slice(2, eq);
+      let name = resolveLong(typed, spec.long);
+      if (name === null && typed.startsWith('no-')) {
+        // A negated option turns something off; it never prints more.
+        if (resolveLong(typed.slice(3), spec.long) !== null) continue;
+      }
+      if (name === null) { unknown = true; continue; }
+      count(name);
+      if (spec.long.get(name) && eq === -1) i += 1;
+      continue;
+    }
+    if (w.startsWith('-') && w !== '-') {
+      for (let k = 1; k < w.length; k++) {
+        const name = spec.short.get(w[k]);
+        if (name === undefined) { unknown = true; break; }
+        count(name);
+        if (spec.long.get(name)) {
+          if (k === w.length - 1) i += 1;
+          break;
+        }
+      }
+      continue;
+    }
+    if (stopAtNonOption) { pos.push(...args.slice(i)); break; }
+    pos.push(w);
+  }
+  return { on, pos, unknown };
+}
+
+function checkGit(words, ctx, depth) {
   const repo = { dirs: [], gitDir: null, unknown: false };
+  const aliases = [];
   let i = 1;
   while (i < words.length && words[i].startsWith('-')) {
     const w = words[i];
-    const value = words[i + 1];
-    if (w === '-C') {
+    const eq = GIT_EQUALS.find((p) => w.startsWith(p));
+    const opt = eq ? eq.slice(0, -1) : w;
+    const value = eq ? w.slice(eq.length) : words[i + 1];
+    if (!eq && !GIT_VALUE.has(w) && !GIT_FLAGS.has(w)) repo.unknown = true; // --bare, or one git doesn't know
+    if (opt === '-C') {
       if (value === undefined || !LITERAL_PATH_RE.test(value)) repo.unknown = true;
       else repo.dirs.push(value);
     }
-    let gitDir = null;
-    if (w === '--git-dir') gitDir = value === undefined ? '' : value;
-    if (w.startsWith('--git-dir=')) gitDir = w.slice('--git-dir='.length);
-    if (gitDir !== null) {
-      if (!LITERAL_PATH_RE.test(gitDir)) repo.unknown = true;
-      else repo.gitDir = gitDir;
+    if (opt === '--git-dir') {
+      if (value === undefined || !LITERAL_PATH_RE.test(value)) repo.unknown = true;
+      else repo.gitDir = value;
     }
-    if ((w === '-c' || w === '--config-env') && value !== undefined && /^include/i.test(value)) repo.unknown = true;
-    i += GIT_VALUE.has(w) ? 2 : 1;
+    if ((opt === '-c' || opt === '--config-env') && value !== undefined) {
+      if (/^include/i.test(value)) repo.unknown = true;
+      const alias = /^alias\.[^=]*=([\s\S]*)$/i.exec(value);
+      if (opt === '-c' && alias) aliases.push(alias[1]);
+    }
+    i += !eq && GIT_VALUE.has(w) ? 2 : 1;
+  }
+  // An alias set with -c runs a shell command (`!...`) or another git command.
+  for (const body of aliases) {
+    const found = checkText(body.startsWith('!') ? body.slice(1) : `git ${body}`, ctx, depth + 1, 'git alias');
+    if (found) return found;
   }
   const sub = words[i];
   if (sub === undefined) return null;
@@ -586,14 +715,9 @@ function checkGit(words, ctx) {
   if (sub.startsWith('credential-') && pos.includes('get')) return hit('git credential helper get', words);
   if (sub === 'var' && args.some((w) => w === '-l' || w === '--list')) return hit('git var -l', words);
   if (sub === 'config') return checkGitConfig(args, words, ctx, repo);
-  if (sub === 'remote') {
-    const verbose = args.some((w) => w === '-v' || w === '--verbose');
-    if ((pos.length === 0 && verbose) || pos[0] === 'get-url' || pos[0] === 'show') {
-      return remoteUrlPrint(words, ctx, repo);
-    }
-    return null;
-  }
-  if (sub === 'ls-remote' && args.includes('--get-url')) return remoteUrlPrint(words, ctx, repo);
+  if (sub === 'remote') return checkGitRemote(args, words, ctx, repo);
+  if (sub === 'ls-remote') return checkLsRemote(args, words, ctx, repo);
+  if (sub === 'submodule') return checkSubmoduleForeach(args, ctx, depth);
   return null;
 }
 
@@ -605,37 +729,82 @@ function remoteUrlPrint(words, ctx, repo) {
   return ctx.repoHasCredentialUrl(repo) ? hit('remote URL that holds a credential', words) : null;
 }
 
-const CONFIG_VALUE = new Set(['-f', '--file', '--blob', '--type', '--default', '--comment', '--value', '--url']);
-const CONFIG_LIST_FLAGS = new Set(['-l', '--list']);
+// git remote: -v/--verbose (counted, prefixes such as --verb) must come before the
+// subcommand. With no subcommand and -v, get-url and show print URLs; an option git
+// doesn't know is treated as one that prints.
+const REMOTE_SPEC = { long: new Map([['verbose', false]]), short: new Map([['v', 'verbose']]) };
+
+function checkGitRemote(args, words, ctx, repo) {
+  const { on, pos, unknown } = parseGitOptions(args, REMOTE_SPEC, true);
+  const prints = unknown || (pos.length === 0 && on.has('verbose')) || pos[0] === 'get-url' || pos[0] === 'show';
+  return prints ? remoteUrlPrint(words, ctx, repo) : null;
+}
+
+// git ls-remote prints the URL with --get-url (or a prefix of it), and on stderr
+// ("From <url>") when no repository is named, unless -q. An unknown option counts as a
+// print.
+const LS_REMOTE_SPEC = {
+  long: new Map([
+    ['quiet', false], ['upload-pack', true], ['exec', true], ['tags', false], ['branches', false],
+    ['heads', false], ['refs', false], ['get-url', false], ['sort', true], ['exit-code', false],
+    ['symref', false], ['server-option', true],
+  ]),
+  short: new Map([['q', 'quiet'], ['t', 'tags'], ['b', 'branches'], ['h', 'heads'], ['o', 'server-option']]),
+};
+
+function checkLsRemote(args, words, ctx, repo) {
+  const { on, pos, unknown } = parseGitOptions(args, LS_REMOTE_SPEC, false);
+  const prints = unknown || on.has('get-url') || (pos.length === 0 && !on.has('quiet'));
+  return prints ? remoteUrlPrint(words, ctx, repo) : null;
+}
+
+// git submodule [--quiet] foreach [--recursive] <command>: the command runs in every
+// submodule, a repo the hook does not read, so it is checked again with the target
+// marked as changed (every URL print blocks).
+function checkSubmoduleForeach(args, ctx, depth) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) i += 1;
+  if (args[i] !== 'foreach') return null;
+  i += 1;
+  while (i < args.length && args[i].startsWith('-')) i += 1;
+  if (i >= args.length) return null;
+  return checkText(args.slice(i).join(' '), { ...ctx, targetChanged: true }, depth + 1, 'git submodule foreach');
+}
+
+// git config, legacy options and the `git config <subcommand>` options together.
+const CONFIG_SPEC = {
+  long: new Map([
+    ['global', false], ['system', false], ['local', false], ['worktree', false], ['file', true], ['blob', true],
+    ['get', false], ['get-all', false], ['get-regexp', false], ['get-urlmatch', false], ['replace-all', false],
+    ['add', false], ['unset', false], ['unset-all', false], ['rename-section', false], ['remove-section', false],
+    ['list', false], ['fixed-value', false], ['edit', false], ['get-color', false], ['get-colorbool', false],
+    ['type', true], ['bool', false], ['int', false], ['bool-or-int', false], ['bool-or-str', false], ['path', false],
+    ['expiry-date', false], ['null', false], ['name-only', false], ['includes', false], ['show-origin', false],
+    ['show-scope', false], ['show-names', false], ['default', true], ['comment', true], ['all', false],
+    ['regexp', false], ['value', true], ['url', true], ['append', false],
+  ]),
+  short: new Map([['f', 'file'], ['l', 'list'], ['e', 'edit'], ['z', 'null'], ['t', 'type']]),
+};
 // Pattern reads: always blocked, since a pattern can reach any key.
-const CONFIG_PATTERN_FLAGS = new Set(['--get-regexp', '--regexp', '--get-urlmatch', '--url']);
-const CONFIG_GET_FLAGS = new Set(['--get', '--get-all', '--all']);
-const CONFIG_OTHER_FLAGS = new Set([
-  '--unset', '--unset-all', '--add', '--replace-all', '--rename-section', '--remove-section',
-  '-e', '--edit', '--get-color', '--get-colorbool',
-]);
+const CONFIG_PATTERN = ['get-regexp', 'regexp', 'get-urlmatch', 'url'];
+const CONFIG_GET = ['get', 'get-all', 'all'];
+const CONFIG_OTHER = ['unset', 'unset-all', 'add', 'replace-all', 'rename-section', 'remove-section', 'edit', 'get-color', 'get-colorbool'];
 // Options that point git config at a file the hook does not read.
-const CONFIG_OTHER_FILE = new Set(['-f', '--file', '--blob', '--system', '--worktree']);
+const CONFIG_OTHER_FILE = ['file', 'blob', 'system', 'worktree'];
 const CONFIG_SUBCOMMANDS = new Set(['get', 'list', 'set', 'unset', 'rename-section', 'remove-section', 'edit']);
 
 function checkGitConfig(args, words, ctx, repo) {
-  const flags = new Set();
-  const pos = [];
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i];
-    if (CONFIG_VALUE.has(w)) { flags.add(w); i += 1; }
-    else if (w.startsWith('-')) flags.add(w.split('=')[0]);
-    else pos.push(w);
-  }
+  const { on, pos, unknown } = parseGitOptions(args, CONFIG_SPEC, false);
+  const has = (names) => names.some((name) => on.has(name));
+  if (unknown) return hit('git config with an option the hook cannot read', words);
   let sub = null;
   if (pos.length > 0 && CONFIG_SUBCOMMANDS.has(pos[0])) sub = pos.shift();
-  const has = (set) => [...flags].some((f) => set.has(f));
 
-  if (sub === 'list' || (sub === null && has(CONFIG_LIST_FLAGS))) return hit('git config --list', words);
+  if (sub === 'list' || (sub === null && on.has('list'))) return hit('git config --list', words);
   if (sub !== null && sub !== 'get') return null;
-  if (has(CONFIG_PATTERN_FLAGS)) return hit('git config read of a credential key', words);
-  if (has(CONFIG_OTHER_FLAGS)) return null;
-  const isGet = sub === 'get' || has(CONFIG_GET_FLAGS) || pos.length === 1;
+  if (has(CONFIG_PATTERN)) return hit('git config read of a credential key', words);
+  if (has(CONFIG_OTHER)) return null;
+  const isGet = sub === 'get' || has(CONFIG_GET) || pos.length === 1;
   const key = pos[0];
   if (!isGet || key === undefined) return null;
   if (isSecretConfigKey(key)) return hit('git config read of a credential key', words);
@@ -659,14 +828,27 @@ function checkPrintenv(words, atStart) {
 
 // ---- Where git runs ----
 
-// A command that may change which repo, or which config, a later git command reads: a
-// folder change, sourcing a script, or setting a GIT_* variable, HOME or XDG_CONFIG_HOME.
-// Matched on the raw text, nested strings included, so it errs on the side of "changed".
-const TARGET_WORD_RE = /(?:^|[\s;&|(){}`'"])(?:cd|pushd|popd|source|\.)(?=$|[\s;&|()`'"])/;
+// A command that may change which repo, or which config, a git command reads, or run it
+// somewhere else: a folder change (`cd`, also as `\cd` or `"cd"`, `pushd`, `popd`,
+// `chdir`), sourcing a script (`source`, `.`), `env -C`/`--chdir` and `sudo -D`/`--chdir`
+// (also in a cluster or as a prefix such as `--ch`), a command run per item or per
+// folder (`git submodule foreach`, `xargs`, `parallel`, `find -exec`/`-execdir`/`-ok`/
+// `-okdir`), or setting a GIT_* variable, HOME or XDG_CONFIG_HOME. Matched on the words
+// of the raw text with quotes and backslashes removed, nested strings included, so it
+// errs on the side of "changed".
+const TARGET_WORDS = new Set([
+  'cd', 'pushd', 'popd', 'chdir', 'source', '.', 'foreach', 'xargs', 'parallel',
+  '-exec', '-execdir', '-ok', '-okdir',
+]);
+const CHDIR_RUNNERS = new Set(['env', 'sudo']);
+const CHDIR_FLAG_RE = /^(?:-[A-Za-z0-9]*[CD]|--ch)/;
 const TARGET_VAR_RE = /(?:^|[^A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)=/;
 
 export function changesGitTarget(command) {
-  return TARGET_WORD_RE.test(command) || TARGET_VAR_RE.test(command);
+  if (TARGET_VAR_RE.test(command)) return true;
+  const words = command.replace(/\\/g, '').split(/[\s;&|(){}`'"<>]+/).filter((w) => w !== '');
+  if (words.some((w) => TARGET_WORDS.has(w))) return true;
+  return words.some((w) => CHDIR_RUNNERS.has(basename(w))) && words.some((w) => CHDIR_FLAG_RE.test(w));
 }
 
 /**
