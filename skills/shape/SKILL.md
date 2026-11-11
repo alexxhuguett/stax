@@ -88,9 +88,11 @@ done. The script decides, not you, so a near miss is never guessed into a refere
     3. `create` the parent (parent-ticket option), then every child, blockers first,
        with the staged inputs and actor `owner` (commands.md, "After approval");
     4. `get` each new ticket and compare it with the staged one; stop on a difference;
-    5. run `parallel-safety.mjs` on the project's real tickets; on any overlap or
-       conflict stop, leave the tickets `proposed` and show the lines, so a colliding
-       ticket never becomes ready;
+    5. run `shape.mjs plan` (for the new parent) and `parallel-safety.mjs` on the
+       project's real tickets, since open work may have landed since staging and
+       parallel-safety alone misses overlaps across waves; on any finding stop, leave
+       the tickets `proposed` and show the lines, so a colliding ticket never becomes
+       ready;
     6. `set state` each ticket to `approved`, actor `owner`, the parent first.
     Every write goes through the `tickets` skill's adapter rows, never a raw tracker or
     docs call, so the lock, re-read and actor rules hold.

@@ -39,7 +39,9 @@ export const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/;
 export const BRIEF_SECTIONS = ['Goal', 'Scope', 'Done when', 'Owns', 'Blocked by', 'Out of scope', 'References', 'Risk', 'Size', 'Milestone log'];
 export const PARENT_SECTIONS = ['Goal', 'Children', 'Done when', 'Milestone log'];
 const ID_RE = /^[A-Za-z0-9_-]+$/;
-const CHILD_REF_RE = /^[A-Za-z][A-Za-z_-]*[0-9]+$/;
+// An id-shaped word in a parent's Children: the tickets.md id grammar ([A-Za-z0-9_-]+)
+// with at least one letter and one digit, so "AB2-9" counts and "Wave" or "0" do not.
+export const CHILD_REF_RE = /^(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]+$/;
 const CLOSED_STATES = new Set(['merged', 'dropped']);
 
 /** A rejected value as the one-line message shows it: printable ASCII only, at most 60 characters. */
@@ -194,7 +196,7 @@ export function checkPlanFolder(dir, parentId = null) {
   // Every id-shaped word in Children (letters, then digits) must be a child of this plan.
   const childIds = new Set(children.map((c) => c.id));
   for (const w of [...named].filter((x) => CHILD_REF_RE.test(x)).sort(compareIds)) {
-    if (!childIds.has(w)) say(parent.id, `"Children" names ${w}, which is not a child ticket of ${parent.id} in the staging folder`);
+    if (!childIds.has(w)) say(parent.id, `"Children" names ${w}, which is not a child ticket of ${parent.id} in this folder`);
   }
   if (children.length === 0) say(parent.id, 'the plan has no child tickets');
 
@@ -250,7 +252,7 @@ export function checkPlanFolder(dir, parentId = null) {
     // Blockers exist and come from the same or an earlier wave.
     for (const b of c.blocked_by) {
       const bt = byId.get(b);
-      if (!bt) say(c.id, `blocked_by names ${b}, which is not in the staging folder (copy it in)`);
+      if (!bt) say(c.id, `blocked_by names ${b}, which is not in this folder`);
       else if (bt.parent === parent.id && bt.wave > c.wave) say(c.id, `blocked by ${b} of wave ${bt.wave}, a later wave than its own ${c.wave}`);
     }
     if (blockersOf(c.id).has(c.id)) say(c.id, 'blocked_by has a cycle through this ticket');

@@ -120,17 +120,22 @@ Same inputs and body files as staged, same order (parent, then blockers first). 
 every `create`, `get` the ticket and compare its frontmatter and its body above
 `## Milestone log` with the staged one (the `proposed` line differs by its time and
 actor); any other difference means the tracker changed something, so stop and report.
-Then, still before any state change, run parallel-safety on the project's real tickets:
+Then, still before any state change, run both plan checks on the project's real
+tickets, because open work may have landed since staging, and parallel-safety compares
+tickets only within one wave:
 
 ```sh
+node "$SHAPE" plan "$DIR" --parent ACME-20
 node "$PS" --tickets "$DIR"
 ```
 
-It must end `plan: OK`. On `OVERLAPS FOUND` or any conflict, stop: leave the new tickets
-`proposed`, show the conflict lines and say "Shape stopped: the new plan overlaps open
-work; nothing was approved", so the coordinator never gets a colliding ticket as ready.
-With another tracker, run it with `--from` on the open tickets listed as for staging,
-plus the new ones. Only on `plan: OK` set the states.
+They must end `plan: OK, ...` and `plan: OK`. On any finding (a `plan:` problem line,
+`OVERLAPS FOUND`, a conflict, or a non-zero exit), stop: leave the new tickets
+`proposed`, show the lines and say "Shape stopped: the new plan overlaps open work;
+nothing was approved", so the coordinator never gets a colliding ticket as ready. With
+another tracker, list the open tickets again as for staging, put stand-ins for them and
+for the new tickets (real ids) in a fresh folder, and run both checks there. Only when
+both are clean set the states.
 
 With a tracker that assigns ids: keep a table staged id -> real id; before each create,
 replace staged ids in `blocked_by` and in the `## Blocked by` section with the real ones.

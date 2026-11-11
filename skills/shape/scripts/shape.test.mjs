@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkInput, checkPlanFolder, doneWhenProblems } from './shape.mjs';
+import { checkInput, checkPlanFolder, doneWhenProblems, CHILD_REF_RE } from './shape.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, 'shape.mjs');
@@ -269,5 +269,44 @@ test('a merged ticket on the same files is not open work', () => {
 test('the parent may only list ids of its own children', () => {
   const dir = stage([GOOD[0]], { parentBody: '## Goal\nSearch.\n\n## Children\nWave 0: ACME-21. Wave 1: ACME-29.\n\n## Done when\n1. Merged.\n' });
   const { problems } = checkPlanFolder(dir);
-  assert.deepEqual(problems, ['ACME-20: "Children" names ACME-29, which is not a child ticket of ACME-20 in the staging folder']);
+  assert.deepEqual(problems, ['ACME-20: "Children" names ACME-29, which is not a child ticket of ACME-20 in this folder']);
+});
+
+// ---- Round 3: the re-check after creation, and the Children id pattern ----
+
+test('R1: an open ticket in another wave that lands before approval is caught on the real folder', () => {
+  // The plan is created (still proposed) in the project's folder; meanwhile another plan's
+  // approved ticket in wave 0 took src/reports/ and the surface "reports page".
+  const work = tmp();
+  const dir = path.join(work, 'tickets');
+  fs.mkdirSync(dir);
+  const pb = path.join(work, 'p.md');
+  fs.writeFileSync(pb, '## Goal\nReports.\n\n## Children\nWave 0: ACME-31.\n\n## Done when\n1. Merged.\n');
+  tp(['create', '--id', 'ACME-30', '--parent-ticket', '--title', 'Reports', '--wave', '0', '--size', 'L', '--risk', 'normal', '--taste', 'false', '--body-file', pb, '--dir', dir]);
+  const ob = path.join(work, 'o.md');
+  fs.writeFileSync(ob, childBody({ owns: ['src/reports/'], blocked: [] }));
+  tp(['create', '--id', 'ACME-31', '--parent', 'ACME-30', '--title', 'Reports table', '--wave', '0', '--size', 'S', '--risk', 'normal', '--taste', 'false', '--owns', 'src/reports/', '--surface', 'reports page', '--body-file', ob, '--dir', dir]);
+  tp(['set-state', 'ACME-30', 'approved', '--actor', 'owner', '--dir', dir]);
+  tp(['set-state', 'ACME-31', 'approved', '--actor', 'owner', '--dir', dir]);
+  const nb = path.join(work, 'n.md');
+  fs.writeFileSync(nb, '## Goal\nExport.\n\n## Children\nWave 1: ACME-41.\n\n## Done when\n1. Merged.\n');
+  tp(['create', '--id', 'ACME-40', '--parent-ticket', '--title', 'Export', '--wave', '0', '--size', 'L', '--risk', 'normal', '--taste', 'false', '--body-file', nb, '--dir', dir]);
+  const cb = path.join(work, 'c.md');
+  fs.writeFileSync(cb, childBody({ owns: ['src/reports/export/'], blocked: [] }));
+  tp(['create', '--id', 'ACME-41', '--parent', 'ACME-40', '--title', 'Export button', '--wave', '1', '--size', 'S', '--risk', 'normal', '--taste', 'false', '--owns', 'src/reports/export/', '--surface', 'reports page', '--body-file', cb, '--dir', dir]);
+  // parallel-safety alone (different waves) passes it ...
+  const ps = spawnSync(process.execPath, [path.resolve(HERE, '../../../scripts/parallel-safety.mjs'), '--tickets', dir], { encoding: 'utf8' });
+  assert.equal(ps.status, 0, ps.stdout + ps.stderr);
+  // ... and the plan check on the real folder stops it.
+  const r = run(['plan', dir, '--parent', 'ACME-40']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^plan: ACME-41: owns src\/reports\/export\/, overlapping open ticket ACME-31 \(approved\)/m);
+  assert.match(r.stdout, /^plan: ACME-41: has the surface "reports page" of open ticket ACME-31 \(approved\)/m);
+});
+
+test('the Children id pattern follows the tickets.md id grammar', () => {
+  for (const id of ['T2', 'ACME-12', 'AB2-9', 'A1B', 'x_1', '2A', 'ab-2-c']) assert.ok(CHILD_REF_RE.test(id), id);
+  for (const w of ['Wave', '0', '12', 'and', 'a.1', '']) assert.ok(!CHILD_REF_RE.test(w), w);
+  const dir = stage([GOOD[0]], { parentBody: '## Goal\nSearch.\n\n## Children\nWave 0: ACME-21. Wave 1: AB2-9.\n\n## Done when\n1. Merged.\n' });
+  assert.deepEqual(checkPlanFolder(dir).problems, ['ACME-20: "Children" names AB2-9, which is not a child ticket of ACME-20 in this folder']);
 });
