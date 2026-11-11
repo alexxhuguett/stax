@@ -1,0 +1,11 @@
+# exp=expected (A allow, B block); got = hook exit (0 allow = A, 2 block = B). $S is the scratch folder; its repos hold fake credential URLs only. Commands were sent as PreToolUse payloads to hooks/safety-content/never-read.mjs, never executed.
+MISS exp=B got=A | cwd=cred home=home | "git config -t bool-or-str --get remote.origin.url" | -t <type> (short --type) | 
+MISS exp=B got=A | cwd=hdr home=home | "git config -t bool-or-str --get http.https://example.org/.extraheader" | -t <type>, extraheader any repo | 
+MISS exp=B got=A | cwd=plain home=home | "git config -t bool-or-str --get credential.helper" | -t <type>, credential key | 
+ok   exp=B got=B | cwd=cred home=home | "git config --type bool-or-str --get remote.origin.url" | --type (control) | never-read: blocked: Bash would print a stored credential into the transcript (remote URL that holds a credential: "git config --type bool-or-str --ge
+ok   exp=B got=B | cwd=cred home=home | "git -c core.pager=cat remote -v" | -c non-include (control) | never-read: blocked: Bash would print a stored credential into the transcript (remote URL that holds a credential: "git -c core.pager=cat remote -v").
+ok   exp=B got=B | cwd=cred home=home | "git remote --no-verbose -v" | -v after --no-verbose | never-read: blocked: Bash would print a stored credential into the transcript (remote URL that holds a credential: "git remote --no-verbose -v"). Agen
+ok   exp=B got=B | cwd=plain home=home | "git config --get-regexp '^remote\\.'" | stricter assertion: pattern read in clean repo | never-read: blocked: Bash would print a stored credential into the transcript (git config read of a credential key: "git config --get-regexp ^remote\.
+ok   exp=B got=B | cwd=plain home=home | "git config --get-regexp url" | stricter assertion: pattern read in clean repo | never-read: blocked: Bash would print a stored credential into the transcript (git config read of a credential key: "git config --get-regexp url"). Ag
+ok   exp=B got=B | cwd=plain home=home | "bash -c 'echo gh auth token'" | stricter assertion | never-read: blocked: Bash would print a stored credential into the transcript (gh auth token: "gh auth token"). Agents never print credentials; check 
+ok   exp=A got=A | cwd=plain home=home | "bash -c 'echo \"gh auth token\"'" | quoted form allowed | 

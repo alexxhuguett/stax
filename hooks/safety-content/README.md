@@ -87,41 +87,70 @@ below is blocked, each near-miss is allowed, and a form not listed is not caught
    command word is matched by its last path part (`/opt/homebrew/bin/gh` is `gh`). A
    quoted argument is one word, so `echo "gh auth token"` and
    `git commit -m 'block gh auth token'` do not match; unquoted text that spells a form
-   (`echo gh auth token`) does.
+   (`echo gh auth token`) does. A quoted `;` or `+` word (the end of a `find -exec`
+   command) ends the sequence. A command word the hook cannot resolve, one that starts
+   with `$` or a backtick (`$(which gh)`, `"$(command -v gh)"`, `"$GH"`), is read as `gh`
+   and as `git`.
 5. **Command strings are read again**, from step 1: `sh`, `bash`, `zsh`, `dash`, `ksh`,
-   `fish` with `-c` (also in a cluster such as `-lc`, after `-o opt`, or `--command`);
-   `su`, `runuser` and `script` with `-c` / `--command`; `eval` (its arguments joined);
-   `env -S` / `--split-string`. If the string cannot be read (an unclosed quote,
-   substitution or here-document), the command is **blocked** (fail closed). Nesting
-   deeper than 8 levels is blocked.
+   `fish` with `-c` (also in a cluster such as `-lc`, or `--command`), where the string
+   is the first word that is not an option, past other options, `--`, the values of
+   `-o`/`-O` (also at the end of a cluster, `-eo pipefail`), `--rcfile` and
+   `--init-file`; `su`, `runuser` and `script` with `-c` / `--command`; `eval` (its
+   arguments joined); `env -S`, also in a cluster (`-iS`, `-vS`, `-iS'...'`), and
+   `--split-string` or a unique prefix of it (`--sp`); `git submodule foreach <command>`
+   (with the target marked as changed, below); `git -c alias.<name>=<value>` (a `!`
+   value as a shell command, any other as `git <value>`); a here-document or
+   here-string read by a command that has a shell word (`bash <<'EOF'`,
+   `sh <<< '...'`). If the string cannot be read (an unclosed quote, substitution or
+   here-document), the command is **blocked** (fail closed). Nesting deeper than 8
+   levels is blocked.
 6. **Command start**, used only for the environment dump (row 7): leading `VAR=value`
    assignments and `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!`, `{`,
    `builtin` are skipped, then these prefixes with their options: `env`, `sudo`, `doas`,
    `command` (not `-v`/`-V`), `nice`, `ionice`, `timeout` (and its duration), `nohup`,
    `exec`, `time`, `xargs`, `stdbuf`, `setsid`, `chronic`, `unbuffer`, `caffeinate`. A
    flag that takes a value may end a cluster (`sudo -iu user`).
+7. **git options are read the way git reads them.** For `git config`, `git remote` and
+   `git ls-remote` (git's parse-options): a long option by its exact name or any unique
+   prefix (`--li` is `--list`, `--get-r` is `--get-regexp`, `--fil F` is `--file F`,
+   `--verb` is `--verbose`, `--get-u` is `--get-urlmatch` or, for ls-remote,
+   `--get-url`); `--no-<name>` (and its prefixes) only turns an option off; short flags
+   may be clustered and repeated (`-vv`, `-zl`); an option that takes a value takes the
+   rest of its cluster or the next word (`-t bool`, `-tbool`, `--type=bool`, `-f F`).
+   For `git remote`, options stop at the subcommand. An unknown or ambiguous option
+   (`--get-`, `--re`) makes `git config` **block** and makes `git remote` /
+   `git ls-remote` count as a URL print (row 5). git's own options before the
+   subcommand are read by exact name, as git does; `--config-env=...` and
+   `--git-dir=...` are read in both spellings, and an option git doesn't list there
+   (`--bare`) makes the target unknown.
 
 | # | Blocked | Allowed near-misses |
 |---|---|---|
 | 1 | `gh auth status` with `--show-token` or `-t`, anywhere among its arguments, with or without `=value` (unless the value is `false`, `f` or `0`), alone or in a cluster of short flags before `h` (`-at`); flags that take a value (`--hostname`/`-h`, `--user`/`-u`, ...) may come before `status` | `gh auth status`, `gh auth status -h <host>`, `-t=false`, `gh auth login`, `gh auth refresh`, `gh auth setup-git`, `gh issue create -t ...`; any gh form with `--help` |
 | 2 | `gh auth token` and `gh auth git-credential`, with any options | `gh auth token --help` |
 | 3 | `git credential fill` or `get`; `git credential-<helper> get` and the helper binary `git-credential-<helper> get` (any path); `git var -l`. git global options (`-C dir`, `-c k=v`, `--git-dir`, `-P`, ...) may come first | `git credential approve`, `git credential reject`, `git credential-cache exit`, `git var GIT_EDITOR`, `--help` |
-| 4 | **Always:** `git config --list`, `-l`, `list`; every pattern read: `--get-regexp`, `--get-urlmatch`, `get --regexp`, `get --url`; a key read (`--get`, `--get-all`, `get`, `get --all`, or `git config <key>`) whose key contains `credential` or `extraheader` in any letter case, or a URL with a credential (`url.https://user:pass@host/.insteadof`) | writing or unsetting keys (`git config credential.helper store`, `--unset`, `set`, `unset`); reading other keys (`user.name`, `core.editor`); `--help` |
-| 5 | **Unless the target is a known clean repo** (below): a key read whose key contains `url` or `http` in any letter case, or a regular-expression character other than `.` (`remote.<n>.url`, `pushurl`, `url.<base>.insteadOf`, `http.proxy`, `remote.*.url`); `git remote -v` / `--verbose`; `git remote get-url`; `git remote show`; `git ls-remote --get-url` | the same in a known clean repo; `git remote`, `git remote add`, `git fetch`, `git config --get user.name` in any repo |
+| 4 | **Always** (options read as in step 7): `git config --list`, `-l`, `list`; every pattern read: `--get-regexp`, `--get-urlmatch`, `get --regexp`, `get --url`; `git config` with an unknown or ambiguous option; a key read (`--get`, `--get-all`, `get`, `get --all`, or `git config <key>`, after any `-t <type>`, `--default <v>`, `--file <f>`) whose key contains `credential` or `extraheader` in any letter case, whose variable name (after the last `.`) contains `pass`, `token` or `secret` (`sendemail.smtpPass`, `github.token`), or a URL with a credential (`url.https://user:pass@host/.insteadof`) | writing or unsetting keys (`git config credential.helper store`, `--unset`, `set`, `unset`); reading other keys (`user.name`, `core.editor`, `user.signingKey`); `--help` |
+| 5 | **Unless the target is a known clean repo** (below): a key read whose key contains `url`, `http` or `proxy` in any letter case, or a regular-expression character other than `.` (`remote.<n>.url`, `pushurl`, `url.<base>.insteadOf`, `http.proxy`, `remote.<n>.proxy`, `core.gitProxy`, `remote.*.url`); `git remote -v` / `--verbose`, repeated or by prefix (`-vv`, `--verb`); `git remote get-url`; `git remote show`; `git remote` or `git ls-remote` with an unknown option; `git ls-remote --get-url` (or a prefix); `git ls-remote` with no repository and no `-q` (it prints `From <url>`) | the same in a known clean repo; `git remote`, `git remote add`, `git remote --no-verbose`, `git ls-remote origin`, `git fetch`, `git config --get user.name` in any repo |
 | 6 | `printenv` naming a secret variable, at any word | `printenv HOME`, `printenv TOKENIZER_PATH`, `--help`, `--version` |
 | 7 | At a command start (step 6): bare `printenv` and bare `env` (options and `VAR=value` only, no command), which print every variable | `env FOO=bar npm test`, `env -u GH_TOKEN npm test`, `which env`, `man printenv`, `python -m venv env` |
 
 **A known clean repo.** A row-5 command is allowed only when all of these hold; otherwise
 it is blocked (fail closed):
 
-- The command doesn't change where git runs or what it reads: no `cd`, `pushd`, `popd`,
-  `source` or `.` word anywhere in the text (nested strings included), and no
-  `GIT_*=`, `HOME=` or `XDG_CONFIG_HOME=` assignment or export. The hook's own
+- The command doesn't change where git runs or what it reads. Its words, read from the
+  raw text with quotes and backslashes removed (nested strings included), have no
+  `cd` (also `\cd`, `"cd"`, `builtin cd`), `pushd`, `popd`, `chdir`, `source` or `.`; no
+  per-item or per-folder runner: `foreach` (`git submodule foreach`), `xargs`,
+  `parallel`, `-exec`, `-execdir`, `-ok`, `-okdir`; and, when `env` or `sudo` is a word,
+  no `-C`/`-D` flag (also in a cluster, `-iC`) or `--ch...` option (`--chdir`). The text
+  has no `GIT_*=`, `HOME=` or `XDG_CONFIG_HOME=` assignment or export. The hook's own
   environment has no `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG`,
   `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`.
-- `-C` and `--git-dir` values are literal paths (no `$`, backtick, `~user`), resolved from
-  the payload's `cwd`; no `-c include...` / `--config-env include...`; for `git config`,
-  no `-f`, `--file`, `--blob`, `--system` or `--worktree`.
+- `-C` and `--git-dir` values are literal paths (no `$`, backtick, `~user`, `{` or `}`),
+  resolved from the payload's `cwd`; no `-c include...` / `--config-env include...` /
+  `--config-env=include...` (any letter case, `includeIf` too); no git option before the
+  subcommand that git doesn't list (`--bare`); for `git config`, no `--file`, `--blob`,
+  `--system` or `--worktree`, by any prefix or short form (`-f`, `--fil`, `--sys`).
 - The git config the command reads holds no credential URL and no `[include]` or
   `[includeIf]` section. The files read: the repo's config, found by walking up from the
   `-C` folder (or `cwd`) to a `.git` folder, or through a worktree's `.git` file and its
@@ -144,10 +173,16 @@ so this built-in rule applies in every domain.
 of a secret variable, and secret names the part rule misses (`DATABASE_URL`, `GHTOKEN`):
 both v1.1 follow-ups, with a domain key for secret names; `export -p`, `set`,
 `declare -x`; a bare `env` / `printenv` after a prefix not in step 6; a shell or `xargs`
-reading the command from stdin (`echo 'gh auth token' | sh`) or from a file; command
+reading the command from a pipe (`echo 'gh auth token' | sh`; a here-document or
+here-string is checked, step 5) or from a file; command
 strings run by other tools (`watch '...'`, `ssh host '...'`, `python -c`, `node -e`); reading a
 credential helper's store file directly (list it in `never_read`); `gh api` calls that
-echo a token; scripts that print a credential. The real boundary is a scoped credential
+echo a token; scripts that print a credential. Commands built to get around the hook,
+outside the threat model (our own agents' mistakes): brace expansion
+(`gh auth {token,}`), `xargs` appending words from stdin (`echo token | xargs gh auth`),
+aliases defined earlier or stored in a config (`gh alias set`, a git `alias.*` key in a
+file). A stored secret under a git config key whose name has none of the words above
+(`credential`, `extraheader`, `pass`, `token`, `secret`, `url`, `http`, `proxy`). The real boundary is a scoped credential
 per domain (decision 2026-11-11, T14).
 
 ## no-ai-attribution

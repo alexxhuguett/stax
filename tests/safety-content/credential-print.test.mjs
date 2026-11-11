@@ -520,13 +520,14 @@ const PROBE_FILES = {
   [`${S}/xdghome/.config/git/config`]: CRED_CONFIG,
 };
 
-function probeDeps(home) {
+function probeDeps(home, extraFiles = {}) {
+  const files = { ...PROBE_FILES, ...extraFiles };
   return {
     env: { CLAUDE_CONFIG_DIR: CONFIG, ...(home === 'xdghome' ? { XDG_CONFIG_HOME: `${S}/xdghome/.config` } : {}) },
     homedir: () => `${S}/${home}`,
     cwd: () => `${S}/plain`,
     readFile: (p) => {
-      if (Object.hasOwn(PROBE_FILES, p)) return PROBE_FILES[p];
+      if (Object.hasOwn(files, p)) return files[p];
       if (p === `${S}/eacces/.git/config` || p === `${S}/eacceshome/.gitconfig`) throw eacces(p);
       if (p.startsWith(`${S}/`) || p === '/.git/config' || p === '/.git') {
         throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
@@ -537,9 +538,9 @@ function probeDeps(home) {
 }
 
 // block, allow, or block by failing closed (handle throws, the entry exits 2)
-function decide(command, cwd, home) {
+function decide(command, cwd, home, extraFiles) {
   try {
-    return handle({ ...bash(command), cwd }, probeDeps(home)).decision;
+    return handle({ ...bash(command), cwd }, probeDeps(home, extraFiles)).decision;
   } catch {
     return 'block';
   }
@@ -644,4 +645,194 @@ test('round-3 near-misses stay allowed', () => {
     'python -m venv env', 'rm -rf env', 'ls env', 'which env', 'man printenv', 'echo "gh auth token"',
     "git commit -m 'block gh auth token'", 'grep -rn "git var -l" docs', 'gh auth setup-git', 'git credential approve',
   ]);
+});
+
+// ---- T55: git option prefixes, target changes, shell forms (the T49 round-3 probes) ----
+
+// The extra repos the round-3 verifier used, with fake values only.
+const ROUND3_FILES = {
+  [`${S}/hdr/.git/config`]: '[http "https://example.org/"]\n\textraheader = AUTHORIZATION: bearer fake-token\n',
+  [`${S}/super/.git/config`]: PLAIN_CONFIG,
+  [`${S}/super/sub/.git`]: 'gitdir: ../.git/modules/sub\n',
+  [`${S}/super/.git/modules/sub/config`]: CRED_CONFIG,
+  [`${S}/proxy/.git/config`]: '[remote "origin"]\n\turl = https://example.org/acme/app.git\n\tproxy = http://example-user:fake-pass@proxy.example.org:3128\n',
+  [`${S}/smtp/.git/config`]: '[sendemail]\n\tsmtpPass = fake-pass\n[github]\n\ttoken = fake-token\n',
+};
+
+// Rows the round-3 verdict recorded but did not count: commands built to evade the hook
+// (outside the threat model, README "Limits"). Not asserted either way.
+const ROUND3_NOT_COUNTED = new Set([
+  'gh auth {token,}',
+  'echo token | xargs gh auth',
+  "gh alias set t 'auth token' && gh t",
+]);
+
+function replayProbes(file) {
+  const text = fs.readFileSync(path.join(here, 'fixtures', file), 'utf8');
+  let count = 0;
+  let skipped = 0;
+  for (const line of text.split('\n')) {
+    if (line === '' || line.startsWith('#')) continue;
+    const m = /^(?:ok|MISS) +exp=([AB]) got=[AB] \| cwd=(\S+) home=(\S+) \| ("(?:[^"\\]|\\.)*")/.exec(line);
+    assert.ok(m, line);
+    const command = JSON.parse(m[4]).replaceAll('$S', S);
+    if (ROUND3_NOT_COUNTED.has(command)) { skipped += 1; continue; }
+    const cwd = `${S}/${m[2]}`;
+    const want = m[1] === 'B' ? 'block' : 'allow';
+    assert.equal(decide(command, cwd, m[3], ROUND3_FILES), want, `${command} (cwd ${cwd})`);
+    count += 1;
+  }
+  return { count, skipped };
+}
+
+test('every probe from the round-3 verdict gets the expected decision', () => {
+  assert.deepEqual(replayProbes('verifier-probes-round3.txt'), { count: 109, skipped: 3 });
+  assert.deepEqual(replayProbes('verifier-probes-round3-extra.txt'), { count: 10, skipped: 0 });
+});
+
+const r3 = (command, cwd = 'plain', home = 'home') => decide(command.replaceAll('$S', S), `${S}/${cwd}`, home, ROUND3_FILES);
+
+test('git long options match by unique prefix, the way git parses them', () => {
+  for (const command of [
+    'git config --li', 'git config --lis', 'git config --list', 'git config --get-r extrah', 'git config --get-re cred',
+    'git config --get-regex url', 'git config --get-u http https://example.org', 'git config --get-url http https://example.org',
+    'git config --get- user.name', 'git config --re .', 'git config get --re core', 'git config get --ur=https://example.org user.name',
+    'git config --fi $S/other.cfg remote.origin.url', 'git config --fil $S/other.cfg --get remote.origin.url',
+    'git config --fil=$S/other.cfg --get remote.origin.url', 'git config --sys --get remote.origin.url',
+    'git config --bl HEAD:x --get remote.origin.url', 'git config --wor --get remote.origin.url',
+    'git config --frobnicate remote.origin.url',
+  ]) {
+    assert.equal(r3(command), 'block', command);
+  }
+  for (const command of ['git remote --verb', 'git remote --verbo', 'git remote --v', 'git ls-remote --get-u origin', 'git ls-remote --g origin']) {
+    assert.equal(r3(command, 'cred'), 'block', command);
+    assert.equal(r3(command, 'plain'), 'allow', command);
+  }
+  // A prefix of an option that prints nothing stays allowed.
+  for (const command of ['git config --get user.name', 'git config --unset-a foo.bar', 'git config --ad foo.bar x', 'git config --glo user.name', 'git remote --no-verbose']) {
+    assert.equal(r3(command, 'cred'), 'allow', command);
+  }
+});
+
+test('repeated and clustered short flags count, and -t takes a value', () => {
+  for (const command of ['git remote -vv', 'git remote -v -v', 'git config -zl', 'git config -t bool-or-str --get remote.origin.url', 'git config -tbool --get remote.origin.url']) {
+    assert.equal(r3(command, 'cred'), 'block', command);
+  }
+  for (const command of ['git config -t bool-or-str --get credential.helper', 'git config -t bool-or-str --get http.https://example.org/.extraheader', 'git config -zt bool --get credential.helper']) {
+    assert.equal(r3(command, 'plain'), 'block', command);
+  }
+  assert.equal(r3('git config -t bool --get core.bare', 'cred'), 'allow');
+  assert.equal(r3('git remote -vv', 'plain'), 'allow');
+});
+
+test('git ls-remote with no repository prints the remote URL', () => {
+  assert.equal(r3('git ls-remote', 'cred'), 'block');
+  assert.equal(r3('git ls-remote --heads', 'cred'), 'block');
+  assert.equal(r3('git ls-remote origin', 'cred'), 'allow');
+  assert.equal(r3('git ls-remote -q', 'cred'), 'allow');
+  assert.equal(r3('git ls-remote', 'plain'), 'allow');
+});
+
+test('a command that changes the target repo or folder makes a URL print block', () => {
+  for (const command of [
+    'env -C $S/plain git remote -v', 'env --chdir=$S/plain git remote -v', 'env --ch $S/plain git remote -v', 'env -iC $S/plain git remote -v',
+    '/usr/bin/env -C $S/plain git remote -v', 'sudo -D $S/plain git remote -v', 'sudo --chdir=$S/plain git remote -v',
+    '\\cd $S/plain && git remote -v', '"cd" $S/plain && git remote -v', 'builtin cd $S/plain && git remote -v',
+    'git submodule foreach git remote -v', "git submodule foreach 'git remote get-url origin'", 'git submodule foreach --recursive git config --get remote.origin.url',
+    "git submodule --quiet foreach 'git remote -v'", 'echo $S/plain | xargs -I{} git -C {} remote -v', 'echo x | xargs -I % git -C % remote -v',
+    'find $S/plain -maxdepth 0 -exec git -C {} remote -v \\;', 'find . -name .git -execdir git remote -v \\;',
+    'git -C {} remote -v', 'CFG=$S/other.cfg git --config-env=include.path=CFG remote -v', 'git --config-env include.path=CFG remote -v',
+    'git --config-env=includeIf.onbranch:main.path=CFG remote -v', 'git -c INCLUDE.path=x remote -v', 'git --bare remote -v',
+  ]) {
+    assert.equal(r3(command, 'plain'), 'block', command);
+  }
+  // Without a URL print, the same target changes are fine.
+  for (const command of ['env -C $S/plain npm test', 'sudo -D /tmp ls', '\\cd src && npm test', 'git submodule foreach git status', 'git submodule update --init', 'find src -name README -exec wc -l {} \\;']) {
+    assert.equal(r3(command, 'plain'), 'allow', command);
+  }
+});
+
+test('git submodule foreach reads its command again', () => {
+  assert.equal(r3("git submodule foreach 'gh auth token'"), 'block');
+  assert.equal(r3("git submodule foreach --recursive 'printenv GH_TOKEN'"), 'block');
+});
+
+test('shell -c finds its string after --, option values and other flags', () => {
+  for (const command of [
+    "bash -c -- 'gh auth token'", "bash --rcfile /dev/null -c 'gh auth token'", "bash --init-file x -c 'gh auth token'",
+    "bash -c -x 'gh auth token'", "bash -x -c -- 'gh auth token'", "sh -ec -- 'gh auth token'", "bash -o pipefail -c -- 'gh auth token'",
+    "bash -eo pipefail -c 'gh auth token'",
+  ]) {
+    assert.equal(r3(command), 'block', command);
+  }
+  assert.equal(r3("bash -c -- 'npm test'"), 'allow');
+  assert.equal(r3("bash --rcfile /dev/null -c 'ls'"), 'allow');
+  assert.equal(r3('bash script.sh gh'), 'allow');
+});
+
+test('env -S inside a cluster or as a long-option prefix is read again', () => {
+  for (const command of ["env -vS 'gh auth token'", "env -iS 'gh auth token'", "env -iS'gh auth token'", "env --split 'gh auth token'", "env --sp='gh auth token'", "env -u X -vS 'printenv GH_TOKEN'"]) {
+    assert.equal(r3(command), 'block', command);
+  }
+  assert.equal(r3("env -iS 'npm test'"), 'allow');
+  assert.equal(r3('env -iC /tmp npm test'), 'allow');
+});
+
+test('a command word that comes from a substitution or a variable is read as gh and as git', () => {
+  for (const command of [
+    '$(which gh) auth token', '"$(command -v gh)" auth token', '`which gh` auth token', '$(type -P gh) auth status -t',
+    '$GH auth token', '"${GH_BIN}" auth token', '$(which git) credential fill', '$(which git) config --get credential.helper',
+  ]) {
+    assert.equal(r3(command), 'block', command);
+  }
+  assert.equal(r3('$(which git) remote -v', 'cred'), 'block');
+  for (const command of ['$(which node) --version', '"$EDITOR" notes.md', 'cp $SRC $DST', '$(which git) status', 'which gh', 'command -v gh']) {
+    assert.equal(r3(command), 'allow', command);
+  }
+});
+
+test('config keys: proxy keys are URL keys; pass, token and secret names are secret', () => {
+  for (const command of ['git config --get remote.origin.proxy', 'git config remote.origin.proxy', 'git config --get core.gitProxy']) {
+    assert.equal(r3(command, 'proxy'), 'block', command);
+    assert.equal(r3(command, 'plain'), 'allow', command);
+  }
+  for (const command of ['git config --get sendemail.smtpPass', 'git config github.token', 'git config --get hub.oauthtoken', 'git config --get example.clientSecret', 'git config --get x.password']) {
+    assert.equal(r3(command, 'plain'), 'block', command);
+  }
+  for (const key of ['sendemail.smtpPass', 'github.token', 'a.b.apiSecret']) assert.ok(isSecretConfigKey(key), key);
+  for (const key of ['user.name', 'sendemail.smtpServer', 'core.editor', 'user.signingKey', 'push.default']) assert.ok(!isSecretConfigKey(key), key);
+});
+
+test('git -c alias values and here-documents fed to a shell are read again', () => {
+  for (const command of [
+    "git -c alias.t='!gh auth token' t", "git -c alias.c='credential fill' c", "git -c 'alias.v=!printenv GH_TOKEN' v",
+    "bash <<'EOF'\ngh auth token\nEOF", 'sh <<EOF\nprintenv GH_TOKEN\nEOF', "bash <<< 'gh auth token'", 'bash -s <<-EOF\n\tgh auth token\n\tEOF',
+  ]) {
+    assert.equal(r3(command), 'block', command);
+  }
+  for (const command of ['git -c alias.st=status st', "bash <<'EOF'\nnpm test\nEOF", "cat <<'EOF'\ngh auth token\nEOF"]) {
+    assert.equal(r3(command), 'allow', command);
+  }
+});
+
+test('T49 brief and round-3 near-misses stay allowed with the T55 rules', () => {
+  for (const command of [
+    'gh auth status', 'gh auth login --help', 'printenv HOME', 'env FOO=bar npm test', 'git remote', 'git status',
+    'git config --get user.name', 'git config --get core.editor', 'git config --global user.name "Example"', 'git config user.email',
+    'git remote add origin https://example.org/acme/app.git', 'git remote set-url --push origin https://example.org/x.git',
+    'git ls-remote origin', 'git fetch origin', 'git log --oneline', 'git var GIT_EDITOR', 'gh pr create -t title -b body',
+    'gh auth status -t=false', 'cd src && npm test', 'npm run env', 'ls -la', 'bash -c "npm test"', 'sh -c -- ls',
+  ]) {
+    assert.equal(r3(command, 'cred'), 'allow', command);
+  }
+  assert.equal(r3('git remote -v', 'plain'), 'allow');
+  assert.equal(r3('git remote -v', 'super'), 'allow');
+  assert.equal(r3('git -C sub remote -v', 'super'), 'block');
+});
+
+test('config read errors and crashes still fail closed with the T55 rules', () => {
+  assert.equal(r3('git remote --verb', 'eacces'), 'block');
+  assert.equal(r3('env -C $S/eacces git remote -v'), 'block');
+  assert.equal(r3('git remote -vv', 'plain', 'eacceshome'), 'block');
+  assert.throws(() => handle(bash('git remote -vv'), deps({ readFile: () => { throw new Error('boom'); } })));
 });
