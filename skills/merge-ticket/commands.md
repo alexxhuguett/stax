@@ -20,7 +20,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs"
 ```
 <!-- cc:end -->
 
-It prints the main checkout's absolute path (also from a worktree, without running git):
+It prints the main checkout's absolute path (also from a worktree):
 note it as `MAIN`. The other names: `ID` is the ticket id (`ACME-12`), `INT` is
 `branches.integration` (`dev`), `BR` is the ticket's `claimed_by`
 (`t/ACME-12-search-box`), and `RUN` is the run folder, which holds `run-log.md` and

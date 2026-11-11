@@ -18,9 +18,9 @@ CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 ```
 <!-- cc:end -->
 
-The stax script `scripts/main-checkout.mjs` finds the main checkout from the repo's files
-instead of running git, because the command hooks block git inside a command
-substitution. A printed `write-docs:` line stops the step.
+The stax script `scripts/main-checkout.mjs` asks git for the main checkout inside node,
+because the command hooks block git inside a shell command substitution but not a `node`
+one. A printed `write-docs:` line stops the step.
 
 Then read the settings with the stax YAML reader, never by eye, so a value outside the
 subset fails here instead of being misread. The project file is `MAIN/.stax/config.yml`

@@ -31,9 +31,9 @@ DIR="$(node "${CLAUDE_PLUGIN_ROOT}/scripts/main-checkout.mjs" --tickets)"
 ```
 <!-- cc:end -->
 `main-checkout.mjs` prints the main checkout, and with `--tickets` its
-`<tracker.tickets_folder>` (default `work/tickets`). It reads the repo's files and runs no
-git, because the command hooks block git inside a command substitution; a substitution of
-this `node` command is fine. When the project is stax itself, use the main checkout's copy
+`<tracker.tickets_folder>` (default `work/tickets`). It asks git from inside node, because
+the command hooks block git inside a shell command substitution; a substitution of this
+`node` command is fine. When the project is stax itself, use the main checkout's copy
 of the script, `TP="$MAIN/scripts/tickets-plain.mjs"`, so a ticket branch never runs its
 own edited copy.
 

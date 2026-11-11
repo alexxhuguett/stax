@@ -5,13 +5,14 @@
 // project's plain-files tickets folder instead: <main checkout>/<tracker.tickets_folder>,
 // default work/tickets.
 //
-// It reads git's files and runs no git process, so skills can run it where the command
-// hooks block git inside a command substitution (hooks/safety-commands/README.md):
-// - a `.git` folder: the main checkout is the folder that holds it;
-// - a `.git` file (`gitdir: <path>`) whose git dir has a `commondir` file (a linked
-//   worktree): the main checkout is the parent of that common dir;
-// - a `.git` file with no `commondir` (a submodule or a separate git dir): the folder
-//   that holds the `.git` file.
+// It asks git where the repository is (`git rev-parse --git-common-dir`), so it agrees
+// with git on every repo layout, and prints a plain path that a skill types into later
+// git commands. A node script that runs git is not a command substitution, so skills can
+// run it where the command hooks block git inside one (hooks/safety-commands/README.md).
+// - The main checkout is the parent of the common dir when that is named `.git`.
+// - A common dir with another name (a submodule or a separate git dir) is accepted only
+//   outside a linked worktree; then the main checkout is git's `--show-toplevel`.
+// - Where git refuses, the repo is bare, or the result is not a folder, it refuses too.
 //
 // Usage: node scripts/main-checkout.mjs [--tickets]
 // Exit 0: the path on stdout. Exit 1: not in a repo, or unreadable settings (stderr says
@@ -20,6 +21,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
 
@@ -28,68 +30,50 @@ const DEFAULT_TICKETS = 'work/tickets';
 
 export class Fail extends Error {}
 
-function readText(file) {
+// Variables that point git somewhere other than the current folder. The main checkout is
+// defined by the folder (docs/contracts/config.md), so they are dropped.
+const GIT_ENV_DROP = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'];
+
+function git(cwd, args) {
+  const env = { ...process.env };
+  for (const k of GIT_ENV_DROP) delete env[k];
   try {
-    return fs.readFileSync(file, 'utf8');
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
-    throw new Fail(`main-checkout: ${file}: cannot read (${err.code || err.message})`);
+    if (err.code === 'ENOENT') throw new Fail('main-checkout: git is not installed or not on PATH');
+    const why = String(err.stderr || '').trim().split('\n')[0] || `git exited ${err.status}`;
+    throw new Fail(`main-checkout: not in a repository (git: ${why}); run this from the project's repo`);
   }
 }
 
-/** The main checkout for `cwd`, or a Fail when no repo encloses it. */
-export function mainCheckout(cwd = process.cwd()) {
-  let dir = path.resolve(cwd);
+const isDir = (p) => {
   try {
-    dir = fs.realpathSync.native(dir);
-  } catch {
-    throw new Fail(`main-checkout: ${dir}: folder not found`);
-  }
-  for (;;) {
-    const dotGit = path.join(dir, '.git');
-    let st = null;
-    try {
-      st = fs.statSync(dotGit);
-    } catch {
-      st = null;
-    }
-    if (st && st.isDirectory()) return dir;
-    if (st && st.isFile()) return fromGitFile(dotGit, dir);
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  throw new Fail(`main-checkout: not in a repository (no .git in ${path.resolve(cwd)} or any folder above it); run this from the project's repo`);
-}
-
-function fromGitFile(dotGit, holder) {
-  const text = readText(dotGit);
-  const m = /^gitdir: (.+?)\r?\n?$/.exec(text);
-  if (!m) throw new Fail(`main-checkout: ${dotGit}: not a "gitdir: <path>" file`);
-  const gitDir = path.resolve(holder, m[1]);
-  // git refuses a .git file whose git dir is gone (a pruned worktree, or a main repo
-  // that was moved). Never fall back to the folder itself: that would name a worktree
-  // as the main checkout.
-  if (!isGitDir(gitDir)) {
-    throw new Fail(`main-checkout: ${dotGit} points to ${gitDir}, which is not a git dir (pruned worktree or moved repo?); repair it with "git worktree repair" from the main checkout`);
-  }
-  const commonFile = path.join(gitDir, 'commondir');
-  if (!fs.existsSync(commonFile)) return holder;
-  const common = readText(commonFile).replace(/\r?\n$/, '');
-  if (!common) throw new Fail(`main-checkout: ${commonFile}: empty`);
-  const commonDir = path.resolve(gitDir, common);
-  if (!isGitDir(commonDir)) {
-    throw new Fail(`main-checkout: ${commonFile} names ${commonDir}, which is not a git dir; the main checkout can't be found`);
-  }
-  return fs.realpathSync.native(path.dirname(commonDir));
-}
-
-/** A folder with a HEAD file, as git requires of a git dir. */
-function isGitDir(dir) {
-  try {
-    return fs.statSync(dir).isDirectory() && fs.statSync(path.join(dir, 'HEAD')).isFile();
+    return fs.statSync(p).isDirectory();
   } catch {
     return false;
   }
+};
+
+/** The main checkout for `cwd`, or a Fail where git refuses or the answer is unclear. */
+export function mainCheckout(cwd = process.cwd()) {
+  const dir = path.resolve(cwd);
+  if (!isDir(dir)) throw new Fail(`main-checkout: ${dir}: folder not found`);
+  const lines = git(dir, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--is-bare-repository'])
+    .split('\n').filter((l) => l !== '');
+  if (lines.length !== 3) throw new Fail(`main-checkout: unexpected answer from git rev-parse: ${JSON.stringify(lines)}`);
+  const [gitDir, common, bare] = lines;
+  if (bare !== 'false') throw new Fail(`main-checkout: ${common} is a bare repository, which has no main checkout`);
+  if (!isDir(common)) throw new Fail(`main-checkout: git named ${common} as the common dir, which is not a folder`);
+  let main;
+  if (path.basename(common) === '.git') main = path.dirname(common);
+  else if (gitDir === common) {
+    // A submodule or a separate git dir, not a linked worktree: its work tree is the checkout.
+    main = git(dir, ['rev-parse', '--show-toplevel']).replace(/\n$/, '');
+  } else {
+    throw new Fail(`main-checkout: the common dir ${common} is not named .git, so the main checkout of this linked worktree can't be told; run this from the main checkout`);
+  }
+  if (!isDir(main)) throw new Fail(`main-checkout: ${main}: main checkout not found`);
+  return fs.realpathSync.native(main);
 }
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
