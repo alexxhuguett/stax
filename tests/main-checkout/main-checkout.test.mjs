@@ -86,6 +86,8 @@ describe('main-checkout: where it is run', () => {
     const gd = path.join(m, '.git', 'worktrees', 'w');
     fs.mkdirSync(gd, { recursive: true });
     fs.writeFileSync(path.join(gd, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(gd, 'HEAD'), 'ref: refs/heads/t/T1-x\n');
+    fs.writeFileSync(path.join(m, '.git', 'HEAD'), 'ref: refs/heads/dev\n');
     const w = path.join(root, 'w');
     fs.mkdirSync(w);
     fs.writeFileSync(path.join(w, '.git'), 'gitdir: ../proj/.git/worktrees/w\n');
@@ -98,10 +100,61 @@ describe('main-checkout: where it is run', () => {
     const root = tmp('stax-mc-sub-');
     const gd = path.join(root, 'super', '.git', 'modules', 'lib');
     fs.mkdirSync(gd, { recursive: true });
+    fs.writeFileSync(path.join(gd, 'HEAD'), 'ref: refs/heads/main\n');
     const sub = path.join(root, 'super', 'lib');
     fs.mkdirSync(sub);
     fs.writeFileSync(path.join(sub, '.git'), `gitdir: ${gd}\n`);
     assert.equal(run(sub).out, `${sub}\n`);
+  });
+
+  // Fix round 1: a worktree whose admin folder is gone must never pass for the main
+  // checkout. git refuses each of these; so does the script, with exit 1 and no output.
+  const gitRefuses = (cwd) => {
+    const r = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8' });
+    assert.notEqual(r.status, 0, `git accepted ${cwd}`);
+  };
+  const failsLoud = (cwd, re) => {
+    for (const args of [[], ['--tickets']]) {
+      const r = run(cwd, args);
+      assert.equal(r.code, 1, `${cwd} ${args}: ${r.out}`);
+      assert.equal(r.out, '');
+      assert.match(r.err, re);
+    }
+  };
+
+  test('a pruned worktree admin folder fails, as git does', () => {
+    const { main: m, wt: w } = repo();
+    fs.rmSync(path.join(m, '.git', 'worktrees', 't1'), { recursive: true });
+    gitRefuses(w);
+    failsLoud(w, /^main-checkout: .*\.git points to .*, which is not a git dir/);
+    failsLoud(path.join(w, 'src', 'deep'), /which is not a git dir/);
+  });
+
+  test('a main repo that was moved (stale absolute gitdir) fails, as git does', () => {
+    const { root, main: m } = repo();
+    const outside = path.join(root, 'wt-out');
+    git(m, 'worktree', 'add', '-q', '-b', 't/T2-y', outside);
+    fs.renameSync(m, path.join(root, 'moved'));
+    gitRefuses(outside);
+    failsLoud(outside, /which is not a git dir/);
+  });
+
+  test('a commondir that names a missing folder fails, as git does', () => {
+    const { main: m, wt: w } = repo();
+    fs.writeFileSync(path.join(m, '.git', 'worktrees', 't1', 'commondir'), '../../../gone/.git\n');
+    gitRefuses(w);
+    failsLoud(w, /commondir names .*, which is not a git dir/);
+  });
+
+  test('a gitdir with no HEAD file fails', () => {
+    const dir = tmp('stax-mc-nohead-');
+    const gd = path.join(dir, 'admin');
+    fs.mkdirSync(gd);
+    const w = path.join(dir, 'w');
+    fs.mkdirSync(w);
+    fs.writeFileSync(path.join(w, '.git'), `gitdir: ${gd}\n`);
+    gitRefuses(w);
+    failsLoud(w, /which is not a git dir/);
   });
 
   test('outside a repository it exits 1 with a clear message and prints nothing', () => {

@@ -66,15 +66,29 @@ function fromGitFile(dotGit, holder) {
   const m = /^gitdir: (.+?)\r?\n?$/.exec(text);
   if (!m) throw new Fail(`main-checkout: ${dotGit}: not a "gitdir: <path>" file`);
   const gitDir = path.resolve(holder, m[1]);
+  // git refuses a .git file whose git dir is gone (a pruned worktree, or a main repo
+  // that was moved). Never fall back to the folder itself: that would name a worktree
+  // as the main checkout.
+  if (!isGitDir(gitDir)) {
+    throw new Fail(`main-checkout: ${dotGit} points to ${gitDir}, which is not a git dir (pruned worktree or moved repo?); repair it with "git worktree repair" from the main checkout`);
+  }
   const commonFile = path.join(gitDir, 'commondir');
   if (!fs.existsSync(commonFile)) return holder;
   const common = readText(commonFile).replace(/\r?\n$/, '');
   if (!common) throw new Fail(`main-checkout: ${commonFile}: empty`);
-  const main = path.dirname(path.resolve(gitDir, common));
+  const commonDir = path.resolve(gitDir, common);
+  if (!isGitDir(commonDir)) {
+    throw new Fail(`main-checkout: ${commonFile} names ${commonDir}, which is not a git dir; the main checkout can't be found`);
+  }
+  return fs.realpathSync.native(path.dirname(commonDir));
+}
+
+/** A folder with a HEAD file, as git requires of a git dir. */
+function isGitDir(dir) {
   try {
-    return fs.realpathSync.native(main);
+    return fs.statSync(dir).isDirectory() && fs.statSync(path.join(dir, 'HEAD')).isFile();
   } catch {
-    throw new Fail(`main-checkout: ${main}: main checkout not found (from ${commonFile})`);
+    return false;
   }
 }
 
