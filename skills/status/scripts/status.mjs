@@ -1,0 +1,973 @@
+#!/usr/bin/env node
+// /ax:status, the deterministic part: the accepted input grammar (W9), where the project's
+// settings, run folder and digests are (docs/contracts/config.md, run-folder.md), reading the
+// run log (run-log.md) and the tickets (through the adapter's `get` and `find ready` rows,
+// verbs.md), and rendering each scope (W11). It only reads: it never writes a ticket, the run
+// log, a digest or any other file.
+//
+// Command line (run from the project's repo or one of its worktrees):
+//   node status.mjs scope '<argument>'
+//       Exit 0 and the scope as JSON when the argument is in the grammar below; otherwise
+//       the usage on stderr and exit 2. Reads nothing.
+//   node status.mjs where
+//       Prints JSON: main checkout, project, settings files, tracker adapter and its file,
+//       tickets folder, run folder, digests folder, budgets. Exit 1 on unreadable settings.
+//   node status.mjs show '<argument>' [--get '<command with {id}>'] [--find-ready '<command>']
+//                   [--run-folder <dir>] [--digests <dir>] [--now <UTC timestamp>]
+//       Checks the grammar first (usage and exit 2, nothing read), then reads and prints the
+//       scope. --get and --find-ready are the adapter's rows for those verbs, with --json;
+//       every scope but `digest` needs them.
+//
+// Accepted grammar (the whole argument, after trimming spaces at both ends):
+//   (empty)      /^$/                          overview
+//   agents       /^agents$/                    running workers and verifiers
+//   digest       /^digest$/                    newest digest plus "Decided for you" since it
+//   wave <n>     /^wave (0|[1-9][0-9]*)$/      roll-up of one wave
+//   <id>         /^[A-Za-z0-9][A-Za-z0-9_-]*$/ one ticket, or the roll-up of a parent ticket;
+//                                              never the bare word wave
+// Anything else prints the usage and reads nothing.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from '../../../scripts/lib/yaml.mjs';
+
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
+export const ID_RE = /^[A-Za-z0-9_-]+$/; // tickets.md and run-log.md
+// An id this command passes to an adapter starts with a letter or digit, so it can never be
+// read as an option ("--json"); the same rule verify-ticket uses.
+export const ARG_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+export const WAVE_RE = /^wave (0|[1-9][0-9]*)$/;
+export const NOT_RUNNING_MS = 10 * 60 * 1000; // decision 2026-11-11: "claimed, not running" after ~10 min
+const MAX_ARG = 100;
+const SHOW_LINES = 8; // line numbers listed per run-log problem before "+k more"
+
+export const USAGE = `usage: /ax:status [scope]
+  (nothing)     one-screen overview
+  <ticket id>   one ticket: state, worker, last milestones, evidence   (ACME-12)
+  <parent id>   roll-up of a parent ticket's children                  (ACME-10)
+  agents        running workers and verifiers
+  wave <n>      roll-up of one wave                                    (wave 2)
+  digest        the latest morning digest, and "Decided for you" since it`;
+
+export class Fail extends Error {
+  constructor(message, code = 1) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Grammar
+
+/** The scope for an argument, or null when it is outside the accepted grammar. */
+export function parseScope(arg) {
+  if (typeof arg !== 'string' || arg.length > MAX_ARG) return null;
+  const a = arg.replace(/^ +| +$/g, '');
+  if (a === '') return { kind: 'overview' };
+  if (a === 'agents') return { kind: 'agents' };
+  if (a === 'digest') return { kind: 'digest' };
+  const w = WAVE_RE.exec(a);
+  if (w) {
+    const n = Number(w[1]);
+    return Number.isSafeInteger(n) ? { kind: 'wave', wave: n } : null;
+  }
+  if (ARG_ID_RE.test(a) && a !== 'wave') return { kind: 'id', id: a }; // a bare "wave" lacks its number
+  return null;
+}
+
+/** A rejected value as a message shows it: printable ASCII only, at most 60 characters. */
+export function shown(v) {
+  const safe = [...String(v)].map((c) => (/^[\x20-\x7e]$/.test(c) ? c : `\\u{${c.codePointAt(0).toString(16)}}`)).join('');
+  return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
+}
+
+// ---------------------------------------------------------------------------
+// Time
+
+const TS_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?Z$/;
+
+export function parseTs(s) {
+  const m = typeof s === 'string' ? TS_RE.exec(s) : null;
+  if (!m) return null;
+  const [y, mo, d, h, mi, se] = m.slice(1).map((x) => (x === undefined ? 0 : Number(x)));
+  const ms = Date.UTC(y, mo - 1, d, h, mi, se);
+  const back = new Date(ms);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || se > 59) return null;
+  return ms;
+}
+
+/** A date-only or timestamp milestone prefix ("2026-11-10" or "2026-11-10T09:05Z"). */
+function parseDateOrTs(s) {
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(s)) return parseTs(`${s}T00:00Z`);
+  return parseTs(s);
+}
+
+export function ago(ms) {
+  if (ms < 60 * 1000) return 'under 1 min';
+  const min = Math.floor(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
+}
+
+/** "7 min ago", or "16:15Z, after now" for a time later than now (a clock that is off). */
+export function since(ms, now) {
+  // A minute of slack: a heartbeat written while the view was being read is not "after now".
+  return ms > now + 60 * 1000 ? `${clock(ms, now)}, after now` : `${ago(Math.max(0, now - ms))} ago`;
+}
+
+/** "14:30Z" on the day of `now`, else "2026-11-10 14:30Z". */
+export function clock(ms, now) {
+  const iso = new Date(ms).toISOString();
+  const same = iso.slice(0, 10) === new Date(now).toISOString().slice(0, 10);
+  return same ? `${iso.slice(11, 16)}Z` : `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
+}
+
+function naturalCompare(a, b) {
+  return String(a).localeCompare(String(b), 'en', { numeric: true });
+}
+
+// ---------------------------------------------------------------------------
+// Run log (docs/contracts/run-log.md)
+
+export const EVENTS = ['approved', 'started', 'built', 'verifying', 'verified', 'failed', 'merged', 'blocked', 'dropped',
+  'needs-decision', 'decision', 'signal', 'proposed', 'granted', 'paused', 'resumed', 'stopped', 'budget-hit',
+  'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end'];
+const LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
+const DFY_CHECKED = /^decided[- ]for[- ]you/i;
+export const DFY_RE = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) decision ([A-Za-z0-9_-]+) decided-for-you: (extra-round|merged-with-follow-up|blocked); (fail-safe|fail-open|-); follow-up ([A-Za-z0-9_-]+); (\S.*)$/;
+
+// Reasons a line is not read, or read with a warning. Keys group the footer.
+const NOT_READ = {
+  format: 'not in the line format "<timestamp> <event> <ticket> <detail>"',
+  timestamp: 'timestamp is not YYYY-MM-DDTHH:MMZ (UTC)',
+  ticket: 'ticket field is not a ticket id or "-"',
+  orphan: 'continuation line with no event line above it',
+  noticket: 'ticket field names no ticket in the tracker',
+};
+const WARN = {
+  unknown: 'event not in the run-log contract, kept as is',
+  future: 'dated after now',
+  order: 'earlier than the line above it',
+};
+
+/**
+ * Parses run-log text. Returns { lines, events, problems }: `events` are the event lines it
+ * could read ({ n, ts, event, ticket, detail, raw, cont }), `problems` every line it could
+ * not read or read with a warning ({ n, key, raw }). Line numbers are file line numbers.
+ */
+export function parseRunLog(text, now = Date.now()) {
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const events = [];
+  const problems = [];
+  let last = null;
+  let prevTs = null;
+  lines.forEach((rawLine, i) => {
+    const raw = rawLine.replace(/\r$/, '');
+    const n = i + 1;
+    if (raw.trim() === '' || raw.startsWith('#')) return;
+    if (raw.startsWith('  ')) {
+      if (last) last.cont.push(raw.slice(2));
+      else problems.push({ n, key: 'orphan', raw });
+      return;
+    }
+    last = null;
+    const m = LINE_RE.exec(raw);
+    if (!m) return problems.push({ n, key: 'format', raw });
+    const ts = parseTs(m[1]);
+    if (ts === null) return problems.push({ n, key: 'timestamp', raw });
+    if (m[3] !== '-' && !ID_RE.test(m[3])) return problems.push({ n, key: 'ticket', raw });
+    const ev = { n, ts, event: m[2], ticket: m[3], detail: m[4] ?? '', raw, cont: [] };
+    if (!EVENTS.includes(ev.event)) problems.push({ n, key: 'unknown', raw });
+    if (ts > now) problems.push({ n, key: 'future', raw });
+    else if (prevTs !== null && ts < prevTs) problems.push({ n, key: 'order', raw });
+    prevTs = ts;
+    events.push(ev);
+    last = ev;
+  });
+  return { lines: lines.length, events, problems };
+}
+
+export function readRunLog(file, now) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return { missing: file, lines: 0, events: [], problems: [] };
+    throw new Fail(`${file}: ${err.message}`);
+  }
+  return { file, ...parseRunLog(text, now) };
+}
+
+/** Drops events whose ticket field names no ticket (gather found it is not one); records why. */
+export function markNotTickets(log, notTickets) {
+  const keep = [];
+  for (const e of log.events) {
+    if (e.ticket !== '-' && notTickets.has(e.ticket)) log.problems.push({ n: e.n, key: 'noticket', raw: e.raw });
+    else keep.push(e);
+  }
+  log.events = keep;
+  log.problems.sort((a, b) => a.n - b.n);
+  return log;
+}
+
+/** Line numbers as "12, 40, 41 (+3 more)". */
+function lineList(ns) {
+  const head = ns.slice(0, SHOW_LINES).join(', ');
+  return ns.length > SHOW_LINES ? `${head} (+${ns.length - SHOW_LINES} more)` : head;
+}
+
+/** The run-log footer: how many lines were not read, grouped by reason; warnings after. */
+export function runLogFooter(log, now) {
+  if (log.missing) return [`Run log: none yet at ${log.missing}.`];
+  const out = [];
+  const byKey = (keys) => keys.map((k) => [k, log.problems.filter((p) => p.key === k).map((p) => p.n)]).filter(([, ns]) => ns.length);
+  const notRead = byKey(Object.keys(NOT_READ));
+  const warn = byKey(Object.keys(WARN));
+  const count = new Set(log.problems.filter((p) => NOT_READ[p.key]).map((p) => p.n)).size;
+  if (!notRead.length && !warn.length) return [];
+  out.push(count ? `Run log: ${count} line${count === 1 ? '' : 's'} not read (not in the contract's format; nothing guessed):` : 'Run log:');
+  for (const [k, ns] of notRead) out.push(`- ${NOT_READ[k]}: line${ns.length === 1 ? '' : 's'} ${lineList(ns)}`);
+  for (const [k, ns] of warn) {
+    const what = k === 'future' ? `${WARN[k]} (${clock(now, now)})` : WARN[k];
+    if (k === 'unknown') {
+      const names = [...new Set(log.problems.filter((p) => p.key === k).map((p) => p.raw.split(' ')[1]))];
+      out.push(`- ${what} (${names.join(', ')}): line${ns.length === 1 ? '' : 's'} ${lineList(ns)}`);
+    } else out.push(`- read, but ${what}: line${ns.length === 1 ? '' : 's'} ${lineList(ns)}`);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Decided for you (digest.md, run-log.md)
+
+/** The first rule a checked line breaks, or null when it is accepted. */
+export function dfyRule(raw) {
+  const m = DFY_RE.exec(raw);
+  if (!m) return 'does not match the decided-for-you pattern';
+  const [, , ticket, outcome, why, follow] = m;
+  if (ticket === '-') return 'the ticket is "-"; these decisions are always about one ticket';
+  if (outcome === 'extra-round') {
+    if (why !== '-') return `extra-round needs why "-", not "${why}"`;
+    if (follow !== '-') return `extra-round needs follow-up "-", not "${follow}"`;
+  } else if (outcome === 'merged-with-follow-up') {
+    if (why !== 'fail-safe') return `merged-with-follow-up needs "fail-safe", not "${why}"`;
+    if (follow === '-') return 'merged-with-follow-up needs a follow-up ticket id, not "-"';
+  } else if (outcome === 'blocked' && why !== 'fail-open') return `blocked needs "fail-open", not "${why}"`;
+  return null;
+}
+
+const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
+
+/** The digest's "Decided for you" lines for run-log text after line `after`. */
+export function decidedForYou(text, after = 0) {
+  const decisions = [];
+  const malformed = [];
+  text.split('\n').forEach((rawLine, i) => {
+    const n = i + 1;
+    const raw = rawLine.replace(/\r$/, '');
+    if (n <= after) return;
+    const m = LINE_RE.exec(raw);
+    if (!m || m[2] !== 'decision' || !DFY_CHECKED.test(m[4] ?? '')) return;
+    const rule = dfyRule(raw);
+    if (rule) return malformed.push(`- Malformed run-log line ${n}: ${rule}.`);
+    const [, , ticket, outcome, , follow, note] = DFY_RE.exec(raw);
+    if (outcome === 'extra-round') decisions.push(`- ${ticket}: extra round granted. ${sentence(note)}`);
+    else if (outcome === 'merged-with-follow-up') decisions.push(`- ${ticket}: merged with follow-up ${follow} (fails safe). ${sentence(note)}`);
+    else decisions.push(`- ${ticket}: blocked (fails open), see Needs you. ${sentence(note)}${follow === '-' ? '' : ` Follow-up ${follow}.`}`);
+  });
+  const lines = [...decisions, ...malformed];
+  return lines.length ? lines : ['Nothing.'];
+}
+
+// ---------------------------------------------------------------------------
+// Settings (docs/contracts/config.md)
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function readYamlFile(file) {
+  let data;
+  try {
+    data = parseYaml(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Fail(`${file}: ${err.message}`);
+  }
+  if (data === null) return {};
+  if (!isObj(data)) throw new Fail(`${file}: must be a mapping`);
+  return data;
+}
+
+function dig(obj, ...keys) {
+  let v = obj;
+  for (const k of keys) {
+    if (!isObj(v) || !Object.hasOwn(v, k) || v[k] === null) return null;
+    v = v[k];
+  }
+  return v;
+}
+
+function git(args, cwd) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** Where everything is, for the project the current directory belongs to. */
+export function where(cwd = process.cwd(), env = process.env) {
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
+  if (!common) throw new Fail('status: no project here (not a git repository); run it from the project\'s repo');
+  const main = path.dirname(common);
+  const repoName = path.basename(main);
+  const cfg = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const warnings = [];
+  const repoFile = path.join(main, '.stax', 'config.yml');
+  const homeFile = path.join(cfg, 'stax', 'projects', `${repoName}.yml`);
+  const domainFile = path.join(cfg, 'stax', 'domain.yml');
+  let settingsFile = null;
+  if (fs.existsSync(repoFile)) {
+    settingsFile = repoFile;
+    if (fs.existsSync(homeFile)) warnings.push(`using ${repoFile}; ignoring ${homeFile}`);
+  } else if (fs.existsSync(homeFile)) settingsFile = homeFile;
+  const p = settingsFile ? readYamlFile(settingsFile) : {};
+  const d = fs.existsSync(domainFile) ? readYamlFile(domainFile) : {};
+  const str = (v, what) => {
+    if (v !== null && typeof v !== 'string') throw new Fail(`${settingsFile}: ${what} must be a string`);
+    return v;
+  };
+  const project = str(dig(p, 'project'), 'project') ?? repoName;
+  if (!/^[A-Za-z0-9._-]+$/.test(project) || project === '.' || project === '..') throw new Fail(`project name "${shown(project)}" can't be used as a folder name`);
+  const adapter = str(dig(p, 'tracker', 'adapter'), 'tracker.adapter') ?? dig(d, 'defaults', 'tracker') ?? 'plain-files';
+  if (typeof adapter !== 'string' || !/^[A-Za-z0-9_-]+$/.test(adapter)) throw new Fail(`tracker adapter "${shown(adapter)}" is not an adapter name`);
+  const builtIn = ['plain-files', 'github-issues'].includes(adapter);
+  const adapterFile = builtIn ? path.join(PLUGIN_ROOT, 'adapters', adapter, 'ADAPTER.md') : path.join(cfg, 'stax', 'adapters', adapter, 'ADAPTER.md');
+  let runFolder = str(dig(p, 'run_folder'), 'run_folder');
+  if (runFolder !== null) {
+    if (runFolder === '~' || runFolder.startsWith('~/')) runFolder = path.join(os.homedir(), runFolder.slice(1));
+    if (!path.isAbsolute(runFolder)) throw new Fail(`${settingsFile}: run_folder must be an absolute path`);
+  } else runFolder = path.join(cfg, 'stax', 'runs', project);
+  const docsLocation = str(dig(p, 'docs', 'location'), 'docs.location') ?? dig(d, 'defaults', 'docs', 'location') ?? 'repo';
+  const docsPath = str(dig(p, 'docs', 'path'), 'docs.path') ?? dig(d, 'defaults', 'docs', 'path') ?? 'docs';
+  const digestsRel = str(dig(p, 'docs', 'digests'), 'docs.digests') ?? `${docsPath}/digests`;
+  const num = (v, what) => {
+    if (v !== null && typeof v !== 'number') throw new Fail(`${settingsFile}: ${what} must be a number or null`);
+    return v;
+  };
+  return {
+    main,
+    project,
+    config_dir: cfg,
+    settings_file: settingsFile,
+    domain_file: fs.existsSync(domainFile) ? domainFile : null,
+    adapter,
+    adapter_file: adapterFile,
+    adapter_found: fs.existsSync(adapterFile),
+    tickets_folder: path.join(main, str(dig(p, 'tracker', 'tickets_folder'), 'tracker.tickets_folder') ?? 'work/tickets'),
+    space: str(dig(p, 'tracker', 'space'), 'tracker.space'),
+    github: dig(d, 'identity', 'github'),
+    run_folder: runFolder,
+    docs_location: docsLocation,
+    digests: docsLocation === 'repo' ? path.join(main, digestsRel) : null,
+    digests_setting: digestsRel,
+    budgets: {
+      per_ticket_usd: num(dig(p, 'budgets', 'per_ticket_usd'), 'budgets.per_ticket_usd'),
+      per_ticket_tokens: num(dig(p, 'budgets', 'per_ticket_tokens'), 'budgets.per_ticket_tokens'),
+    },
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tickets, through the adapter's `get` and `find ready` rows
+
+/** Runs one adapter command; resolves to { status, stdout, stderr }. */
+function runShell(cmd) {
+  return new Promise((resolve) => {
+    const child = spawn('/bin/sh', ['-c', cmd], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => resolve({ status: 127, stdout, stderr: err.message }));
+    child.on('close', (status) => resolve({ status, stdout, stderr: stderr.trim() }));
+  });
+}
+
+/** Runs commands at most `limit` at a time; results in the order given. */
+async function runAll(cmds, run, limit = 8) {
+  const out = new Array(cmds.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < cmds.length) {
+      const i = next++;
+      out[i] = await run(cmds[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, cmds.length) }, worker));
+  return out;
+}
+
+/** One ticket record in the field names of tickets.md, from either adapter's `get --json`. */
+export function normalizeTicket(json) {
+  const f = isObj(json.frontmatter) ? json.frontmatter : json;
+  const ms = Array.isArray(json.milestones) ? json.milestones : [];
+  const id = String(f.id);
+  return {
+    id,
+    title: String(f.title ?? ''),
+    state: f.state,
+    wave: f.wave,
+    parent: f.parent == null ? null : String(f.parent),
+    owns: Array.isArray(f.owns) ? f.owns : [],
+    blocked_by: Array.isArray(f.blocked_by) ? f.blocked_by.map(String) : [],
+    size: f.size ?? null,
+    taste: f.taste === true,
+    surface: f.surface ?? null,
+    claimed_by: f.claimed_by ?? null,
+    claimed_at: f.claimed_at ?? null,
+    heartbeat_at: f.heartbeat_at ?? null,
+    lease_until: f.lease_until ?? null,
+    blocked_reason: f.blocked_reason ?? null,
+    pr: f.pr ?? null,
+    body: typeof json.body === 'string' ? json.body : '',
+    milestones: ms.map((m) => (typeof m === 'string' ? { line: m, summary: [] } : { line: String(m.line ?? ''), summary: m.summary ?? [] })),
+  };
+}
+
+/** Ids a parent's "## Children" section names: id-shaped words with a digit; "T10–T25" ranges expanded. */
+export function childrenIds(body) {
+  const lines = body.split('\n');
+  const start = lines.findIndex((l) => /^## +Children *$/.test(l));
+  if (start < 0) return [];
+  const out = [];
+  for (const l of lines.slice(start + 1)) {
+    if (/^## /.test(l)) break;
+    for (const tok of l.split(/[\s,;:.()`*]+/)) {
+      const r = /^([A-Za-z_-]*?)([0-9]+)[\u2013\u2014]([A-Za-z_-]*?)([0-9]+)$/.exec(tok);
+      if (r && r[1] === r[3] && Number(r[4]) >= Number(r[2]) && Number(r[4]) - Number(r[2]) <= 500) {
+        const width = r[2].length;
+        for (let k = Number(r[2]); k <= Number(r[4]); k++) out.push(`${r[1]}${String(k).padStart(width, '0')}`);
+      } else if (ID_RE.test(tok) && /[0-9]/.test(tok)) out.push(tok);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Reads every ticket it can find without a list verb: `find ready`, the run log's ticket
+ * fields, then each ticket's parent, blockers and (for a parent) its Children section, until
+ * nothing new turns up. Returns { tickets: Map, ready: [ids], notTickets: Set, errors }.
+ */
+export async function gather({ getCmd, findReadyCmd, logIds = [], run = runShell }) {
+  if (typeof getCmd !== 'string' || !getCmd.includes('{id}')) throw new Fail('status: --get must be the adapter\'s get command with {id} where the ticket id goes', 2);
+  if (typeof findReadyCmd !== 'string' || findReadyCmd === '') throw new Fail('status: --find-ready must be the adapter\'s find ready command', 2);
+  const fr = await run(findReadyCmd);
+  if (fr.status !== 0) throw new Fail(`status: find ready failed: ${fr.stderr || `exit ${fr.status}`}`);
+  let frJson;
+  try {
+    frJson = JSON.parse(fr.stdout);
+  } catch {
+    throw new Fail('status: find ready did not print JSON; add --json to its command');
+  }
+  const readyList = Array.isArray(frJson) ? frJson : frJson.ready;
+  if (!Array.isArray(readyList)) throw new Fail('status: find ready printed JSON without a ready list');
+  const ready = readyList.map((t) => String(t.id));
+
+  const tickets = new Map();
+  const notTickets = new Set();
+  const errors = [];
+  const soft = new Set(); // ids that may not be tickets (run log, Children): "not found" is not an error
+  const queue = [];
+  const add = (id, isSoft) => {
+    if (!isSoft) soft.delete(id); // named by a ticket or find ready: "not found" is an error
+    if (!ARG_ID_RE.test(id) || tickets.has(id) || notTickets.has(id) || queue.includes(id) || errors.some((e) => e.id === id)) return;
+    if (isSoft) soft.add(id);
+    queue.push(id);
+  };
+  ready.forEach((id) => add(id, false));
+  logIds.forEach((id) => add(id, true));
+  while (queue.length) {
+    const batch = queue.splice(0, queue.length);
+    const results = await runAll(batch.map((id) => getCmd.split('{id}').join(id)), run);
+    batch.forEach((id, i) => took(id, results[i]));
+  }
+  function took(id, r) {
+    if (r.status !== 0) {
+      if (soft.has(id) && /not found|could not resolve/i.test(r.stderr)) notTickets.add(id);
+      else errors.push({ id, message: r.stderr.split('\n')[0] || `exit ${r.status}` });
+      return;
+    }
+    let t;
+    try {
+      t = normalizeTicket(JSON.parse(r.stdout));
+    } catch {
+      errors.push({ id, message: 'get did not print a ticket as JSON; add --json to its command' });
+      return;
+    }
+    tickets.set(id, t);
+    if (t.parent) add(t.parent, false);
+    t.blocked_by.forEach((b) => add(b, false));
+    if (!t.parent) childrenIds(t.body).forEach((c) => add(c, true));
+  }
+  // A Children word that is no ticket (like "0" in "Wave 0") is not a run-log problem.
+  const logSet = new Set(logIds);
+  for (const id of [...notTickets]) if (!logSet.has(id)) notTickets.delete(id);
+  return { tickets, ready, notTickets, errors };
+}
+
+// ---------------------------------------------------------------------------
+// Facts about tickets
+
+const isParent = (t) => t.parent === null;
+
+/** For an in-progress child: running, claimed but not running, or in progress with no claim. */
+export function liveness(t, now) {
+  if (t.state !== 'in progress' || isParent(t)) return null;
+  const hb = parseTs(t.heartbeat_at);
+  if (!t.claimed_by || hb === null) return { kind: 'no-claim' };
+  const age = now - hb;
+  return { kind: age > NOT_RUNNING_MS ? 'not-running' : 'running', age };
+}
+
+/** Open verifier for a ticket: its last `verifying` event with nothing after it that ends it. */
+export function openVerifier(id, events) {
+  let open = null;
+  for (const e of events) {
+    if (e.ticket !== id) continue;
+    if (e.event === 'verifying') open = e;
+    else if (['verified', 'failed', 'merged', 'blocked', 'paused', 'stopped', 'dropped', 'started'].includes(e.event)) open = null;
+  }
+  return open;
+}
+
+/** The last evidence bundle pointer in the ticket's milestones (evidence/<id>/<40-hex>/). */
+export function evidenceOf(t) {
+  const re = new RegExp(`evidence/${t.id.replace(/[-]/g, '\\-')}/[0-9a-f]{40}/`, 'g');
+  let found = null;
+  for (const m of t.milestones) for (const hit of [m.line, ...m.summary].join('\n').match(re) ?? []) found = { pointer: hit, line: m.line };
+  return found;
+}
+
+function proposedSince(t) {
+  const m = t.milestones.find((x) => /^\S+ proposed\b/.test(x.line));
+  return m ? m.line.split(' ')[0] : null;
+}
+
+/** Blockers not merged yet, grouped by state: "T31, T34 (in progress); T30 (approved)", or "". */
+export function waitsFor(t, tickets) {
+  const groups = new Map();
+  for (const b of t.blocked_by) {
+    const st = tickets.get(b)?.state ?? 'not found';
+    if (st === 'merged' || st === 'taste pending') continue;
+    groups.set(st, [...(groups.get(st) ?? []), b]);
+  }
+  return [...groups].map(([st, ids]) => `${ids.join(', ')} (${st})`).join('; ');
+}
+
+function label(t) {
+  return `${t.id} ${t.title}`;
+}
+
+/** One line describing an in-flight ticket. */
+function flightLine(t, events, now) {
+  const live = liveness(t, now);
+  if (live?.kind === 'running') return `- ${label(t)}: running (${t.claimed_by}), heartbeat ${since(now - live.age, now)}.`;
+  if (live?.kind === 'not-running') return `- ${label(t)}: claimed, not running. No heartbeat for ${ago(live.age)} (${t.claimed_by}).`;
+  if (live?.kind === 'no-claim') return `- ${label(t)}: in progress with no claim, not running.`;
+  if (t.state === 'verifying') {
+    const v = openVerifier(t.id, events);
+    return v ? `- ${label(t)}: verifying, verifier launched ${since(v.ts, now)} (run log line ${v.n}).`
+      : `- ${label(t)}: verifying; no open verifier launch in the run log.`;
+  }
+  if (t.state === 'paused') return `- ${label(t)}: paused (${t.claimed_by ?? 'no claim'}).`;
+  return `- ${label(t)}: ${t.state}.`;
+}
+
+/** Items that need the owner, over a set of tickets and the run log. */
+function needsYou(list, all, events, errors, now) {
+  const out = [];
+  for (const t of list) {
+    const live = liveness(t, now);
+    if (live?.kind === 'not-running') out.push(`- ${label(t)}: claimed, not running. No heartbeat for ${ago(live.age)} from ${t.claimed_by}; restart or release it.`);
+    if (live?.kind === 'no-claim') out.push(`- ${label(t)}: in progress with no claim, so nobody is on it; claim it for a worker or move it back.`);
+  }
+  for (const t of list.filter((x) => x.state === 'blocked')) out.push(`- ${label(t)}: blocked. ${sentence(t.blocked_reason ?? 'No reason given')}`);
+  for (const t of list.filter((x) => x.state === 'proposed')) {
+    const day = proposedSince(t);
+    const kids = [...all.values()].filter((c) => c.parent === t.id).length;
+    const what = isParent(t) ? `Shape plan waiting for approval (${kids} ticket${kids === 1 ? '' : 's'})` : 'proposed, waiting for approval';
+    out.push(`- ${label(t)}: ${what}${day ? `, since ${day}` : ''}.`);
+  }
+  // Run-log asks: needs-decision with no later decision for the same ticket field.
+  events.forEach((e, i) => {
+    if (e.event !== 'needs-decision') return;
+    if (events.slice(i + 1).some((x) => x.event === 'decision' && x.ticket === e.ticket)) return;
+    out.push(`- ${e.ticket === '-' ? 'Question' : e.ticket}: ${sentence(e.detail)} (run log line ${e.n})`);
+  });
+  const lastBroken = events.filter((e) => e.event === 'dev-broken').at(-1);
+  if (lastBroken && !events.some((e) => e.event === 'dev-fixed' && e.n > lastBroken.n)) out.push(`- dev is broken: ${sentence(lastBroken.detail)} (run log line ${lastBroken.n})`);
+  const lastStart = events.filter((e) => e.event === 'run-start' || e.event === 'resumed').at(-1)?.n ?? 0;
+  for (const e of events.filter((x) => x.event === 'budget-hit' && x.n > lastStart)) out.push(`- ${e.ticket === '-' ? 'Run' : e.ticket} budget hit: ${sentence(e.detail)}`);
+  for (const err of errors) out.push(`- ${err.id}: could not be read: ${err.message}`);
+  return out;
+}
+
+function counts(list) {
+  const c = { done: 0, taste: 0, flight: 0, blocked: 0, left: 0, dropped: 0 };
+  for (const t of list) {
+    if (t.state === 'merged') c.done++;
+    else if (t.state === 'taste pending') { c.done++; c.taste++; }
+    else if (['in progress', 'verifying', 'paused'].includes(t.state)) c.flight++;
+    else if (t.state === 'blocked') c.blocked++;
+    else if (t.state === 'dropped') c.dropped++;
+    else c.left++;
+  }
+  c.total = list.length - c.dropped;
+  return c;
+}
+
+function countLine(c) {
+  const parts = [`${c.done} of ${c.total} done${c.taste ? ` (${c.taste} taste pending)` : ''}`, `${c.flight} in flight`];
+  if (c.blocked) parts.push(`${c.blocked} blocked`);
+  parts.push(`${c.left} left`);
+  return parts.join(', ');
+}
+
+/** Ids wrapped to lines of at most ~92 characters. */
+function wrapIds(prefix, ids) {
+  const out = [];
+  let line = prefix;
+  for (const id of ids) {
+    if (line.length + id.length + 1 > 92 && line !== prefix) {
+      out.push(line);
+      line = ' '.repeat(2);
+    }
+    line += (line.endsWith(' ') ? '' : ' ') + id;
+  }
+  out.push(line);
+  return out;
+}
+
+const byOrder = (a, b) => (a.wave ?? 0) - (b.wave ?? 0) || naturalCompare(a.id, b.id);
+
+function median(xs) {
+  const s = [...xs].sort((a, b) => a - b);
+  if (!s.length) return null;
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+}
+
+// ---------------------------------------------------------------------------
+// Views
+
+function section(title, lines, out) {
+  if (!lines.length) return;
+  out.push('', title, ...lines);
+}
+
+function rollup(heading, list, ctx) {
+  const { tickets, ready, events, errors, now } = ctx;
+  list = [...list].sort(byOrder);
+  const c = counts(list);
+  const out = [`${heading}: ${countLine(c)}.`];
+  const needs = needsYou(list, tickets, events, errors.filter((e) => list.some((t) => t.blocked_by.includes(e.id))), now);
+  if (needs.length) section('Needs you', needs, out);
+  else out.push('', 'Needs you: nothing.');
+  section('In flight', list.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state)).map((t) => flightLine(t, events, now)), out);
+  section('Taste to try', list.filter((t) => t.state === 'taste pending').map((t) => `- ${label(t)}`), out);
+  const left = list.filter((t) => ['approved', 'proposed'].includes(t.state));
+  const readyHere = ready.filter((id) => left.some((t) => t.id === id)).map((id) => tickets.get(id));
+  const waiting = left.filter((t) => !ready.includes(t.id));
+  const leftLines = readyHere.map((t) => `- ${label(t)}: ready.`);
+  for (const t of waiting) {
+    if (t.state === 'proposed') { leftLines.push(`- ${label(t)}: proposed, not approved yet.`); continue; }
+    const open = waitsFor(t, tickets);
+    leftLines.push(`- ${label(t)}: waits for ${open || 'a blocker on the same surface to clear taste'}.`);
+  }
+  section(`Left (${left.length})`, leftLines, out);
+  const done = list.filter((t) => ['merged', 'taste pending'].includes(t.state)).map((t) => t.id);
+  if (done.length) out.push('', ...wrapIds(`Done (${done.length}):`, done));
+  const dropped = list.filter((t) => t.state === 'dropped').map((t) => t.id);
+  if (dropped.length) out.push(`Dropped (${dropped.length}): ${dropped.join(', ')}`);
+  // Pace: first `started` to first `merged` in the run log, per merged ticket of this set.
+  const spans = [];
+  for (const t of list) {
+    const s = events.find((e) => e.ticket === t.id && e.event === 'started');
+    const m = events.find((e) => e.ticket === t.id && e.event === 'merged');
+    if (s && m && m.ts >= s.ts) spans.push(m.ts - s.ts);
+  }
+  if (left.length || c.flight) {
+    const sizes = ['S', 'M', 'L'].map((s) => [s, left.filter((t) => t.size === s).length]).filter(([, k]) => k).map(([s, k]) => `${k} ${s}`);
+    const m = median(spans);
+    out.push(`Pace: ${left.length} left${sizes.length ? ` (${sizes.join(', ')})` : ''}, ${c.flight} in flight${m === null ? '; no merged ticket with a start in the run log yet' : `; a ticket took a median ${ago(m)} from start to merge (${spans.length} merged)`}.`);
+  }
+  return out;
+}
+
+function viewOverview(ctx) {
+  const { tickets, ready, events, errors, now, log } = ctx;
+  const all = [...tickets.values()];
+  const children = all.filter((t) => !isParent(t));
+  const parents = all.filter((t) => isParent(t) && ['approved', 'in progress'].includes(t.state)).sort(byOrder);
+  const out = [`Status at ${clock(now, now)}`];
+  for (const p of parents) out.push(`${label(p)}: ${countLine(counts(children.filter((t) => t.parent === p.id)))}.`);
+  const orphans = children.filter((t) => !tickets.has(t.parent) || !parents.some((p) => p.id === t.parent));
+  if (orphans.length && !parents.length) out.push(`${countLine(counts(children))}.`);
+  const needs = needsYou(all, tickets, events, errors, now);
+  out.push('', needs.length ? 'Needs you' : 'Needs you: nothing.', ...needs);
+  section('In flight', children.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state)).sort(byOrder).map((t) => flightLine(t, events, now)), out);
+  section('Taste to try', children.filter((t) => t.state === 'taste pending').sort(byOrder).map((t) => `- ${label(t)}`), out);
+  if (ready.length) {
+    const first = ready.slice(0, 5).map((id) => tickets.get(id)).filter(Boolean).map((t) => `- ${label(t)}`);
+    const more = parents.length === 1 ? `/ax:status ${parents[0].id}` : '/ax:status <parent id>';
+    section(`Next up (${ready.length} ready)`, ready.length > 6 ? [...first, `- ... ${ready.length - 5} more: ${more}`] : ready.map((id) => tickets.get(id)).filter(Boolean).map((t) => `- ${label(t)}`), out);
+  }
+  const footer = runLogFooter(log, now);
+  if (footer.length) out.push('', ...footer);
+  return out;
+}
+
+function viewTicket(t, ctx) {
+  const { tickets, events, now } = ctx;
+  const live = liveness(t, now);
+  const state = live?.kind === 'running' ? 'in progress, running' : live?.kind === 'not-running' ? 'in progress, claimed, not running'
+    : live?.kind === 'no-claim' ? 'in progress with no claim, not running' : t.state;
+  const out = [`${label(t)}: ${state}.`];
+  if (live?.kind === 'not-running') out.push(`Needs you: no heartbeat for ${ago(live.age)} from ${t.claimed_by}; restart or release it.`);
+  if (live?.kind === 'no-claim') out.push('Needs you: nobody holds it; claim it for a worker or move it back.');
+  if (t.state === 'blocked') out.push(`Needs you: ${sentence(t.blocked_reason ?? 'no reason given')}`);
+  if (t.state === 'taste pending') out.push('Needs you: taste to try; its code is on the integration branch.');
+  if (t.state === 'proposed') out.push('Needs you: waiting for approval.');
+  out.push('');
+  if (t.claimed_by) {
+    const hb = parseTs(t.heartbeat_at);
+    const ca = parseTs(t.claimed_at);
+    out.push(`Worker: ${t.claimed_by}, claimed ${ca === null ? t.claimed_at : clock(ca, now)}, last heartbeat ${hb === null ? t.heartbeat_at : since(hb, now)}, lease until ${parseTs(t.lease_until) === null ? t.lease_until : clock(parseTs(t.lease_until), now)}.`);
+  }
+  const v = t.state === 'verifying' ? openVerifier(t.id, events) : null;
+  if (t.state === 'verifying') out.push(v ? `Verifier: launched ${since(v.ts, now)} (run log line ${v.n}).` : 'Verifier: no open verifier launch in the run log.');
+  out.push(`${t.parent ? `Parent ${t.parent}, wave ${t.wave}` : `Wave ${t.wave}`}. Size ${t.size ?? '?'}, taste: ${t.taste ? 'yes' : 'no'}${t.surface ? `, surface: ${t.surface}` : ''}.`);
+  if (t.blocked_by.length) {
+    const open = waitsFor(t, tickets);
+    out.push(open ? `Waits for ${open}.` : `Blocked by ${t.blocked_by.length} ticket${t.blocked_by.length === 1 ? '' : 's'}, all merged.`);
+  }
+  if (t.pr) out.push(`PR: ${t.pr}`);
+  const ev = evidenceOf(t);
+  out.push(ev ? `Evidence: ${ev.pointer} (in the run folder)` : 'Evidence: none yet.');
+  const ms = t.milestones.slice(-5);
+  out.push('', `Last milestones (${ms.length} of ${t.milestones.length})`, ...ms.map((m) => `- ${m.line}`));
+  const mine = events.filter((e) => e.ticket === t.id).slice(-5);
+  if (mine.length) out.push('', `Run log (last ${mine.length})`, ...mine.map((e) => `- ${clock(e.ts, now)} ${e.event}${e.detail ? ` ${e.detail}` : ''}`));
+  return out;
+}
+
+export function readBudget(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw new Fail(`${file}: ${err.message}`);
+  }
+  const per = new Map();
+  text.split('\n').forEach((line, i) => {
+    if (line === '' && i === text.split('\n').length - 1) return;
+    let r;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      throw new Fail(`${file}: line ${i + 1} is not JSON; fix or remove that line`);
+    }
+    if (!isObj(r) || typeof r.ticket !== 'string' || !Number.isSafeInteger(r.tokens) || r.tokens < 0 || !(r.cost_usd === null || typeof r.cost_usd === 'number')) {
+      throw new Fail(`${file}: line ${i + 1} is not a budget record (ticket, tokens, cost_usd)`);
+    }
+    const s = per.get(r.ticket) ?? { tokens: 0, usd: 0, unknown: false };
+    s.tokens += r.tokens;
+    if (r.cost_usd === null) s.unknown = true;
+    else s.usd += r.cost_usd;
+    per.set(r.ticket, s);
+  });
+  return per;
+}
+
+function fmtTokens(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}k`;
+  return String(n);
+}
+
+function viewAgents(ctx) {
+  const { tickets, events, now, budget, caps } = ctx;
+  const children = [...tickets.values()].filter((t) => !isParent(t)).sort(byOrder);
+  const workers = children.filter((t) => t.state === 'in progress');
+  const verifiers = children.filter((t) => t.state === 'verifying');
+  const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind).length;
+  const head = [`${k('running')} worker${k('running') === 1 ? '' : 's'} running`];
+  if (k('not-running')) head.push(`${k('not-running')} claimed, not running`);
+  if (k('no-claim')) head.push(`${k('no-claim')} in progress with no claim`);
+  head.push(`${verifiers.length} ticket${verifiers.length === 1 ? '' : 's'} verifying`);
+  const out = [`Agents at ${clock(now, now)}: ${head.join(', ')}.`];
+  const spend = (id) => {
+    if (!budget) return '';
+    const s = budget.get(id);
+    if (!s) return ', no budget records';
+    const usd = s.unknown ? `at least $${s.usd.toFixed(2)}` : `$${s.usd.toFixed(2)}`;
+    const cap = caps.per_ticket_usd !== null ? ` of $${caps.per_ticket_usd}` : caps.per_ticket_tokens !== null ? ` (cap ${fmtTokens(caps.per_ticket_tokens)} tokens)` : '';
+    return `, ${fmtTokens(s.tokens)} tokens, ${usd}${cap}`;
+  };
+  const wl = workers.map((t) => {
+    const live = liveness(t, now);
+    const ca = parseTs(t.claimed_at);
+    const onIt = ca === null || ca > now ? '' : `, on it ${ago(now - ca)}`;
+    if (live.kind === 'running') return `- ${label(t)}: running (${t.claimed_by})${onIt}, heartbeat ${since(now - live.age, now)}${spend(t.id)}.`;
+    if (live.kind === 'not-running') return `- ${label(t)}: claimed, not running. No heartbeat for ${ago(live.age)} (${t.claimed_by})${spend(t.id)}.`;
+    return `- ${label(t)}: in progress with no claim, not running${spend(t.id)}.`;
+  });
+  section('Workers', wl.length ? wl : ['- None.'], out);
+  const vl = verifiers.map((t) => {
+    const v = openVerifier(t.id, events);
+    return v ? `- ${label(t)}: verifier launched ${since(v.ts, now)}${spend(t.id)}.`
+      : `- ${label(t)}: verifying; no open verifier launch in the run log, so none may be running${spend(t.id)}.`;
+  });
+  section('Verifiers', vl.length ? vl : ['- None.'], out);
+  if (!budget) out.push('', 'Budget: no budget.jsonl in the run folder yet.');
+  out.push('', 'Running means a heartbeat in the last 10 minutes. Verifiers send none; their time comes from the run log.');
+  return out;
+}
+
+/** Digest files in a folder, newest first: YYYY-MM-DD.md, then -2, -3 for later ones that day. */
+export function digestFiles(dir) {
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw new Fail(`${dir}: ${err.message}`);
+  }
+  return names
+    .map((n) => /^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([2-9]|[1-9][0-9]+))?\.md$/.exec(n))
+    .filter(Boolean)
+    .map((m) => ({ name: m[0], date: m[1], k: m[2] ? Number(m[2]) : 1 }))
+    .sort((a, b) => (a.date === b.date ? b.k - a.k : a.date < b.date ? 1 : -1));
+}
+
+function viewDigest(ctx) {
+  const { digests, digestsSetting, log, logText, now } = ctx;
+  const out = [];
+  if (digests === null) {
+    throw new Fail(`status: digests live in the docs location "${ctx.docsLocation}", which this command cannot read yet; open ${digestsSetting} there`);
+  }
+  const files = digestFiles(digests);
+  const shownDir = ctx.main && !path.relative(ctx.main, digests).startsWith('..') ? path.relative(ctx.main, digests) : digests;
+  if (files.length) {
+    const f = path.join(digests, files[0].name);
+    out.push(`Newest digest: ${path.join(shownDir, files[0].name)}`, '', fs.readFileSync(f, 'utf8').replace(/\n+$/, ''), '');
+  }
+  if (log.missing) {
+    out.push(files.length ? 'No run log yet, so nothing has happened since.' : `No digest written yet in ${shownDir}/, and no run log yet.`);
+    return out;
+  }
+  const lastDigest = log.events.filter((e) => e.event === 'digest').at(-1);
+  const after = lastDigest ? lastDigest.n : 0;
+  const count = log.events.filter((e) => e.n > after).length;
+  const dfy = decidedForYou(logText, after);
+  const decided = dfy.filter((l) => l.startsWith('- ') && !l.startsWith('- Malformed')).length;
+  const bad = dfy.filter((l) => l.startsWith('- Malformed')).length;
+  const what = `${count} event${count === 1 ? '' : 's'}, ${decided} decided for you${bad ? `, ${bad} malformed decided-for-you line${bad === 1 ? '' : 's'}` : ''}`;
+  out.push(files.length ? `Since this digest (run log after line ${after}): ${what}.` : `No digest written yet in ${shownDir}/. Since the start of the run log: ${what}.`);
+  out.push('', '## Decided for you', ...dfy);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// show
+
+export async function show(arg, opts = {}) {
+  const scope = parseScope(arg);
+  if (!scope) throw new Fail(`status: "${shown(arg)}" is not a scope; nothing was read.\n${USAGE}`, 2);
+  const now = opts.now ?? Date.now();
+  const w = opts.where ?? where(opts.cwd);
+  const runFolder = opts.runFolder ?? w.run_folder;
+  const logFile = path.join(runFolder, 'run-log.md');
+  const log = readRunLog(logFile, now);
+  if (scope.kind === 'digest') {
+    const logText = log.missing ? '' : fs.readFileSync(logFile, 'utf8');
+    return viewDigest({ main: w.main, digests: opts.digests ?? w.digests, digestsSetting: w.digests_setting, docsLocation: w.docs_location, log, logText, now }).join('\n');
+  }
+  const logIds = [...new Set(log.events.map((e) => e.ticket).filter((x) => x !== '-'))];
+  const g = await gather({ getCmd: opts.get, findReadyCmd: opts.findReady, logIds, run: opts.run });
+  markNotTickets(log, g.notTickets);
+  const ctx = { ...g, events: log.events, log, now };
+  if (scope.kind === 'overview') return viewOverview(ctx).join('\n');
+  if (scope.kind === 'agents') {
+    return viewAgents({ ...ctx, budget: readBudget(path.join(runFolder, 'budget.jsonl')), caps: w.budgets ?? { per_ticket_usd: null, per_ticket_tokens: null } }).join('\n');
+  }
+  if (scope.kind === 'wave') {
+    const list = [...g.tickets.values()].filter((t) => !isParent(t) && t.wave === scope.wave);
+    if (!list.length) throw new Fail(`status: no ticket in wave ${scope.wave}`);
+    return [...rollup(`Wave ${scope.wave}`, list, ctx), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
+  }
+  let t = g.tickets.get(scope.id);
+  if (!t) {
+    const r = await (opts.run ?? runShell)(opts.get.split('{id}').join(scope.id));
+    if (r.status !== 0) throw new Fail(`status: ${scope.id}: ${r.stderr.split('\n')[0] || 'not found'}`);
+    t = normalizeTicket(JSON.parse(r.stdout));
+    g.tickets.set(t.id, t);
+  }
+  if (isParent(t)) {
+    const list = [...g.tickets.values()].filter((c) => c.parent === t.id);
+    return [...rollup(`${label(t)} (${t.state})`, list, ctx), ...['', ...runLogFooter(log, now)].filter((_, i, a) => a.length > 1)].join('\n');
+  }
+  return viewTicket(t, ctx).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+
+async function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (cmd === 'scope') {
+    if (rest.length !== 1) throw new Fail(`status: give the whole argument as one quoted word; nothing was read.\n${USAGE}`, 2);
+    const s = parseScope(rest[0]);
+    if (!s) throw new Fail(`status: "${shown(rest[0])}" is not a scope; nothing was read.\n${USAGE}`, 2);
+    process.stdout.write(`${JSON.stringify(s)}\n`);
+    return 0;
+  }
+  if (cmd === 'where' && rest.length === 0) {
+    process.stdout.write(`${JSON.stringify(where(), null, 2)}\n`);
+    return 0;
+  }
+  if (cmd === 'show') {
+    if (rest.length === 0) throw new Fail(`status: show needs the argument ('' for the overview).\n${USAGE}`, 2);
+    const [arg, ...flags] = rest;
+    if (!parseScope(arg)) throw new Fail(`status: "${shown(arg)}" is not a scope; nothing was read.\n${USAGE}`, 2);
+    const opts = {};
+    const names = { '--get': 'get', '--find-ready': 'findReady', '--run-folder': 'runFolder', '--digests': 'digests', '--now': 'now' };
+    for (let i = 0; i < flags.length; i += 2) {
+      const key = names[flags[i]];
+      if (!key || flags[i + 1] === undefined) throw new Fail(`status: unknown or incomplete option "${shown(flags[i])}"`, 2);
+      opts[key] = flags[i + 1];
+    }
+    if (opts.now !== undefined) {
+      const ms = parseTs(opts.now);
+      if (ms === null) throw new Fail(`status: --now must be a UTC timestamp like 2026-11-10T09:05Z, got "${shown(opts.now)}"`, 2);
+      opts.now = ms;
+    }
+    process.stdout.write(`${await show(arg, opts)}\n`);
+    return 0;
+  }
+  throw new Fail(`status: usage: status.mjs scope '<argument>' | where | show '<argument>' --get '<cmd {id}>' --find-ready '<cmd>' [--run-folder <dir>] [--digests <dir>] [--now <ts>]`, 2);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`${err instanceof Fail ? err.message : `status: ${err.stack}`}\n`);
+    process.exit(err instanceof Fail ? err.code : 1);
+  }
+}

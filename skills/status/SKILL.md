@@ -1,0 +1,137 @@
+---
+name: status
+description: 'Shows where the work stands, read-only: a one-screen overview, one ticket, the running workers and verifiers, the roll-up of a parent ticket or a wave, or the latest morning digest with its "Decided for you" section. Running comes from ticket heartbeats, so a claimed ticket with no heartbeat for about 10 minutes shows as "claimed, not running". Use when the owner asks for status, "where are we", "what is running", "what needs me", about one ticket id, a parent ticket, a wave, or the digest; or before you report progress yourself, so that the report rests on tickets and the run log instead of memory.'
+argument-hint: '[ticket id | parent id | agents | wave <n> | digest]'
+---
+
+# Status
+
+Read-only status from the tickets and the run log (decision W11). Every view says the
+outcome first, then what needs the owner, then the detail. A script does all of the
+reading and rendering, so two runs over the same files print the same thing and nothing
+is guessed.
+
+## Names used below
+
+<!-- cc:begin -->
+- `ST` is `node "${CLAUDE_SKILL_DIR}/scripts/status.mjs"`; type the command, not the word.
+- `ARG` is the argument the owner typed after the command (`$ARGUMENTS`), as given.
+<!-- cc:end -->
+- `ADAPTER`: the tracker adapter file `ST where` names (`adapter_file`).
+- Exact commands for each step: [commands.md](commands.md).
+
+## Accepted input (W9)
+
+`ARG`, trimmed of spaces at both ends, must match exactly one of these patterns, so that
+a typo never reads or prints the wrong scope:
+
+| Pattern | Scope | Shows |
+|---|---|---|
+| `^$` | overview | one screen: each active parent's count, needs you, in flight, taste to try, next up |
+| `^[A-Za-z0-9][A-Za-z0-9_-]*$`, a child ticket | ticket | state, worker and heartbeat, verifier, blockers, evidence, last milestones and run-log lines |
+| the same pattern, a parent ticket | roll-up | done, in flight, blocked, left (ready or waiting on what), dropped, pace |
+| `^agents$` | agents | every worker (running or not, from heartbeats) and verifier, how long, budget spent |
+| `^wave (0\|[1-9][0-9]*)$` | roll-up | the same roll-up for the children in that wave |
+| `^digest$` | digest | the newest digest file, then "Decided for you" since it |
+
+The bare word `wave` is not an id. Anything else (two ids, `wave x`, flags, quotes)
+prints the usage, which lists the scopes, and reads nothing. Goal roll-ups are a
+parent's roll-up: a Shape run has one parent per goal.
+
+## Hard rules
+
+1. **Read only.** Never claim, heartbeat, set state, log a milestone, close, or write the
+   run log, a digest or any file; status is the one view the owner trusts not to change
+   what it shows. When a view flags something, name the command that would act on it
+   and stop there.
+2. **Show the script's output, never a reworded or recomputed one.** Retelling the
+   numbers is how a stale "running" got reported for hours (decision 2026-11-11,
+   "Running comes from heartbeats, never from memory").
+3. **No other source.** No ticket files opened by hand, no tracker calls outside the
+   adapter's `get` and `find ready` rows, no memory of earlier runs, so that status shows
+   the same thing to every session and UI.
+4. **Never guess a run-log line.** The script lists the lines it could not read and the
+   rule each breaks; pass that on as is, so that a malformed line is seen, not
+   silently interpreted.
+
+## Steps
+
+1. **Check the argument.** Run `ST scope 'ARG'`, with `ARG` in single quotes. If `ARG`
+   contains a single quote it is outside the grammar: run `ST scope "'"` instead, which
+   prints the usage, so that the shell never sees an unbalanced quote. Exit 2 means
+   outside the grammar: print stderr as is and stop, so that nothing is read for a typo.
+   Exit 0 prints the scope.
+2. **Find the project.** Run `ST where`. It prints JSON: the main checkout, tracker
+   adapter, tickets folder, run folder, digests folder and budgets, following the
+   project settings (`config.md` lookup order). Stop and show the message when:
+   - it exits non-zero (not a repo, settings that don't parse): settings read wrongly
+     would point at another project's run log;
+   - `adapter_found` is false: `status: adapter <name> not found at <adapter_file>; run /ax:onboard` <!-- cc -->
+   - the adapter is `plain-files` and `tickets_folder` does not exist:
+     `status: no tickets folder at <path>; run /ax:onboard` <!-- cc -->
+3. **Digest scope: skip to step 5** without `--get` or `--find-ready`; the digest view
+   reads only the digest folder and the run log. If `digests` is `null` (docs kept
+   outside the repo), the script says so; show that and stop.
+4. **Build the two adapter commands** from `ADAPTER`'s Tickets table, so that tickets
+   are read only through the generic verbs (`verbs.md`):
+   - `--get`: the `get` row, with `--json` added and `{id}` where the id goes;
+   - `--find-ready`: the `find ready` row without `--parent`, with `--json` added.
+   [commands.md](commands.md) has both for the built-in adapters. For any other adapter,
+   copy its rows the same way; if either row is missing, stop with
+   `status: no mapping for "<verb>" in <adapter file>`, never an improvised call.
+5. **Render.** Run `ST show 'ARG'` with the flags from step 4. It reads the run log
+   (`<run folder>/run-log.md`), every ticket it can reach through `get` (from `find
+   ready`, the run log, each ticket's parent and blockers, and a parent's Children), and
+   for `agents` the `budget.jsonl` in the run folder. A non-zero exit is a failure: show
+   its message and stop, never an empty or partial view, so that "tracker unreachable"
+   is never read as "nothing running".
+6. **Answer.** Print the output unchanged in a code block.
+   - When you were not asked for status by name but loaded this to answer a question
+     ("is ACME-12 running?"), put one plain sentence answering it above the block,
+     taken from the output.
+   - Add nothing else: no summary, no advice beyond what the output says.
+
+## What the flags mean
+
+The script applies these; they are here so you can explain a line if asked.
+[views.md](views.md) shows every view on example data.
+
+- **Running:** `in progress`, claimed, heartbeat in the last 10 minutes.
+- **Claimed, not running:** `in progress`, claimed, no heartbeat for over 10 minutes.
+  Flagged under Needs you. The coordinator decides whether to restart or release it.
+- **In progress with no claim:** set by hand outside the tickets script; nobody holds it.
+  Flagged under Needs you.
+- **Verifying:** the verifier's launch time is the last `verifying` run-log line for that
+  ticket with no `verified`, `failed`, `merged`, `blocked`, `paused`, `stopped`,
+  `dropped` or `started` after it. Verifiers send no heartbeat.
+- **Needs you:** claimed but not running, no claim, blocked (with `blocked_reason`),
+  proposed tickets and Shape plans (a proposed parent) waiting for approval,
+  `needs-decision` lines with no later `decision` for the same ticket field, `dev-broken`
+  with no later `dev-fixed`, `budget-hit` since the last `run-start` or `resumed`, and
+  tickets the adapter could not read.
+- **Run-log footer:** lines not read (not in the line format, bad timestamp, ticket field
+  not a ticket id, ticket field naming no ticket), then lines read with a warning (event
+  not in the contract, dated after now, earlier than the line above).
+- **Decided for you:** `decision` lines whose detail starts with `decided-for-you`
+  (any case, space or hyphen), checked against the accepted grammar in `run-log.md`;
+  accepted ones in the digest's line format, the rest as
+  `Malformed run-log line <n>: <first rule it breaks>.`
+
+## Known limits
+
+- There is no "list tickets" verb (P5), so a ticket no run-log line, blocker, parent,
+  Children section or `find ready` names is not seen. Say so if a count looks short.
+- Open Explore sessions are not recorded anywhere yet, so status cannot list them; Shape
+  plans waiting for approval are listed (a proposed parent).
+
+## Example
+
+<!-- cc:begin -->
+```text
+/ax:status wave x
+status: "wave x" is not a scope; nothing was read.
+usage: /ax:status [scope]
+```
+<!-- cc:end -->
+
+Behaviour cases for evals and review: [eval-cases.md](eval-cases.md).
