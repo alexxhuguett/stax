@@ -30,7 +30,7 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   finish without evidence), **T10 (`/ax:make-verifier`)**, T13
   (parallel-safety check and budget counter), T05 (tickets script follow-ups), T17
   (session hooks), T23 (`tickets` skill), T25 (agents: worker,
-  verifier, prototyper, researcher). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  verifier, prototyper, researcher), T20 (`work-ticket` skill). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
