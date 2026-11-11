@@ -35,7 +35,9 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   (`merge-ticket` skill), T08 (digest "decided for you" and coordinator claims in the
   contracts), T07 (timing tests robust under load; no leaked test servers), T27 (scrub gaps
   closed; the scrub hook may now be registered), T14 and T06 (with gated follow-ups T44
-  and T45), T21 (`verify-ticket` skill). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
+  and T45), T21 (`verify-ticket` skill), T24 (`write-docs` skill), T29 (timing table, extra-round
+  grammar). All original wave-1 tickets are merged; wave 2 has started. Fail-safe
+  follow-ups T28 and T43 moved to the v1.1 backlog. Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
 - README layout update is left to T42 (it owns `README.md`).
 
 ## Next
