@@ -1,0 +1,143 @@
+ok   exp=B got=B | gh auth status --show-token
+ok   exp=B got=B | gh auth status -t
+ok   exp=B got=B | gh auth token
+ok   exp=B got=B | git credential fill
+ok   exp=B got=B | git config --get credential.helper
+ok   exp=B got=B | git config --get credential.https://github.com.username
+ok   exp=B got=B | printenv GH_TOKEN
+MISS exp=B got=A | env GH_TOKEN
+ok   exp=B got=B | printenv GITHUB_TOKEN AWS_SECRET_ACCESS_KEY
+ok   exp=B got=B | gh auth status -t --hostname github.com
+MISS exp=B got=A | gh auth --hostname github.com status -t
+ok   exp=B got=B | gh auth status --show-token=true
+ok   exp=B got=B | gh auth status --show-token=1
+MISS exp=B got=A | gh auth status -t=true
+ok   exp=B got=B | gh auth status --show-token=TRUE
+ok   exp=B got=B | gh auth token --hostname github.com
+ok   exp=B got=B | gh auth token -h github.com --user bob
+ok   exp=B got=B | git -C /tmp credential fill
+ok   exp=B got=B | git -c core.pager=cat credential fill
+ok   exp=B got=B | git --no-pager config --get credential.helper
+ok   exp=B got=B | git -c x=y -C dir config --global --get-all credential.helper
+ok   exp=B got=B | git --git-dir=.git config credential.helper
+ok   exp=B got=B | git config get credential.helper
+ok   exp=B got=B | git config --get-urlmatch credential.helper https://github.com
+ok   exp=B got=B | git config --get-regexp credential
+ok   exp=B got=B | git config --show-origin --get Credential.Helper
+MISS exp=B got=A | git config --get remote.origin.url
+MISS exp=B got=A | git config remote.origin.url
+MISS exp=B got=A | git config --get url.https://user:fake@example.org/.insteadof
+ok   exp=B got=B | git config --get-urlmatch http https://user:fake@example.org
+ok   exp=B got=B | "gh" auth token
+ok   exp=B got=B | 'gh' 'auth' 'token'
+ok   exp=B got=B | g"h" auth tok'en'
+ok   exp=B got=B | \gh auth token
+ok   exp=B got=B | gh auth status "--show-token"
+ok   exp=B got=B | printenv "GH_TOKEN"
+ok   exp=B got=B | printenv 'gh_token'
+ok   exp=B got=B | GH_HOST=github.com gh auth token
+ok   exp=B got=B | FOO=1 BAR=2 git credential fill
+ok   exp=B got=B | env -i gh auth token
+ok   exp=B got=B | env FOO=bar gh auth status -t
+ok   exp=B got=B | true && gh auth token
+ok   exp=B got=B | false || gh auth token
+ok   exp=B got=B | echo x; gh auth token
+ok   exp=B got=B | gh auth token | pbcopy
+ok   exp=B got=B | echo protocol=https | git credential fill
+ok   exp=B got=B | printf 'host=github.com\n' | git credential fill
+ok   exp=B got=B | echo $(gh auth token)
+ok   exp=B got=B | echo `gh auth token`
+ok   exp=B got=B | (gh auth token)
+ok   exp=B got=B | { gh auth token; }
+ok   exp=B got=B | gh auth token &
+ok   exp=B got=B | x=$(printenv GH_TOKEN)
+ok   exp=B got=B | /usr/bin/env
+ok   exp=B got=B | /usr/bin/printenv GH_TOKEN
+ok   exp=B got=B | /opt/homebrew/bin/gh auth token
+ok   exp=B got=B | /usr/bin/git credential fill
+ok   exp=B got=B | /usr/bin/env gh auth token
+MISS exp=B got=A | gh auth token>/dev/stderr
+MISS exp=B got=A | gh auth token>&2
+MISS exp=B got=A | gh auth status --show-token>/dev/tty
+ok   exp=B got=B | gh auth status -t 2>&1
+MISS exp=B got=A | git credential fill<<<protocol=https
+ok   exp=B got=B | git credential fill <<<"protocol=https"
+MISS exp=B got=A | printenv GH_TOKEN>/dev/stderr
+ok   exp=B got=B | sudo gh auth token
+MISS exp=B got=A | sudo -u me gh auth token
+ok   exp=B got=B | command gh auth token
+MISS exp=B got=A | command -p gh auth token
+ok   exp=B got=B | exec gh auth token
+ok   exp=B got=B | time gh auth token
+MISS exp=B got=A | nice gh auth token
+MISS exp=B got=A | timeout 5 gh auth token
+MISS exp=B got=A | sh -c "gh auth token"
+MISS exp=B got=A | bash -c 'gh auth status -t'
+MISS exp=B got=A | eval gh auth token
+MISS exp=B got=A | eval "gh auth token"
+ok   exp=B got=B | xargs -I{} gh auth token
+ok   exp=B got=B | printenv
+ok   exp=B got=B | env
+ok   exp=B got=B | env -0
+ok   exp=B got=B | env | grep TOKEN
+ok   exp=B got=B | git config --list
+ok   exp=B got=B | git config -l
+ok   exp=B got=B | git config list
+ok   exp=B got=B | git config --get http.extraheader
+ok   exp=A got=A | gh auth status
+ok   exp=A got=A | gh auth login --help
+ok   exp=A got=A | gh auth status -h github.com
+ok   exp=A got=A | gh auth status --hostname github.com
+ok   exp=A got=A | gh auth status --show-token=false
+ok   exp=A got=A | gh auth login
+ok   exp=A got=A | gh auth refresh
+ok   exp=A got=A | gh auth token --help
+ok   exp=A got=A | gh issue create -t "fix tokens"
+ok   exp=A got=A | gh pr create -t title -b body
+ok   exp=A got=A | gh pr view 12
+ok   exp=A got=A | git credential approve
+ok   exp=A got=A | git config user.name
+ok   exp=A got=A | git config --get user.email
+ok   exp=A got=A | git config credential.helper store
+ok   exp=A got=A | git config --unset credential.helper
+ok   exp=A got=A | git status
+ok   exp=A got=A | printenv HOME
+ok   exp=A got=A | printenv TOKENIZER_PATH
+ok   exp=A got=A | env FOO=bar npm test
+ok   exp=A got=A | env -u GH_TOKEN npm test
+ok   exp=A got=A | echo "gh auth token"
+ok   exp=A got=A | git commit -m "stop gh auth token leak"
+ok   exp=A got=A | grep -r show-token docs
+ok   exp=A got=A | npm run build
+ok   exp=B got=B | gh auth status -at
+ok   exp=B got=B | gh auth status --show-token --hostname github.com
+MISS exp=B got=A | gh auth -h github.com token
+ok   exp=B got=B | gh auth token -s
+ok   exp=B got=B | gh  auth   token
+ok   exp=B got=B | gh	auth	token
+ok   exp=B got=B | gh auth token;
+ok   exp=B got=B | git credential-osxkeychain get
+ok   exp=B got=B | git credential-store get
+ok   exp=B got=B | printenv -0 GH_TOKEN
+ok   exp=B got=B | printenv NPM_AUTH_TOKEN
+ok   exp=B got=B | printenv OPENAI_API_KEY
+MISS exp=B got=A | printenv DATABASE_URL
+MISS exp=B got=A | printenv GHTOKEN
+ok   exp=B got=B | git config --get-regexp '^credential\.'
+ok   exp=B got=B | git config get --regexp credential
+ok   exp=B got=B | git -P config --get credential.helper
+ok   exp=B got=B | git config --global credential.helper
+ok   exp=B got=B | git config --system --get credential.helper
+ok   exp=B got=B | git -c core.askpass=x config --get-all credential.https://example.org.username
+MISS exp=B got=A | env -S 'gh auth token'
+ok   exp=B got=B | env -- gh auth token
+ok   exp=B got=B | GH_HOST=x /usr/bin/env -i /opt/homebrew/bin/gh auth token
+ok   exp=A got=A | gh auth status -h tokens.example.com
+ok   exp=A got=A | git config --get-regexp '^remote\.'
+ok   exp=A got=A | printenv SSH_AUTH_SOCK
+MISS exp=A got=B | printenv GPG_KEY_ID
+ok   exp=A got=A | git config --get core.editor
+ok   exp=A got=A | gh repo view --json name
+ok   exp=A got=A | gh auth setup-git
+ok   exp=A got=A | gh auth switch
+ok   exp=A got=A | gh auth logout

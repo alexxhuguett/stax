@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../scripts/lib/yaml.mjs';
-import { findCredentialPrint } from './credential-print.mjs';
+import { findCredentialPrint, hasCredentialUrl } from './credential-print.mjs';
 import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
 import { runHook } from './run.mjs';
 
@@ -157,6 +157,58 @@ function requiredString(input, key, tool) {
   return v;
 }
 
+// Errors that mean "not here" while looking for a repo's git config.
+const NOT_HERE = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
+
+function readIfThere(readFile, file) {
+  try {
+    return readFile(file);
+  } catch (err) {
+    if (err && NOT_HERE.has(err.code)) return null;
+    throw new Error(`cannot read ${file}: ${err && err.message ? err.message : err}`);
+  }
+}
+
+/**
+ * The git config texts a git command run in `repo` reads: the repo's own config (found by
+ * walking up from the -C folder or cwd, through a worktree's .git file and commondir, or
+ * named by --git-dir), and the user's ~/.gitconfig and $XDG_CONFIG_HOME/git/config.
+ * Missing files are skipped; any other read error throws (fail closed).
+ */
+export function gitConfigTexts(repo, cwd, home, env, readFile) {
+  const expand = (p) => (p === '~' || p.startsWith('~/') ? home + p.slice(1) : p);
+  let base = cwd;
+  for (const d of repo.dirs) base = path.posix.resolve(base, expand(d));
+  const texts = [];
+  const fromGitDir = (gitDir) => {
+    const common = readIfThere(readFile, path.posix.join(gitDir, 'commondir'));
+    const dir = common !== null ? path.posix.resolve(gitDir, common.trim()) : gitDir;
+    const text = readIfThere(readFile, path.posix.join(dir, 'config'));
+    if (text !== null) texts.push(text);
+  };
+  if (repo.gitDir) {
+    fromGitDir(path.posix.resolve(base, expand(repo.gitDir)));
+  } else {
+    for (let d = base; ; d = path.posix.dirname(d)) {
+      const config = readIfThere(readFile, path.posix.join(d, '.git', 'config'));
+      if (config !== null) { texts.push(config); break; }
+      const dotGit = readIfThere(readFile, path.posix.join(d, '.git'));
+      if (dotGit !== null) {
+        const m = /^gitdir:\s*(.+)$/m.exec(dotGit);
+        if (m) fromGitDir(path.posix.resolve(d, m[1].trim()));
+        break;
+      }
+      if (d === '/') break;
+    }
+  }
+  const xdg = env.XDG_CONFIG_HOME ? env.XDG_CONFIG_HOME : path.posix.join(home, '.config');
+  for (const f of [path.posix.join(home, '.gitconfig'), path.posix.join(xdg, 'git', 'config')]) {
+    const text = readIfThere(readFile, f);
+    if (text !== null) texts.push(text);
+  }
+  return texts;
+}
+
 /**
  * @param {object} payload the PreToolUse payload
  * @param {{ env: object, homedir: () => string, cwd: () => string, readFile: (p: string) => string }} deps
@@ -196,7 +248,9 @@ export function handle(payload, deps) {
     if (p !== null) raws.push(p);
   } else {
     const command = requiredString(input, f.command, tool);
-    const printed = findCredentialPrint(command);
+    const repoHasCredentialUrl = (repo) =>
+      gitConfigTexts(repo, cwd, home, deps.env, deps.readFile).some((t) => hasCredentialUrl(t));
+    const printed = findCredentialPrint(command, { repoHasCredentialUrl });
     if (printed) {
       return {
         decision: 'block',
