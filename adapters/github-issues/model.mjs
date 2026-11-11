@@ -75,7 +75,12 @@ export function stateFromIssue(issue, id) {
   const closed = String(issue.state || '').toUpperCase() === 'CLOSED';
   const final = state === 'merged' || state === 'dropped';
   if (closed && !final) throw new AdapterError(`ticket ${id} is malformed: the issue is closed but its state label is "${state}"; reopen it or close it through the adapter`);
-  if (!closed && final) throw new AdapterError(`ticket ${id} is malformed: state "${state}" but the issue is still open`);
+  // `merged` and `dropped` are a label edit, then `issue close`: between the two, the
+  // label is final and the issue still open. A writer treats that as a write in flight
+  // (tickets-gh.mjs, readSettled) and waits; only if it lasts is it malformed.
+  if (!closed && final) {
+    throw Object.assign(new AdapterError(`ticket ${id} is malformed: state "${state}" but the issue is still open`), { closePending: true });
+  }
   return state;
 }
 
@@ -240,6 +245,7 @@ export function replay(comments, { trusted, id }) {
   let current = null; // the state the events say, when they say one
   let lastStateTo = null; // the `to` of the latest state event, until a fresh claim
   let lastStateComment = null; // the `to` of the latest state event, always
+  let claimPending = false; // the latest transition is a fresh claim (approved -> in progress)
   for (const c of sortComments(comments)) {
     const login = c.user && c.user.login ? String(c.user.login).toLowerCase() : '';
     if (!trust.has(login)) continue;
@@ -267,7 +273,10 @@ export function replay(comments, { trusted, id }) {
       // moves the label without a state comment, so the state comments before it no
       // longer say what the label should show. A renewal or a takeover is not a
       // transition, so a state write in flight before it stays visible.
-      if (won && fresh) lastStateTo = null;
+      if (won && fresh) {
+        lastStateTo = null;
+        claimPending = true;
+      }
       claims.push({ comment: c.id, holder, won });
       if (won) milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
       continue;
@@ -284,6 +293,7 @@ export function replay(comments, { trusted, id }) {
       current = to;
       lastStateTo = to;
       lastStateComment = to;
+      claimPending = false;
       if (RELEASING.includes(to)) claim = null;
       else if (to === 'in progress') renew();
       if (to === 'blocked') {
@@ -294,7 +304,7 @@ export function replay(comments, { trusted, id }) {
       pr = ev.fields.link || null;
     }
   }
-  return { claim, milestones, claims, pr, blockedReason, lastStateTo, lastStateComment };
+  return { claim, milestones, claims, pr, blockedReason, lastStateTo, lastStateComment, claimPending };
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +313,8 @@ export function replay(comments, { trusted, id }) {
 // - in flight: the latest state comment after the latest fresh claim names a state the
 //   label does not show yet, so another write is between its comment and its label
 //   edit; wait for it. A fresh claim moves the label without a state comment, so it
-//   resets this check; a renewal or takeover does not.
+//   resets this check; a renewal or takeover does not. The other way round, a fresh
+//   claim whose label still says `approved` is itself in flight.
 // A race these checks miss can still leave two state labels; the adapter then repairs
 // them to the last state comment (`lastStateComment`), see tickets-gh.mjs.
 // - interleaved: after posting, another write's comment sits between what we read and
@@ -312,6 +323,9 @@ export function replay(comments, { trusted, id }) {
 export function inFlight(log, labelState) {
   if (log.lastStateTo && log.lastStateTo !== labelState) {
     return `another write is in flight (its state comment says "${log.lastStateTo}" but the label is "${labelState}")`;
+  }
+  if (log.claimPending && labelState === 'approved') {
+    return 'a claim is in flight (its claim comment is in but the label is still "approved")';
   }
   return null;
 }
@@ -329,6 +343,14 @@ function eventWrites(comments, trusted) {
     const ev = trust.has(login) ? parseEvent(c.body) : null;
     return ev && ev.fields.kind !== 'heartbeat';
   });
+}
+
+// The trusted state comments GitHub ordered after `after` (the newest event we had read,
+// or null for none), ours included if it is one: what changed the state since our read.
+export function stateCommentsAfter(comments, { trusted, after }) {
+  const writes = eventWrites(comments, trusted);
+  const start = after == null ? 0 : writes.findIndex((c) => c.id === after) + 1;
+  return writes.slice(start).filter((c) => parseEvent(c.body).fields.kind === 'state').map((c) => c.id);
 }
 
 // The first trusted write (heartbeats aside) that GitHub ordered after `after` (the newest

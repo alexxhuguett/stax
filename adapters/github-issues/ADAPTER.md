@@ -75,8 +75,14 @@ can't decide a race. The claim is emulated with the comment order, which GitHub 
    time (a takeover). Any other claim comment lost and is ignored forever.
 4. **Decide.** If the replay's holder is not us, the claim **failed**: exit 1 with
    "lost the claim to <holder>", change nothing else, and stop. If it is us, move the
-   label `ax:approved` to `ax:in-progress`, assign the trusted login (a visible signal
-   only), and return the lease.
+   label `ax:approved` to `ax:in-progress` (repairing two labels, below).
+5. **Re-read the state.** If a state comment landed since our read (two coordinators,
+   or a coordinator and the owner, changing the ticket at the same time: a
+   `set-state blocked` or `close dropped` racing the claim), the claim was decided on
+   stale data: delete the claim comment and exit 1 ("left approved while claiming ...;
+   the claim was withdrawn"). Otherwise assign the trusted login (a visible signal only)
+   and return the lease. Since the W5 refinement only the coordinator claims, so this
+   race needs two writers acting on the same ticket at once.
 
 Two claimers who both pass the pre-check both post; whatever the interleaving, both
 re-read the same ordered list, so exactly one sees itself as holder and the other loses.
@@ -95,15 +101,21 @@ comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim; 
 
 ## One state label, always
 A ticket issue has exactly one `ax:<state>` label. A race the lock-busy checks miss can
-leave two. Every read (`get` and the read inside each write) and every write's re-read
-after its label edit (`claim`, `set state`, `close`) then repairs them: it keeps the
-label of the **last state comment** in GitHub's order, removes the others, re-reads, and
-prints `tickets-gh: repaired ticket <id>: state labels <a>, <b> -> <kept> (the last
-state comment)` on stderr; `get` also returns `repaired: { from, to }`. A `claim` whose
+leave two. Every read (`get`, `find-ready`, `stale` and the read inside each write) and
+every write's re-read after its label edit (`claim`, `set state`, `close`) then repairs
+them: it keeps the label of the **last state comment** in GitHub's order and removes the
+others. Each repair round re-reads the comments and labels right before it edits, and
+the next round checks again, so a repair that a newer write overtook corrects itself
+instead of putting back an older label (at most 5 rounds, then it fails naming the fix).
+It prints `tickets-gh: repaired ticket <id>: state labels <a>, <b> -> <kept> (the last
+state comment)` on stderr; `get` also returns `repaired: { from, to }` and `stale`
+returns `repaired: [{ id, from, to }]`. `find-ready` lists a repaired ticket only if it
+is still `approved`. A `claim` whose
 ticket repairs to another state deletes its claim comment and fails ("the claim was
 withdrawn"). Two labels with no state comment are not guessed: the read fails, naming
 both labels and the `gh issue edit <id> --repo <space> --remove-label ...` fix. Tested in
-`tests/github-issues/labels.test.mjs`.
+`tests/github-issues/labels.test.mjs`, and with real parallel processes held at
+exact `gh` calls in `tests/github-issues/races.test.mjs`.
 
 ## Lock busy: the GitHub equivalent of the lock
 There is no lock file, and a write is a comment plus label edits. Every writing verb
@@ -112,7 +124,8 @@ There is no lock file, and a write is a comment plus label edits. Every writing 
 1. **Waits for a write in flight.** If the latest `state` comment (since the latest
    fresh claim, which moves the label without one and counts as a complete transition;
    a renewal or takeover claim does not reset this) names a state the label does not
-   show yet, another write is between its comment and its label edit:
+   show yet, or a fresh claim's comment is in while the label still says `approved`,
+   another write is between its comment and its label edit:
    re-read every 200 ms.
 2. **Withdraws a beaten write** (all of them except `claim` and `heartbeat`, which have
    their own re-read rules above). After posting, it re-reads the comments; if another

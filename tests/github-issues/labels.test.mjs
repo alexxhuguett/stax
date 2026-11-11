@@ -105,3 +105,37 @@ test('a write whose label edit meets another label repairs to its own state comm
   assert.match(r.stderr, /repaired ticket 5: state labels ax:paused, ax:verifying -> ax:verifying/);
   assert.deepEqual(w.read().issues['5'].labels, ['ax:verifying']);
 });
+
+test('find-ready repairs two state labels and lists the ticket only if it is still approved', (t) => {
+  const five = issue(5, { comments: [stateEv(1, '2026-11-10T08:00:00Z', 'approved', 'coordinator')] });
+  five.labels = ['ax:approved', 'ax:blocked'];
+  const six = issue(6, { comments: [stateEv(2, '2026-11-10T08:00:00Z', 'approved', 'coordinator'), stateEv(3, '2026-11-10T08:10:00Z', 'paused', 'coordinator')] });
+  six.labels = ['ax:approved', 'ax:paused'];
+  const w = world([parent(), five, six]);
+  t.after(w.cleanup);
+  const r = w.run(['find-ready']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.json.map((x) => x.id), ['5']);
+  assert.match(r.stderr, /repaired ticket 5: state labels ax:approved, ax:blocked -> ax:approved/);
+  assert.match(r.stderr, /repaired ticket 6: state labels ax:approved, ax:paused -> ax:paused/);
+  const s = w.read();
+  assert.deepEqual(s.issues['5'].labels, ['ax:approved']);
+  assert.deepEqual(s.issues['6'].labels, ['ax:paused']);
+});
+
+test('stale repairs two state labels, reports them and still judges the lease', (t) => {
+  const seven = issue(7, { state: 'in progress', comments: [
+    event(1, '2026-11-10T07:00:00Z', { kind: 'claim', holder: 't/A' }, 'claimed: t/A'),
+    stateEv(2, '2026-11-10T07:10:00Z', 'verifying', 't/A'),
+    stateEv(3, '2026-11-10T07:20:00Z', 'in-progress', 'coordinator'),
+  ] });
+  seven.labels = ['ax:in-progress', 'ax:verifying'];
+  const w = world([parent(), seven]);
+  t.after(w.cleanup);
+  const r = w.run(['stale', '--at', '2026-11-10T10:00Z']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.json.stale.map((x) => x.id), ['7']);
+  assert.deepEqual(r.json.repaired, [{ id: '7', from: ['ax:in-progress', 'ax:verifying'], to: 'ax:in-progress' }]);
+  assert.match(r.stderr, /repaired ticket 7/);
+  assert.deepEqual(w.read().issues['7'].labels, ['ax:in-progress']);
+});
