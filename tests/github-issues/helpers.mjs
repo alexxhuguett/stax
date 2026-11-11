@@ -110,8 +110,10 @@ export function setup(extra = {}, { tree } = {}) {
     return { status: r.status, stdout: r.stdout, stderr: r.stderr, json };
   };
   const runRaw = (script, argv) => spawnSync(process.execPath, args(script, argv), { env, encoding: 'utf8' });
-  const runAsync = (argv) => new Promise((resolve) => {
-    const child = spawn(process.execPath, args('tickets-gh.mjs', [...argv, '--repo', REPO, '--trust', BOT]), { env });
+  // `actor` names this process for the fake gh's per-process gates (FAKE_GH_ACTOR).
+  const runAsync = (argv, { actor } = {}) => new Promise((resolve) => {
+    const childEnv = actor ? { ...env, FAKE_GH_ACTOR: actor } : env;
+    const child = spawn(process.execPath, args('tickets-gh.mjs', [...argv, '--repo', REPO, '--trust', BOT]), { env: childEnv });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });

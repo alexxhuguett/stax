@@ -29,7 +29,7 @@ import {
   AdapterError, HOLDER_RE, ID_RE, REPO_RE, MILESTONES, STATES, LABEL_SPECS, RELEASING,
   stateLabel, stateFromIssue, renderBody, parseBody, renderEvent, replay,
   transitionError, isReady, naturalCompare, linkedNumbers, stateSlug, parseTime,
-  inFlight, interleaved, lastEventId, toIso, stateLabelNames, stateCommentsAfter,
+  inFlight, interleaved, lastEventAnchor, toIso, stateLabelNames, stateCommentsAfter,
 } from './model.mjs';
 
 class UsageError extends Error {}
@@ -137,12 +137,15 @@ function repairLabels(repo, id, trusted) {
 }
 
 // After a label edit: re-read the labels, repair two of them, and return the state.
+// Always decided on a fresh read: when another process repaired the labels first,
+// repairLabels finds nothing to do, and the earlier two-label read must not be used.
 function settledState(repo, id, trusted) {
-  const issue = viewIssue(repo, id, 'number,labels,state');
-  if (stateLabelNames(issue).length > 1 && repairLabels(repo, id, trusted)) {
-    return stateFromIssue(viewIssue(repo, id, 'number,labels,state'), id);
+  for (let round = 0; round < REPAIR_ROUNDS; round++) {
+    const issue = viewIssue(repo, id, 'number,labels,state');
+    if (stateLabelNames(issue).length < 2) return stateFromIssue(issue, id);
+    repairLabels(repo, id, trusted);
   }
-  return stateFromIssue(issue, id);
+  return stateFromIssue(viewIssue(repo, id, 'number,labels,state'), id);
 }
 
 // An issue from a listing: repair two state labels first, and return the issue as it
@@ -204,7 +207,7 @@ function lockedWrite(repo, id, trusted, verb, prepare) {
   for (;;) {
     const read = readSettled(repo, id, trusted, verb, budget);
     const { fields, text } = prepare(read);
-    const seen = lastEventId(read.comments, { trusted });
+    const seen = lastEventAnchor(read.comments, { trusted });
     const mine = postEvent(repo, id, fields, text);
     const comments = listComments(repo, id);
     const first = interleaved(comments, { trusted, after: seen, mine });
@@ -389,35 +392,81 @@ function claim(repo, id, holder, trusted, now) {
   } else if (ticket.state !== 'in progress') {
     throw new AdapterError(`claim: ticket ${id} is not ready (state "${ticket.state}")`);
   }
-  const seen = lastEventId(seenComments, { trusted });
+  const seen = lastEventAnchor(seenComments, { trusted });
   const mine = postEvent(repo, id, { kind: 'claim', holder }, text);
-  // Re-read: the first claim GitHub recorded wins; a later one is ignored by replay.
-  const after = replay(listComments(repo, id), { trusted, id });
-  const result = after.claims.find((c) => c.comment === mine);
-  if (!result) throw new AdapterError(`claim: ticket ${id}: the claim comment ${mine} is missing on re-read`);
-  if (!result.won || !after.claim || after.claim.holder !== holder) {
-    throw new AdapterError(`claim: ticket ${id} lost the claim to ${after.claim ? after.claim.holder : 'nobody'} (re-read after claiming)`);
-  }
-  if (ticket.state === 'approved') {
-    setIssueState(repo, id, 'approved', 'in progress');
-    const now = settledState(repo, id, trusted);
-    if (now !== 'in progress') {
-      // A state write landed while we claimed and came last: it wins, and the claim
-      // comment goes, so the ticket does not name a holder it never gave the work to.
-      deleteComment(repo, mine);
-      throw new AdapterError(`claim: ticket ${id} is "${now}" after the repair; the claim was withdrawn`);
+  // From here on, every way out either keeps a claim that won, or withdraws everything
+  // this claim added (its comment, and its label move) before it exits (T45).
+  let moved = false;
+  const withdraw = (message) => {
+    withdrawClaim(repo, id, mine, moved, ticket.state, trusted);
+    return new AdapterError(`${message}; the claim was withdrawn`);
+  };
+  let lease;
+  try {
+    // Re-read: the first claim GitHub recorded wins; a later one is ignored by replay.
+    // The lease is the one our comment set; what came after it (a later release by
+    // someone who saw the claim) does not undo that the claim was granted.
+    const comments = listComments(repo, id);
+    const after = replay(comments, { trusted, id });
+    const upTo = replay(comments.filter((c) => !isAfter(c, comments.find((x) => x.id === mine))), { trusted, id });
+    lease = upTo.claim && upTo.claim.holder === holder ? upTo.claim : null;
+    const result = after.claims.find((c) => c.comment === mine);
+    if (!result) throw new AdapterError(`claim: ticket ${id}: the claim comment ${mine} is missing on re-read`);
+    if (!result.won) {
+      // Lost to another holder's earlier claim: our comment stays as a record, and
+      // replay ignores it for good, so it is not a claim.
+      throw Object.assign(new AdapterError(`claim: ticket ${id} lost the claim to ${after.claim ? after.claim.holder : 'nobody'} (re-read after claiming)`), { keep: true });
     }
-  }
-  // Re-read the state once more (T45): if a state comment landed since our read, another
-  // coordinator or the owner changed the ticket at the same time, and the claim was
-  // decided on stale data. Withdraw it; that writer's own re-read settles the label.
-  const changed = stateCommentsAfter(listComments(repo, id), { trusted, after: seen });
-  if (changed.length) {
-    deleteComment(repo, mine);
-    throw new AdapterError(`claim: ticket ${id} left ${ticket.state} while claiming (state comment ${changed[0]}); the claim was withdrawn`);
+    if (ticket.state === 'approved') {
+      moved = true;
+      setIssueState(repo, id, 'approved', 'in progress');
+    }
+    const now = settledState(repo, id, trusted);
+    // A state comment between our read and our claim comment: another coordinator or
+    // the owner changed the ticket at the same time, so the claim was decided on stale
+    // data. (One after our claim comment was written by someone who saw the claim, or
+    // who withdraws it because of the claim, so it does not count.)
+    const changed = stateCommentsAfter(listComments(repo, id), { trusted, after: seen, before: mine });
+    if (now !== 'in progress') throw withdraw(`claim: ticket ${id} is "${now}" after the repair`);
+    if (changed.length) throw withdraw(`claim: ticket ${id} left ${ticket.state} while claiming (state comment ${changed[0]})`);
+  } catch (err) {
+    if (err.keep || /the claim was withdrawn$/.test(err.message)) throw err;
+    throw withdraw(err.message);
   }
   if (ticket.state === 'approved') gh(['issue', 'edit', id, '--repo', repo, '--add-assignee', '@me']);
-  return { id, holder, claimed_at: after.claim.claimed_at, lease_until: after.claim.lease_until };
+  return { id, holder, claimed_at: lease.claimed_at, lease_until: lease.lease_until };
+}
+
+// GitHub's order: is comment a after comment b (created_at, then id)?
+function isAfter(a, b) {
+  if (!b) return false;
+  const ta = Date.parse(a.created_at);
+  const tb = Date.parse(b.created_at);
+  return ta > tb || (ta === tb && Number(a.id) > Number(b.id));
+}
+
+// Removes what a claim added: its comment and, if it moved the label, the label move. The
+// label goes back to the state of the last state comment before the claim (the rival's,
+// if a rival's came first; otherwise the state the claim read), so no claim, no stray
+// in-progress label and no write in flight is left behind.
+function withdrawClaim(repo, id, mine, moved, readState, trusted) {
+  const comments = listComments(repo, id);
+  const before = comments.filter((c) => c.id !== mine);
+  try {
+    deleteComment(repo, mine);
+  } catch (err) {
+    if (!/404|Not Found/.test(err.message)) throw err;
+  }
+  if (!moved) return;
+  const m = comments.find((x) => x.id === mine);
+  const sorted = before.filter((c) => !isAfter(c, m));
+  const target = stateLabel(replay(sorted, { trusted, id }).lastStateComment ?? readState);
+  const names = stateLabelNames(viewIssue(repo, id, 'number,labels,state'));
+  if (names.length === 1 && names[0] === target) return;
+  const args = ['issue', 'edit', id, '--repo', repo];
+  if (!names.includes(target)) args.push('--add-label', target);
+  for (const n of names) if (n !== target) args.push('--remove-label', n);
+  gh(args);
 }
 
 function heartbeat(repo, id, holder, trusted) {
