@@ -157,6 +157,9 @@ function requiredString(input, key, tool) {
   return v;
 }
 
+const INCLUDE_RE = /^\s*\[\s*include/im;
+const GIT_TARGET_ENV_RE = /^GIT_(?:DIR|COMMON_DIR|WORK_TREE|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_PARAMETERS)$/;
+
 // Errors that mean "not here" while looking for a repo's git config.
 const NOT_HERE = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
 
@@ -248,8 +251,14 @@ export function handle(payload, deps) {
     if (p !== null) raws.push(p);
   } else {
     const command = requiredString(input, f.command, tool);
-    const repoHasCredentialUrl = (repo) =>
-      gitConfigTexts(repo, cwd, home, deps.env, deps.readFile).some((t) => hasCredentialUrl(t));
+    // True (block) when a config the command reads holds a credential URL, or when the
+    // hook can't see everything git would read: an [include] / [includeIf] section, or a
+    // GIT_* variable in the environment that moves the repo or adds config.
+    const repoHasCredentialUrl = (repo) => {
+      if (Object.keys(deps.env).some((k) => GIT_TARGET_ENV_RE.test(k))) return true;
+      const texts = gitConfigTexts(repo, cwd, home, deps.env, deps.readFile);
+      return texts.some((t) => hasCredentialUrl(t) || INCLUDE_RE.test(t));
+    };
     const printed = findCredentialPrint(command, { repoHasCredentialUrl });
     if (printed) {
       return {
