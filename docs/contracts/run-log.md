@@ -151,6 +151,27 @@ Both are accepted. These are malformed: `owner-grant: g2; rounds 4, 5; ...` (a l
 covering round 4 (overlaps `g1`). `extra grammar round granted to ACME-19 (round 5)` is
 free text: it is not a grant and grants nothing.
 
+## Verification records
+The round gate (`evidence.mjs rounds`, `evidence.md` "Extra rounds") counts a ticket's
+rounds from these lines; it never relies on memory. Write the round number every time:
+`verifying <ticket> verifier launched, round <n> on <short sha>` (or `verifying <ticket>
+round <n> on <short sha>`) when a verifier starts, and `verified <ticket> <pass|fail>
+round <n> on <short sha>` or `failed <ticket> round <n> on <short sha>: <items>` when its
+verdict is in. Forms already in this repo's own run log are read too:
+- `verifying <T> round <n> ...`, `verifying <T> ...` with no round, and several tickets
+  in one line (`verifying T24 round 3, T06 round 3`, `verifying T33, T35 round 2`,
+  `verifying T20 T22 T25 T23`);
+- a `; verifying <T> [round <n>]` segment of another line (`built T36 fix round 2 commit
+  ad9742b; verifying T36 round 3`);
+- `verified <T> PASS|pass|FAIL round <n> ...` and `verified <T> PASS on <sha>`;
+- `failed <T> round <n> ...` (a `failed` line with no round, such as a merge check, is
+  not a verification).
+
+A record with no round number counts as one verification of an unknown round; it never
+lowers the count. A line that names no ticket (`verifying all three`) counts for none,
+so its verdicts have no record and the gate refuses them until a line naming the ticket
+is appended.
+
 ## Near-miss check
 A garbled grant must be seen, not skipped. A `decision` line is checked against the
 `decided-for-you` grammar when its detail, or its ticket field and detail read together

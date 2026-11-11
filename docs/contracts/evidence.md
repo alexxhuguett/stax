@@ -157,9 +157,26 @@ T37 after a fourth round"):
   ticket folders (so the run folder or a ticket folder is refused). Every entry of
   `evidence/<ticket>/` must be a real folder named by a full commit SHA holding a real
   file named exactly `verdict.md` with a valid `round`; a symbolic link, a short-SHA
-  folder, a stray file or a bundle with no `verdict.md` is refused, never skipped. A
-  ticket with no folder has no verdicts only when the run log has no `verifying`,
-  `verified` or `failed` line for it; otherwise it is refused, naming that line.
+  folder, a stray file or a bundle with no `verdict.md` is refused, never skipped.
+  Dotfiles (`.DS_Store`) in the root or a ticket folder are ignored; a dot folder or a
+  dot symbolic link is not.
+- **Closed count (round gate).** `--evidence` must be the run log's own sibling
+  `evidence/`; any other folder, even a well-formed one, is refused. The gate counts
+  rounds from both sources and takes the higher: the verification records of the
+  ticket in the run log (append-only, authoritative; `run-log.md`, "Verification
+  records") and the ticket's verdicts. It refuses, naming both sides, when the run log
+  records a round that no verdict has, when a verdict has no record (numbered, or one
+  of the unnumbered records), and when the run log records a verification but the
+  ticket has no verdict. A record with no round number counts as at least one
+  verification, never zero.
+- **Filed in the right place.** A verdict counts only in its own folders: its `ticket`
+  is its ticket folder's name and its `commit` its SHA folder's name. A verdict of the
+  ticket filed under another ticket (or another ticket's verdict filed under it) is
+  refused by `rounds`, and `validate` rejects a verdict whose folders don't match its
+  `ticket` and `commit`. Uniqueness spans every ticket folder: a round above 2 of a
+  ticket has one verdict anywhere under the root. A verdict outside the YAML subset
+  (historical) is read from its raw `ticket:` and `granted_by:` lines and refuses only
+  the tickets it may concern.
 
 Example run-log lines (the first is in `run-log.md`'s "Decided for you" examples):
 ```text

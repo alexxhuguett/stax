@@ -65,12 +65,17 @@ or from your own reading of the run log. Run, as its own command:
 <!-- cc:begin -->
 `node "${CLAUDE_PLUGIN_ROOT}/scripts/evidence.mjs" rounds ID --run-log RUN/run-log.md --evidence RUN/evidence`
 <!-- cc:end -->
+- The gate counts the verifications the run log records, so every `verifying`,
+  `verified` and `failed` line names the ticket and its `round <n>` (run-log contract,
+  "Verification records").
 - **Exit 0:** it prints `round: <n>`, and for round 3 and up `granted_by: "<grant>"`.
   Launch fix round `<n>` (the worker's fix-round line uses that `<n>`), and give its
   verifier that exact `granted_by` line. Never a round number or a grant of your own.
 - **Exit 1 (refused):** no accepted grant covers the next round, or the evidence could
   not be read as the run folder's `evidence/` (a wrong path, a symbolic link, a bundle
-  with no `verdict.md`, a ticket the run log verified but with no folder). Take no slot,
+  with no `verdict.md`, a verdict filed under the wrong ticket or commit), or the run log
+  and the evidence disagree (a recorded round with no verdict, a verdict with no
+  record). Never "fix" a disagreement by editing the evidence. Take no slot,
   change no state, launch nothing for `ID`; go to failures.md "Block and ask". A malformed
   grant line it reports is never rewritten into a grant you assume: round 3 needs the
   ticket's first accepted `decided-for-you: extra-round` line, round 4 and up an
