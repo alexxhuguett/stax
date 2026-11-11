@@ -1,0 +1,71 @@
+# Questions
+
+The questions onboarding asks, in order. Each one sets keys from
+`docs/contracts/config.md` in the stax plugin. Before asking, look up what the "Infer
+from" column names; the recommended answer comes from that, never from a guess.
+
+## How to ask
+
+One question per message, then wait. Every question has this shape:
+
+```text
+3 of 9 · Branches
+Verified work merges into an integration branch; only /ax:ship reaches production.
+Recommended: dev and main (main exists, dev doesn't yet; I'll create it from main).
+Reply ok, or give your two names.
+```
+
+- **Counter, topic, one line of why, the recommendation with its reason, how to answer.**
+  At most five lines, so the owner can answer without scrolling.
+- **`ok`** takes the recommendation. **`go`** takes it for this and every remaining
+  question, so an owner who trusts the defaults is done in one reply.
+- **Skip what the repo settles.** If the answer is certain from the repo (one remote,
+  one obvious branch pair), state it in the summary at the end instead of asking, so the
+  owner only answers real choices. Say "n of m" over the questions actually asked.
+- **On a re-run** the recommendation is the current value ("Now: dev and main. Keep?"),
+  so re-running changes nothing unless the owner says so.
+- **An answer outside the accepted set** gets one line saying what is accepted, and the
+  same question again; never a guessed reading.
+- **Never ask for a secret's value.** Ask for names and where they come from.
+
+## Domain setup (only when `domain.yml` is missing)
+
+| # | Topic | Sets | Infer from | Recommend | Accepted answers |
+|---|---|---|---|---|---|
+| D1 | Domain name | `domain` | the config dir name: `~/.claude-<name>` gives `<name>` | that name; `personal` for plain `~/.claude` | lowercase letters, digits, hyphens |
+| D2 | Identity | `identity.name`, `.email`, `.github` | `git config user.name`, `git config user.email`, `gh api user --jq .login` (read only) | those three values; when `gh` can't tell, ask for the login and say why there is no recommendation | ok, or three values |
+| D3 | Repos agents may touch | `allowed.orgs`, `allowed.repos` | the owner of this repo's remotes (`git remote -v`) | that owner as the one org | org names and `owner/repo` entries; `none` gives `orgs: []` |
+| D4 | Files agents never read | `never_read` | the built-in list of the never-read hook | `**/.env`, `**/.env.*`, `**/*.pem`, `**/*.key`, `**/id_rsa*`, `**/id_ed25519*`, `~/.ssh/**`, `**/recovery-codes*` | ok, or patterns to add or remove |
+| D5 | Defaults for new projects | `defaults.tracker`, `defaults.docs.location`, `defaults.docs.path` | none | `plain-files`, `repo`, `docs` | ok, or an adapter name and a docs location |
+
+`password_manager` is written as `null` without asking (backlog B9), and `version: 1`
+always.
+
+## Project setup
+
+| # | Topic | Sets | Infer from | Recommend | Accepted answers |
+|---|---|---|---|---|---|
+| P1 | Where settings live | the settings file path | the remote owner against `identity.github` and `allowed.orgs` | in the repo (`.stax/config.yml`, committed) when the owner owns the repo or has no remote; otherwise in the domain (`<config dir>/stax/projects/<repo>.yml`), so a team repo gets no stax files the team didn't agree to | `repo` or `domain` |
+| P2 | Tracker and space | `tracker.adapter`, `tracker.space`, `tracker.tickets_folder` | `defaults.tracker`; an existing tickets folder; `gh repo view --json nameWithOwner` | `defaults.tracker` if set, else `plain-files` in `work/tickets` (no account, works offline); offer `github-issues` with the repo as space when the repo is on GitHub | `plain-files [folder]`, `github-issues <owner/repo>`, or a tracker name (a new adapter, [adapter.md](adapter.md)) |
+| P3 | Docs location and start-here | `docs.location`, `docs.path`, `docs.start_here` | an existing `docs/` folder, a start-here note, `defaults.docs` | `repo`, `docs`, `docs/start-here.md` (created if missing) | ok, a folder, or a docs adapter name (vault, wiki) |
+| P4 | Branches | `branches.integration`, `branches.production` | local and remote branches; the remote's default branch | `dev` and the default branch (usually `main`); a missing integration branch is created from production | two branch names |
+| P5 | Worktree setup | `worktree.copy` | untracked, ignored files at the repo root that tests need, listed by name only (`.env.test`, local settings); never open them | the test env file if there is one, else `[]` | ok, `none`, or repo-relative paths |
+| P6 | Parallel limit | `parallel_limit` | none | `4` (decision W1; raise it once runs are calm) | a whole number from 1 |
+| P7 | Budgets | `budgets.*` | none | no caps for the first run: stax has no token prices yet, so a USD cap can't be checked (cost reads as unknown), and token counts include cache reads; set token caps from the first digest's numbers | `none`, or token caps per ticket and per day |
+| P8 | Workday end | `workday_end`, `timezone` | the system time zone (`readlink /etc/localtime`, or `date +%Z`) | `"18:00"` in the system time zone; Build starts nothing new after it | `HH:MM`, `none`, and optionally an IANA zone |
+| P9 | Deploy commands | `deploy.commands` | package scripts, Makefile targets and CI steps whose names say deploy, release, publish or a production migration | the commands found; `[]` when none | ok, `none`, or command prefixes |
+
+Write every key a question set, so the file shows what the owner chose. Leave out the
+keys no question asks about (`project`, `docs.decisions`, `docs.handoffs`,
+`docs.digests`, `verify_skill`, `roles`, `run_folder`), and answers of `none` for a key
+whose default is `null` or `[]`, so the built-in defaults of `config.md` apply and a later
+stax release can improve them.
+
+## What the answers write
+
+- Domain answers: `<config dir>/stax/domain.yml`, shaped like the domain example in
+  [files.md](files.md).
+- Project answers: the file chosen in P1, shaped like the project example in
+  [files.md](files.md).
+- The never-read, allowed and deploy lists are the lists the safety hooks read; nothing
+  else configures them.
