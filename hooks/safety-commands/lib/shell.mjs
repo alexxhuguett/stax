@@ -29,7 +29,8 @@ const CAT_HEREDOC_RE = /^\s*cat\s+<<-?\s*(['"])([A-Za-z0-9_-]+)\1[ \t]*\n([\s\S]
 
 /**
  * Parse a command line.
- * Returns { commands }, where each command is
+ * Returns { commands, compound }, where `compound` is true when a shell keyword (if, for,
+ * while, !, time, ...) was dropped, and each command is
  *   { words: [{ text, unknown }], assigns: [{ name, value: {text, unknown} }],
  *     stdin: string, sep: string, nested: boolean }
  * `unknown` is true when the shell would change the word at run time (a variable, a
@@ -46,6 +47,7 @@ export function parseShell(source, depth = 0) {
   const commands = [];
   const nestedCommands = [];
   let i = 0;
+  let sawKeyword = false;
   let cmd = newCommand();
   let word = null;
   let redirect = null; // operator waiting for its target word
@@ -74,8 +76,11 @@ export function parseShell(source, depth = 0) {
       redirect = null;
       return;
     }
-    if (cmd.words.length === 0 && !w.quoted && ASSIGN_RE.test(w.text)) {
-      const m = ASSIGN_RE.exec(w.text);
+    // NAME=value before the command, with NAME= unquoted (the value may be quoted:
+    // A="1" is an assignment; "A=1" and A"="1 are not).
+    const am = cmd.words.length === 0 ? ASSIGN_RE.exec(w.raw) : null;
+    if (am && w.text.startsWith(am[0])) {
+      const m = am;
       cmd.assigns.push({ name: m[1], value: { text: w.text.slice(m[0].length), unknown: w.unknown } });
       return;
     }
@@ -85,6 +90,10 @@ export function parseShell(source, depth = 0) {
     finishWord();
     if (redirect) throw new ShellParseError(`a redirection "${redirect.op}" has no target`);
     cmd.sep = sep;
+    const head = cmd.words[0];
+    if (head && !head.unknown && (PREFIX_KEYWORDS.has(head.text) || CLOSING_KEYWORDS.has(head.text) || head.text === 'for')) {
+      sawKeyword = true;
+    }
     const cleaned = cleanKeywords(cmd);
     if (cleaned) commands.push(cleaned);
     else if (sep === '|' || sep === '&&' || sep === '||') {
@@ -379,7 +388,7 @@ export function parseShell(source, depth = 0) {
   finishCommand('');
   if (pendingHeredocs.length) throw new ShellParseError(`here-document "${pendingHeredocs[0].delim}" has no body`);
 
-  return { commands: [...commands, ...nestedCommands] };
+  return { commands: [...commands, ...nestedCommands], compound: sawKeyword };
 }
 
 // Drop shell keywords that only wrap a simple command; reject the ones we don't follow.

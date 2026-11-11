@@ -12,6 +12,7 @@
 import { pathToFileURL } from 'node:url';
 import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
 import { loadProjectSettings, ConfigError } from './lib/config.mjs';
+import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
 import { allow, ask, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
 
 const NAME = 'always-stop';
@@ -44,6 +45,13 @@ function decide(payload, deps) {
 
   if (!input || typeof input.command !== 'string') throw new Error('the Bash payload has no tool_input.command');
   if (typeof payload.cwd !== 'string' || payload.cwd === '') throw new Error('the payload has no cwd');
+
+  // Owner decision 2026-11-11: a command that contains git or gh must be an accepted
+  // shape, so an always-stop action can never hide behind a prefix or wrapper.
+  const shape = checkShape(input.command);
+  if (shape) {
+    return block(`${NAME}: this command contains git or gh but is not one of the accepted shapes: ${shape}. Blocked. ${SHAPE_HELP}.`);
+  }
 
   const settings = loadProjectSettings(payload.cwd, deps);
   const r = analyzeBash(input.command, { cwd: payload.cwd, settings, deps, homedir: deps.homedir });

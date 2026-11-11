@@ -26,6 +26,112 @@ by instruction, so that an agent can't talk its way past them.
   uses under 250 ms of CPU and at most 10 git calls, and nothing hangs (15 s). The strict
   wall-clock bound (1 s per process) applies with `STAX_PERF=1`.
 
+## Threat model
+
+The hooks catch **our own agents' mistakes**, not a deliberately malicious agent. They
+stop an agent from pushing to `main`, rewriting `dev`, deploying, or touching a repository
+outside the domain by accident or through a careless command. They are not a sandbox. The
+grammar in this file is the contract: verification checks the hooks against these
+accepted shapes, not against new evasion techniques beyond them. The real boundary for
+what must never happen is on the server: branch protection or rulesets on `main`, and
+credentials scoped to the allowed repositories (decision 2026-11-11; `/ax:onboard` helps
+set this up).
+
+## Accepted shapes (commands that contain git or gh)
+
+A Bash command **contains git or gh** when its raw text, with quotes, backslashes and line
+continuations removed, has `git` or `gh` as a word in any letter case. `.git`, `github`,
+`gh-pages`, `GIT_DIR` and `digit` are not that word. Such a command must have **all** of
+these properties, or **both hooks block it**:
+
+1. **Simple commands joined only by `&&` or `;`.** A newline counts as `;`. No `|`, `||`,
+   `&`, subshells `( )`, groups `{ }`, `[[ ]]`, keywords (`if`, `for`, `while`, `!`,
+   `time`, ...) or anything else the shell reader can't read.
+2. **Literal arguments everywhere.** No `$VAR`, `${...}`, `$(...)`, backticks, unquoted
+   globs or brace expansion in any command of the chain. The one literal form of a
+   substitution is the quoted here-document used for commit messages:
+   ``git commit -m "$(cat <<'EOF' ... EOF)"``. Its delimiter is quoted, so its body is
+   taken as typed. A variable in a commit message (`-m "$MSG"`) blocks.
+3. **No environment changes.** No `NAME=value` before a command or on its own, quoted or
+   not. None of these commands: `export`, `unset`, `set`, `alias`, `unalias`, `source`,
+   `.`, `eval`, `exec`, `env`, `command`, `builtin`, `declare`, `typeset`, `local`,
+   `readonly`, `shopt`, `trap`, `hash`, `enable`, `pushd`, `popd`. `cd <literal path>` is
+   fine.
+4. **git and gh run by name, never through another command.** The command word is exactly
+   `git` or `gh`, not `/usr/bin/git` or `GIT`. No other command in the chain may have git
+   or gh among its arguments. That rules out wrappers such as `find -exec`, `xargs`,
+   `watch`, `parallel`, `ssh`, `sudo`, `nohup`, `time`, `timeout`, `sh -c`, `python -c`,
+   `node -e`, `perl -e` and `awk 'system()'`. It also rules out text that only mentions
+   git, such as `echo "use git"` or `command -v git`.
+5. **No input fed in.** No here-documents, here-strings or `<` redirections. Output
+   redirections to literal files (`> log.txt 2>&1`) are fine.
+6. **No git config or remote change before a network call.** A push, fetch, pull, clone,
+   ls-remote, submodule, `remote <sub>` or any gh command blocks if anything earlier in
+   the chain changes git config or remotes. That covers:
+   - `git config` other than reads (`--get`, `--list`, `get`, `list`);
+   - `git remote add|set-url|rename|remove|...`;
+   - `git branch -u|--set-upstream-to|-m|-c|-t`;
+   - `git checkout|switch --track`;
+   - `git submodule`;
+   - any command with an argument inside `.git/` or naming a git config file.
+
+   `git -c` or `--config-env` on the network command itself also blocks. These always
+   block: `--git-dir`, `--work-tree`, `--namespace`, `--exec-path`, `--bare` and
+   `--super-prefix`.
+
+The block message says what was wrong and how to rewrite the command. repo-limits adds
+the allowed list and its rewrite advice.
+
+Commands that don't contain git or gh are read with the full shell grammar below, so a
+must-ask action with no git in it still **asks** behind a prefix or wrapper
+(`A="1" npm run deploy`, `sudo ./scripts/release.sh`).
+
+URLs and repository paths are **normalised** before the allow-list check: percent
+decoding, `.` and `..` resolved, empty segments dropped, letter case ignored, and a
+trailing `.git` removed. A path that climbs above its root blocks.
+
+### Examples
+
+Each line reads `always-stop | repo-limits | command`, in a worktree on the agent's own
+branch `t/ACME-12-search`, whose `origin` is in the allowed org `example-org` and whose
+second remote `up` is `outside-org/tool`. The deploy command is `npm run deploy`.
+`tests/safety-commands/shapes.test.mjs` runs every line (`\n` is a newline).
+
+```examples
+allow | allow | git fetch origin && git rebase origin/dev
+allow | allow | git push -u origin t/ACME-12-search
+allow | allow | git push --force-with-lease origin t/ACME-12-search
+allow | allow | git add src/a.mjs docs/b.md && git commit -m "Fix the parser"
+allow | allow | git commit -m "$(cat <<'EOF'\nFix the parser\n\nKeep the session.\nEOF\n)"
+allow | allow | git push origin dev
+allow | allow | git switch --detach origin/dev && git branch -d t/ACME-12-search
+allow | allow | git push origin --delete t/ACME-12-search
+allow | allow | gh pr view 12 -R example-org/app
+allow | allow | cd /work/app/.claude/worktrees/t14 && git push origin t/ACME-12-search
+allow | allow | git -C /work/app/.claude/worktrees/t14 fetch origin
+ask | allow | git push origin main
+ask | allow | git push --force origin dev
+ask | allow | git tag v1.0.0
+ask | allow | gh release create v1.0.0 -R example-org/app
+ask | allow | npm run deploy
+ask | allow | A="1" npm run deploy
+allow | block | git fetch up
+allow | block | git push https://github.com/outside-org/tool.git t/ACME-12-search
+allow | block | git clone https://github.com/example-org/../outside-org/tool.git
+allow | block | gh pr list -R outside-org/tool
+block | block | A="1" git push origin main
+block | block | GIT_DIR=../other/.git git push
+block | block | git log --oneline | head -5
+block | block | find . -exec git push origin main \;
+block | block | python3 -c 'import os; os.system("git push origin main")'
+block | block | git push origin $BRANCH
+block | block | git commit -m "$MSG"
+block | block | git config remote.pushDefault up && git push
+block | block | (git push origin main)
+block | block | eval 'git push origin main'
+block | block | command -v git
+```
+
 ## Where settings come from
 
 `docs/contracts/config.md` defines them. Project: the main checkout is the parent of
@@ -44,10 +150,15 @@ dir is `$CLAUDE_CONFIG_DIR`, or else `~/.claude`.
 
 ## Shell grammar (`lib/shell.mjs`)
 
+This is how both hooks read a command once it has passed the accepted shapes, and how they
+read every command that contains no git or gh. In a command that contains git or gh,
+everything below that the shapes rule out (pipes, wrappers, variables, keywords,
+environment changes, input) blocks before these rules apply.
+
 The reader accepts a strict subset of POSIX shell. **If any part of a command is outside
-it, the whole command is unparsable and always-stop asks.** repo-limits has its own rule
-for such commands: a network-capable git or gh in them must still have a provable target,
-or the command is blocked (see "Repo limits grammar").
+it, the whole command is unparsable and always-stop asks.** repo-limits blocks an
+unparsable command that has a `$`, a backtick or a word that runs other text (see "Repo
+limits grammar").
 
 - **Separators:** `&&`, `||`, `;`, `|`, `|&`, `&` and newline split the command into simple
   commands. Each one is checked, so **if any part asks, the whole command asks; if any
@@ -73,8 +184,8 @@ or the command is blocked (see "Repo limits grammar").
   `$(( ))`; an unterminated here-document; a redirection with no target.
 - **Wrappers** are stripped before checking: `sudo`, `env` (its `NAME=value` items count as
   assignments), `nohup`, `time`, `command`, `exec`, `nice`, `timeout`, `stdbuf` and
-  `xargs`. Words given to `xargs` are unknown, so `xargs git ...` asks. Exceptions:
-  `env -C` and `env -S` ask, and `eval` always asks.
+  `xargs`. Words given to `xargs` are unknown, so a must-ask command behind `xargs` asks.
+  Exceptions: `env -C` and `env -S` ask, and `eval` always asks.
 - **Shells** (`sh`, `bash`, `zsh`, `dash`, `ksh`) are treated like `eval`. They check
   what they will run when that is a literal, and ask when it is not:
   - `-c '<text>'`: the text is read and checked as a command.
@@ -88,9 +199,9 @@ or the command is blocked (see "Repo limits grammar").
 - **Folder:** `cd DIR` (and `pushd`) followed by `&&`, `;`, `||` or a newline changes the
   folder for the commands after it. `cd -`, `popd`, or `cd` to an unknown value makes the
   folder unknown, so a later git or gh command asks.
-- **Environment:** `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_NAMESPACE`,
-  `GIT_INDEX_FILE` and `GIT_CONFIG*`, whether set before a git or gh command or exported,
-  ask. `GH_REPO` names the repo for gh.
+- **Assignments:** `NAME=value` before a command is an assignment when `NAME=` is
+  unquoted, whatever the quoting of the value (`A="1"` is one; `"A=1"` is not). A
+  command that contains git or gh and has any assignment blocks (shape 3).
 
 ## Branch terms
 
@@ -223,7 +334,6 @@ the wrappers in "Shell grammar"), and everything the grammar reads is literal:
 | `gh api repos/OWNER/REPO/...`, `orgs/OWNER`, `users/OWNER` | that repository or owner |
 | `gh api repos/{owner}/{repo}/...`, and `pr`, `issue`, `run`, `workflow`, `release`, `secret`, `variable`, `label`, `cache`, `browse`, `ruleset` with no `-R` | the remote marked `gh-resolved`, or the repo it names, else every remote |
 | `gh api user`, `user/...`, `rate_limit`, `meta`, `zen`, `octocat`, `emojis`, `gitignore/templates`, `licenses` | no repository |
-| `eval` of literal words, `sh -c 'literal'`, a literal here-document or here-string into a shell, `echo literal \| sh` | the targets of that text, read with the same grammar |
 
 **Remotes are read from git's config files, never by running git.** git is only asked
 where the repository is (`git rev-parse --git-dir --git-common-dir`). The hook then reads,
@@ -233,19 +343,11 @@ worktree's `config.worktree`. It follows every `include.path` and `includeIf.*.p
 whatever the condition. Reading a superset of the files can only make the check
 stricter. The branch comes from the worktree's `HEAD` file.
 
-In a command the reader **can't** parse, quotes, backslashes and line continuations are
-removed first, so `g"h"`, `\gh` and split words are seen. The command is then provable
-only when all of these hold:
-- it has no `$` or backtick;
-- it has no word that runs other text (`eval`, `xargs`, `parallel`, a shell, `env`,
-  `source`, `exec`);
-- if any git or gh in it is network-capable, it has nothing that moves git elsewhere
-  (`cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `GIT_*=`);
-- each network git is `push`, `fetch`, `pull` or `ls-remote` with a literal URL, a remote
-  name or no remote (resolved in the session folder as above), or `clone` with a literal
-  URL;
-- each gh has `-R`, `gh repo <sub> OWNER/REPO`, a provable `gh api` endpoint, a repo-scoped
-  group (the session folder's repository), or touches no repository.
+A command the reader **can't** parse blocks if it contains git or gh, because it is outside
+the accepted shapes. Without git or gh, repo-limits blocks it when it has a `$`, a
+backtick or a word that runs other text (`eval`, `xargs`, `parallel`, a shell, `env`,
+`source`, `exec`), since git or gh could run inside. Anything else is left to always-stop,
+which asks.
 
 ### Everything else network-capable blocks
 

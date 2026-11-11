@@ -13,9 +13,10 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyzeBash, analyzeMcp, parseRemote, scanRawTargets, unparsableTargets } from './lib/analyze.mjs';
+import { analyzeBash, analyzeMcp, parseRemote, scanRawTargets, unparsableTargets, normalizeSegments } from './lib/analyze.mjs';
 import { loadDomainAllowed, ConfigError, DEFAULT_BRANCHES } from './lib/config.mjs';
 import { loadRepoConfig, headBranch } from './lib/gitconfig.mjs';
+import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
 import { allow, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
 
 const NAME = 'repo-limits';
@@ -41,12 +42,14 @@ function decide(payload, deps) {
   const input = payload.tool_input;
 
   let targets;
+  let shape = null;
   if (tool.startsWith(MCP_PREFIX)) {
     targets = analyzeMcp(tool, input).targets;
   } else if (tool === BASH_TOOL) {
     if (!input || typeof input.command !== 'string') throw new Error('the Bash payload has no tool_input.command');
     if (typeof payload.cwd !== 'string' || payload.cwd === '') throw new Error('the payload has no cwd');
     const command = input.command;
+    shape = checkShape(command);
     // Branch names don't matter here; only the targets are used.
     const settings = { ...DEFAULT_BRANCHES, deployCommands: [] };
     const r = analyzeBash(command, { cwd: payload.cwd, settings, deps, homedir: deps.homedir });
@@ -62,11 +65,21 @@ function decide(payload, deps) {
   } else {
     return allow();
   }
-  if (targets.length === 0) return allow();
+  if (targets.length === 0 && !shape) return allow();
 
   const allowed = loadDomainAllowed(deps);
   const list = [...[...allowed.orgs].map((o) => `${o}/*`), ...allowed.repos].join(', ') || 'nothing';
   const advice = `${REWRITE}; allowed: ${list}`;
+
+  // Owner decision 2026-11-11: a command that contains git or gh must be an accepted
+  // shape. The message also names any outside repo the raw text shows.
+  if (shape) {
+    const unchecked = targets.find((t) => t.kind === 'unchecked');
+    const outside = unchecked ? null : findOutside(targets, makeResolver(deps), allowed);
+    const also = unchecked ? ` Also, ${unchecked.reason}.`
+      : outside ? ` It also touches ${outside}, which is outside this domain's allowed orgs and repos (${allowed.source}).` : '';
+    return block(`${NAME}: this command contains git or gh but is not one of the accepted shapes: ${shape}.${also} Blocked (fail closed). To continue, ${advice}. ${SHAPE_HELP}.`);
+  }
 
   // Anything unproven blocks first; then every target must resolve inside the list.
   const unproven = targets.find((t) => t.kind === 'unproven' || t.kind === 'unchecked');
@@ -88,6 +101,25 @@ function decide(payload, deps) {
   }
   if (pending.length) return block(`${NAME}: ${pending[0]}. Blocked (fail closed). To continue, ${advice}.`);
   return allow();
+}
+
+// The first resolved target outside the list, as text, or null. Targets that can't be
+// resolved are skipped here: the command is blocked anyway.
+function findOutside(targets, resolver, allowed) {
+  for (const t of targets) {
+    if (t.kind === 'unproven' || t.kind === 'unchecked' || t.kind === 'unknown') continue;
+    let found;
+    try {
+      found = resolver.resolve(t);
+    } catch {
+      continue;
+    }
+    for (const f of found) {
+      if (!f || f.error || f.local) continue;
+      if (!isAllowed(f, allowed)) return f.repo ? `${f.owner}/${f.repo}` : `the org or user "${f.owner}"`;
+    }
+  }
+  return null;
 }
 
 function isAllowed(found, allowed) {
@@ -187,9 +219,10 @@ function makeResolver(deps) {
         case 'gh-slug': {
           // OWNER/REPO, HOST/OWNER/REPO, or a URL.
           if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t.text)) return [fromUrl(t.text) || { error: `can't tell which repository "${t.text}" is` }];
-          const parts = t.text.split('/').filter(Boolean);
-          if (parts.length === 2) return [{ owner: parts[0], repo: parts[1].replace(/\.git$/, '') }];
-          if (parts.length === 3) return [{ owner: parts[1], repo: parts[2].replace(/\.git$/, '') }];
+          const raw = t.text.split('/').filter(Boolean);
+          // HOST/OWNER/REPO: drop the host (it has a dot) before normalizing.
+          const parts = normalizeSegments((raw.length >= 3 && raw[0].includes('.') ? raw.slice(1) : raw).join('/'));
+          if (parts && parts.length === 2) return [{ owner: parts[0], repo: parts[1] }];
           return [{ error: `"${t.text}" does not name its owner, so it can't be checked; write OWNER/REPO` }];
         }
         case 'url':

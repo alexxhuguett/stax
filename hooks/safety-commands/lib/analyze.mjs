@@ -1124,7 +1124,13 @@ const GH_API_VALUED = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '
 
 function ghApiTargets(endpointText, after, repoText, st) {
   if (endpointText === null) return;
-  const e = endpointText.replace(/^\/+/, '');
+  const segs = normalizeSegments(endpointText.replace(/[?#].*$/, ''));
+  if (segs === null) {
+    st.targets.push({ kind: 'unproven', reason: `"gh api ${endpointText}" has a path that climbs above its root` });
+    return;
+  }
+  // Keep {owner}/{repo} placeholders as typed (normalizing lowercases them harmlessly).
+  const e = segs.join('/');
   let m = /^repos\/([^/]+)\/([^/?#]+)/.exec(e);
   if (m) {
     if (/^(\{owner\}|:owner)$/.test(m[1])) {
@@ -1273,9 +1279,38 @@ export function parseRemote(text) {
     host = scp[1];
     p = scp[2];
   }
-  const parts = p.replace(/^\/+/, '').split('/').filter(Boolean);
-  if (parts.length < 2) return { host, owner: parts[0] || null, repo: null };
-  return { host, owner: parts[0], repo: parts[1].replace(/\.git$/, '') };
+  const parts = normalizeSegments(p);
+  if (!parts || parts.length === 0) return { host, owner: null, repo: null };
+  if (parts.length < 2) return { host, owner: parts[0], repo: null };
+  return { host, owner: parts[0], repo: parts[1] };
+}
+
+/**
+ * A repository path as git and the code host read it: percent-decoded, `.` and `..`
+ * resolved, empty segments dropped, lowercased, and a trailing `.git` removed from the
+ * second segment. Returns the segments, or null when it can't be decoded or `..` climbs
+ * above the root.
+ */
+export function normalizeSegments(p) {
+  let d;
+  try {
+    d = decodeURIComponent(p);
+  } catch {
+    return null;
+  }
+  const out = [];
+  for (const seg of d.split(/[/\\]/)) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  const lower = out.map((x) => x.toLowerCase());
+  if (lower.length >= 2) lower[1] = lower[1].replace(/\.git$/, '');
+  return lower;
 }
 
 // ---- Unparsable commands (repo limits) ----
@@ -1428,7 +1463,8 @@ function scanText(command, unparsable) {
     const isGitScheme = /^(ssh|git|git\+ssh|ssh\+git)$/.test(scheme);
     const isHttp = scheme === 'http' || scheme === 'https';
     if (!isGitScheme && !(isHttp && (CODE_HOST_RE.test(host) || /\.git(?:[?#]|$)/.test(pathPart)))) continue;
-    const parts = pathPart.split('/').filter(Boolean);
+    const parts = normalizeSegments(pathPart);
+    if (parts === null) { out.push({ kind: 'url', text: url, source: 'a URL in the command' }); continue; }
     if (/^api\./i.test(host)) {
       // REST API hosts: repos/OWNER/REPO, orgs|users/OWNER.
       if (parts[0] === 'repos' && parts.length >= 3) slug(`${parts[1]}/${parts[2]}`, 'a URL in the command');
