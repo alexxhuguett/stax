@@ -204,8 +204,8 @@ has to re-read every skill to find what is tool-specific.*
 ## The check
 
 `node scripts/check.mjs` (also `npm run check`) is the one check, locally and in CI
-(`.github/workflows/check.yml`, Node 22, on pushes to `dev`, `main`, `t/**` and on pull
-requests).
+(`.github/workflows/check.yml`, Node 22, on pushes to `dev` and `main` and on pull
+requests; ticket branches are checked by their verifier, decision 2026-11-11).
 
 1. Runs every `tests/**/*.test.mjs` with `node --test`.
 2. Lints every `skills/*/SKILL.md`: frontmatter present and valid; `name` matches the folder
