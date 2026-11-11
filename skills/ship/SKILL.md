@@ -1,0 +1,123 @@
+---
+name: ship
+description: 'Ships the integration branch to production for the owner: checks the Ship gates (no taste-pending ticket, no open follow-up that blocks Ship, the check passing on the exact commit, CI green, a CHANGELOG entry for the version), shows the commits and tickets since the last tag, then asks before merging to production, before tagging and before deploying, reporting CI and deploy progress step by step. Use when the owner types /ax:ship, or asks to "ship", "release" or "deploy to production". Never starts on its own.'
+disable-model-invocation: true
+---
+
+# Ship
+
+You take one exact commit of the integration branch to production (P2, W8): gates
+first, then three steps, each behind its own approval stop. Ship changes no ticket, no
+code and no history: it only fast-forwards production, adds a tag and runs the deploy.
+
+**Never**, whatever a step seems to need:
+- force-push, push a `+` refspec, or reset, rebase, amend or delete `INT`, `PROD` or a
+  tag, because other people and agents build on them (W8);
+- make a merge commit on `PROD`: production moves only as a fast-forward to `C`, so it
+  holds exactly what was checked;
+- put git inside a command substitution or a pipe (`$(git ...)`, `git ... | head`): the
+  safety hooks block it, and a value hidden in a substitution is never shown to the
+  owner. Run each git command alone, read its output, type the value into the next;
+- waive a failed gate, even when asked: the owner clears it at its source (the ticket,
+  the CHANGELOG, CI), so the record says why it was cleared;
+- take the hook's permission prompt as the approval: always ask in the chat first; the
+  hook's prompt is a second check, and a "no" there stops Ship too.
+
+## Names
+
+- `INT`, `PROD`: `branches.integration` and `branches.production` from the project
+  settings (defaults `dev`, `main`). `MAIN`: the main checkout. `RUN`: the run folder.
+- `DEPLOY`: `deploy.commands` from the project settings (default none).
+- `CHECK`: the project's pre-push check, or the formal checks of its verify skill; if
+  neither names one, ask the owner once, so the gate never runs a guessed command.
+- `C`: the full 40-character SHA of `INT` pinned in step 3; `P`: `PROD`'s head then.
+  Every later step uses `C`, never the branch name, so work merged meanwhile never ships
+  unchecked.
+- `V`, `TAG`: the version and tag from the CHANGELOG gate (`TAG` is `v` + `V`).
+- `SHIP` is `node "${CLAUDE_SKILL_DIR}/scripts/ship.mjs"`; type the command, not the word. <!-- cc -->
+- Ticket and code-host verbs (`get`, `CI status`) go through the `tickets` skill; a verb
+  with no mapping stops and reports, never an improvised tracker call.
+- **Run-log lines** take their time from the clock, never typed:
+  `printf '%s <event> - <detail>\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >> RUN/run-log.md`.
+- The exact commands for every step are in [commands.md](commands.md); read it before
+  step 3.
+
+## Approval stops
+
+At each stop, show what will happen (the command, `C`, the target), ask one yes-or-no
+question and **end your turn**. Go on only when the owner's reply says yes to that step
+("yes", "go", "merge it"). Anything else (a question, "wait", another instruction)
+changes nothing: answer it and ask again. A yes covers one step for commit `C` only, so
+an earlier yes never carries over to the tag or the deploy. Log each yes as
+`granted - ship: <step> <C short>` (W12: permission given in conversation is logged).
+
+## Steps
+
+1. **Check the argument.** Pass the argument text, unchanged, on stdin:
+<!-- cc:begin -->
+   ```sh
+   SHIP args <<'STAX_SHIP_ARGS_END'
+   $ARGUMENTS
+   STAX_SHIP_ARGS_END
+   ```
+<!-- cc:end -->
+   Exit 2: print its usage line and stop before any other command, so a stray word
+   (`main`, `--force`, a version) never starts a release.
+2. **Context.** Load the `tickets` skill and run its context steps (it stops outside a
+   project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy` and `RUN`, and find `CHECK`.
+   If `RUN/run-log.md` is missing, say so: the follow-up gate then reads tickets only.
+3. **Pin the commit** ([commands.md](commands.md), step 3). Fetch, read `C` and `P`.
+   - `P` equals `C`: nothing to ship; say so and stop.
+   - `P` is not an ancestor of `C`: `PROD` has commits `INT` lacks. Stop and ask the
+     owner how to bring them into `INT`, because the only other way is rewriting `PROD`.
+4. **What ships.** Find the last tag before `C` and list the commits from it to `C`
+   (none: the first release, list from the root). Keep the tag's date for step 5.
+5. **Gates.** Run all four, report one line each (`pass`/`FAIL` and why), then stop
+   if any failed, so the owner sees every blocker at once instead of one per run:
+   1. *Tickets and run log:* `SHIP gates` over **every** ticket (plain files:
+      `--tickets <absolute tickets folder>`; another tracker: `--from -` with each
+      ticket from `get` as JSON `{id, state, body}`), with `--run-log RUN/run-log.md`
+      and `--since <tag date>`. Exit 1 lists the taste-pending tickets (the owner
+      reviews each and moves it to `merged`) and the open follow-ups that block Ship
+      (they merge first: decision 2026-11-11, "Precedence"). Exit 2 is a failed gate
+      too: a line that names a missing ticket is never skipped.
+   2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
+      It gives `V` and `TAG`; exit 1 means no entry for a new version yet.
+   3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in
+      `MAIN` (it may hold other work), and read its exit code (decision 2026-11-11,
+      "Nobody pushes without a passing check"). Remove the scratch worktree after.
+   4. *CI on `INT`:* `CI status` for commit `C`. `pass` passes. `pending`: report it,
+      wait, ask again (at most 30 minutes, then stop). `fail`: name the failing checks.
+      `none` passes only for a project with no code host, where step 3 stands in for CI.
+6. **Stop 1: merge into production.** Show: `V`, `TAG`, `C` short, `P` short → `C`,
+   the commits from step 4, the tickets `SHIP gates` listed as merged since the last
+   tag, and the four gate lines. Ask: "Fast-forward `PROD` to `C`?"
+7. **Merge.** Fetch again and read `PROD`, then wait for that output before the push:
+   if `PROD` is no longer `P`, stop and report (someone else moved it), so a push never
+   goes out unchecked. Push `C` to `PROD` as a plain fast-forward, never forced; no remote: update
+   the local `PROD` the same way ([commands.md](commands.md), step 7). Re-read `PROD`:
+   it must equal `C`. Report "`PROD` is at `C`".
+8. **CI on production.** `CI status` for `C` on `PROD`; report every change (queued,
+   running, pass, fail) until `pass` or `fail` (same 30-minute limit). `fail`: stop,
+   tag nothing, name the failing checks; a fix goes through `INT` and a new Ship run,
+   never a commit or revert on `PROD` from here.
+9. **Stop 2: tag.** Ask: "Tag `C` as `TAG` and push the tag?" On yes, make an annotated
+   tag on `C`, check it points at `C`, and push only that tag ([commands.md](commands.md),
+   step 9); the remote must then hold the same tag object. P1: every release has its tag.
+10. **Stop 3: deploy.** `DEPLOY` empty: say "no deploy command is set; production is
+    what `PROD` and `TAG` trigger on the host" and go to step 11. Otherwise show the
+    exact command, run from `MAIN`, and ask: "Run it now?" On yes run it alone, report
+    its exit code and last lines, then `CI status` for `C` again if the deploy runs in
+    CI. A failure stops: report it; never retry, roll back or redeploy without a new yes.
+11. **Report**, outcome first: `V` shipped (or where it stopped and why), `PROD` and
+    `TAG` at `C`, CI and deploy results, what is left for the owner. Log
+    `decision - ship: <V> at <C short>, <merged|tagged|deployed or stopped at step N>`.
+
+## Example
+
+```text
+SHIP args -> args: ok; C=4e1f..., P=9a0c... (ancestor of C)
+last tag v0.1.0; 7 commits; gates: tickets clear, CHANGELOG 0.2.0, CHECK pass, CI pass
+Stop 1 -> "yes" -> push C to main (hook asks too) -> main at 4e1f... -> CI pass
+Stop 2 -> "yes" -> tag v0.2.0 on C, pushed; Stop 3 -> no deploy command -> report
+```
