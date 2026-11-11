@@ -173,6 +173,10 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - Run-log "decided for you" grammar (from T37): it accepts `merged-with-follow-up` only with
   `fail-safe` and `extra-round` only with `-`, so the coordinator's real lines show as
   malformed (still listed, never hidden). Widen it with the precedence rule's grammar row.
+- `/ax:onboard` (from T31): `gh repo view` is blocked by repo limits (use `git remote -v`);
+  `check-settings.mjs` needs a test in `tests/`; USD budgets accept only whole numbers;
+  staging folders are never deleted; the step-11 commit list leaves out the tickets
+  folder; a vault start-here note isn't shown in the diff.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
