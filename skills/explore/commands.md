@@ -1,0 +1,92 @@
+# Commands
+
+Values in `<angle brackets>` are literal values you found in an earlier step: write them
+out in full in every command. Shell variables do not carry over between commands, and
+git is always run as a plain command of its own (never inside `$(...)` or backticks),
+because the command hooks block git in a substitution.
+
+## Setup
+
+1. Run `git rev-parse --path-format=absolute --git-common-dir`. An error means no git
+   repository: stop with `explore: not in a git repository; run explore from the project's repo`.
+   Otherwise `<main>` is the printed path without its last part (`/src/example-app/.git`
+   gives `/src/example-app`), so every worktree resolves to the same project.
+2. The settings files, read in this order (decision P5); the first that sets a key wins:
+   - `<main>/.stax/config.yml`, else `<config dir>/stax/projects/<folder name of main>.yml`
+     (`<config dir>` below);
+   - `defaults.docs` in `<config dir>/stax/domain.yml`;
+   - the defaults: `docs.location: repo`, `docs.path: docs`, `branches.integration: dev`.
+
+   `<config dir>` is `$CLAUDE_CONFIG_DIR` if set, else `~/.claude`. <!-- cc -->
+
+3. Parse each file that exists with the stax YAML reader, never by eye, so a value
+   outside the subset stops here instead of being misread. It prints JSON; read
+   `docs.location`, `docs.path` and `branches.integration` from it (`null` counts as not
+   set). A parse error stops with `explore: <file>: line N: <reason>`.
+<!-- cc:begin -->
+   ```sh
+   node --input-type=module -e 'import fs from "node:fs"; const { parseYaml } = await import(process.argv[2]); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "<file>" "${CLAUDE_PLUGIN_ROOT}/scripts/lib/yaml.mjs"
+   ```
+<!-- cc:end -->
+4. Check the integration branch exists: `git -C <main> rev-parse --verify --quiet <integration branch>`.
+   If it prints nothing, stop and say which branch is missing, so no prototype starts
+   from a guessed base.
+
+## Names
+
+- `<slug>`: 2 to 4 lowercase words naming the subject of the question, joined by `-`,
+  ASCII letters and digits only, at most 40 characters (`order-search`, not
+  `how-should-support-staff-find-an-order`). It names the branches and the folder, so
+  keep it short and stable for the whole session.
+- `<date>`: today in UTC, `YYYY-MM-DD`.
+- `<notes>`: `<main>/<docs.path>/explore/<date>-<slug>`. If that folder exists from a
+  different question, choose another slug; never mix two questions in one folder.
+- Letters: list the taken ones with `git -C <main> branch --all --list "*proto/<slug>-*"`.
+  Start at the first letter not taken (`a` on a new slug), so a new round never reuses
+  a branch name.
+
+## Check a prototype
+
+For each report, with its branch and commit:
+
+```sh
+git -C <main> rev-parse --verify proto/<slug>-<letter>
+git -C <main> merge-base --is-ancestor <integration branch> proto/<slug>-<letter>
+git -C <main> diff --stat <integration branch>...proto/<slug>-<letter>
+```
+
+The first must print the reported commit, and the second must exit 0 (built on the
+current integration branch). Otherwise mark the prototype failed with what differed. The
+last line of the third gives the "Size of change" row.
+
+## Save the notes
+
+1. Screenshots first, when the report lists any:
+   `mkdir -p <notes>/<letter>-shots` then `cp <worktree>/proto-shots/*.png <notes>/<letter>-shots/`.
+2. Each note: `write note` to `<notes>/<letter>-<approach>.md`, where `<approach>` is the
+   approach name in lowercase joined by `-` (`b-search-page.md`), with the note text from
+   the report, screenshot links pointing at `<letter>-shots/`. Re-read it; a difference
+   is a lost edit, so stop and report.
+3. The comparison: `write note` to `<notes>/comparison.md`, then re-read it.
+
+With `docs.location: repo` (the default), `write note` is writing the whole file and
+reading it back. With any other docs location, the notes go there through the docs
+adapter (the internal `tickets` skill routes the verb). Shape takes a local `.md` path, so
+in that case say to shape from the prototype's branch instead:
+
+`/ax:shape proto/<slug>-<letter>` <!-- cc -->
+
+The notes stay uncommitted; say which files were written.
+
+## Clean up
+
+```sh
+git -C <main> worktree remove <worktree path>
+git -C <main> worktree prune
+git -C <main> branch --list "proto/<slug>-*"
+```
+
+- Never `--force`: a refusal means uncommitted work in that worktree. Leave it, and
+  report the path and what `git -C <worktree path> status --short` shows.
+- Keep every branch. Give the owner the delete command for the ones not picked
+  (`git -C <main> branch -D proto/<slug>-a`) and run it only when the owner asks.
