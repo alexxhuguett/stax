@@ -62,15 +62,21 @@ Notes, per verb:
   Exactly one of `--parent <id>` (a child) and `--parent-ticket` (a **parent ticket**,
   one per Shape run: no `parent` key, and the body file needs a `## Children` section);
   neither or both is a usage error.
-- **claim** re-run by the current holder renews the lease. A claim on an expired lease is
-  a takeover and only the coordinator starts one (`tickets.md`, Staleness).
+- **claim** is run by the coordinator, with the worker's ticket branch as holder, right
+  before it launches that worker; the worker never claims (decision 2026-11-11, "The
+  coordinator claims; workers never do"). Re-run by the current holder it renews the
+  lease. A claim on an expired lease, or on an `in progress` ticket with no claim
+  fields, is a takeover, and only the coordinator starts one (`tickets.md`, Staleness).
+- **Lock busy:** every write waits for the ticket's lock (every 200 ms, up to 5 seconds)
+  and then fails "lock busy" naming the holder, leaving the ticket unchanged.
 - **heartbeat**: the worker calls it right after each push of its ticket branch, and
   about every 15 minutes during long steps (W3). Exit 1 means the claim is lost: stop.
 - **set state**: the script enforces the transition tables of `tickets.md` (child or
   parent), not identity. A move to `approved`, `merged`, `taste pending` or `dropped`
   clears the claim fields from any state; a move to `in progress` with no claim fields
   is refused (move to `approved` and `claim` instead) (`tickets.md`, Claiming, item 9).
-  "Stop <ticket>" (in progress to approved, claim cleared) can also be written `node "$TP" release <id> --actor coordinator --dir "$DIR"`.
+  "Stop <ticket>" (in progress to approved, claim cleared) can also be written
+  `node "$TP" release <id> --actor coordinator --dir "$DIR"`.
 - **log milestone**: one-line detail; renews the lease only when the actor holds the
   claim of an `in progress` ticket, so a coordinator's `decision` line never keeps a dead
   worker's lease alive. Only the milestone words of `tickets.md` are accepted.

@@ -12,7 +12,10 @@
 // refs { "<branch>": "<sha>" } (branch heads, also moved by the fake git's push),
 // barrier { need, arrived } (issue comment waits until `need` callers arrived),
 // inject_before_comment [{ issue, login, body }] (posted just before the next comment
-// on that issue, as if another writer got there first).
+// on that issue, as if another writer got there first),
+// inject_every_comment [{ issue, login, body }] (the same, before every comment on that
+// issue, as if other writers kept getting there first). `api -X DELETE
+// repos/<repo>/issues/comments/<id>` deletes a comment.
 
 import fs from 'node:fs';
 
@@ -204,6 +207,9 @@ function issueCmd(sub, args) {
       const injected = (s.inject_before_comment || []).filter((c) => String(c.issue) === String(issue.number));
       s.inject_before_comment = (s.inject_before_comment || []).filter((c) => String(c.issue) !== String(issue.number));
       for (const c of injected) addComment(s, issue, c.login, c.body);
+      for (const c of (s.inject_every_comment || []).filter((x) => String(x.issue) === String(issue.number))) {
+        addComment(s, issue, c.login, c.body);
+      }
       const id = addComment(s, issue, s.login, body);
       return `https://github.com/${s.repo}/issues/${issue.number}#issuecomment-${id}`;
     });
@@ -224,9 +230,22 @@ function issueCmd(sub, args) {
 }
 
 function apiCmd(args) {
-  const o = opts(args, [], ['--paginate', '--slurp']);
+  const o = opts(args, ['-X'], ['--paginate', '--slurp']);
   const endpoint = o._[0] || '';
   return withState((s) => {
+    const method = (one(o, '-X') || 'GET').toUpperCase();
+    if (method === 'DELETE') {
+      const d = /^repos\/([^/]+\/[^/]+)\/issues\/comments\/(\d+)$/.exec(endpoint);
+      if (!d) throw new Fail(`fake gh: unsupported DELETE ${endpoint}`);
+      if (d[1] !== s.repo) throw new Fail('HTTP 404: Not Found');
+      for (const issue of Object.values(s.issues)) {
+        const before = issue.comments.length;
+        issue.comments = issue.comments.filter((c) => String(c.id) !== d[2]);
+        if (issue.comments.length !== before) return '';
+      }
+      throw new Fail('gh: Not Found (HTTP 404)');
+    }
+    if (method !== 'GET') throw new Fail(`fake gh: unsupported method ${method}`);
     let m = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(endpoint);
     if (m) {
       if (m[1] !== s.repo) throw new Fail('HTTP 404: Not Found');

@@ -54,12 +54,20 @@ are ignored. Times are GitHub's `created_at`, never the local clock, so workers 
 machines with skewed clocks agree.
 
 ## Claims (W3): assign, then re-read
+**Who claims** (decision 2026-11-11, "The coordinator claims; workers never do"): the
+coordinator runs `claim` with the worker's ticket branch as holder, right before it
+launches that worker. The worker never claims; it sends `heartbeat` (after each push and
+from the heartbeat hook) and logs its milestones, which keep the lease alive.
+
 GitHub has no compare-and-set on an issue, and every agent usually runs as the same
 GitHub login, so the assignee can't tell two workers apart and last-writer-wins edits
 can't decide a race. The claim is emulated with the comment order, which GitHub fixes:
 
-1. **Pre-check.** Read the ticket. Refuse a parent ticket, a ticket that is not ready,
-   and a live claim by another holder (lease not expired by the local clock).
+1. **Pre-check.** Read the ticket (waiting while another write is in flight, below).
+   Refuse a parent ticket, a ticket that is not ready, and a live claim by another
+   holder (lease not expired by the local clock). An `in progress` issue with no claim
+   is a takeover (`claimed: <holder>, takeover, no previous claim`), like an expired
+   lease; only the coordinator starts one.
 2. **Write.** Post a `claim` comment naming the holder.
 3. **Re-read.** List all comments and replay them in GitHub's order (`created_at`, then
    comment id). A `claim` counts only when nobody holds the ticket, when it is the
@@ -78,9 +86,28 @@ losing comment stays on the issue as a record; the replay keeps ignoring it.
 
 Heartbeats are `heartbeat` comments: the replay renews the lease only for the current
 holder (also after `lease_until`, until someone takes over), so a worker that lost the
-claim sees its heartbeat fail and stops. A `milestone` renews the holder's lease; a
-`state` comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim;
-a `state` comment back to `in progress` renews it (resume).
+claim sees its heartbeat fail and stops. **Only the holder's writes renew the lease**
+(`tickets.md`, Claiming item 7): a `milestone` renews it only when its actor is the
+holder and the ticket is `in progress`, so a coordinator's `decision` line never keeps a
+dead worker's lease alive; `evidence` and `pr` comments never renew it. A `state`
+comment to `approved`, `merged`, `taste pending` or `dropped` clears the claim; a
+`state` comment back to `in progress` renews it (resume, the one exception).
+
+## Lock busy: the GitHub equivalent of the lock
+There is no lock file, and a write is a comment plus label edits. Every writing verb
+(`claim`, `heartbeat`, `set state`, `log milestone`, `attach evidence`, `link PR`,
+`close`) instead:
+1. **Waits for a write in flight.** If the latest `state` comment names a state the
+   label does not show yet, another write is between its comment and its label edit:
+   re-read every 200 ms.
+2. **Withdraws a beaten write** (all of them except `claim` and `heartbeat`, which have
+   their own re-read rules above). After posting, it re-reads the comments; if another
+   trusted write (heartbeats aside) landed between what it read and its own comment, it
+   decided on stale data, so it deletes its comment (`gh api -X DELETE
+   repos/<space>/issues/comments/<id>`) and starts again from the read.
+3. After 5 seconds of either, it fails with `<verb>: lock busy after retry: ticket <id>:
+   <reason>; nothing was changed`, leaving the ticket as it found it (`tickets.md`,
+   Claiming item 5). Tested in `tests/github-issues/tickets-gh-t05.test.mjs`.
 
 ## Tickets
 
@@ -93,13 +120,13 @@ Every command below is `tickets-gh.mjs <verb> --repo <space> --trust <login> ...
 | `get` | `get <id>` | `issue view --json ...`, `api repos/<space>/issues/<id>/comments --paginate --slurp` | The full record: fields above, `body`, `milestones`, `url`. |
 | `create` | `create --input <ticket.json>` | `issue create --label ax:proposed [--parent <id>] [--blocked-by <ids>] --body-file -`, then `issue view` | The JSON has `title, wave, parent (id or null), owns, blocked_by, size, risk, taste, body` and optional `surface`; the body needs `## Goal` and `## Done when`. `parent: null` is the contract's parent-ticket create: an issue with no parent link, whose body also needs `## Children`. Re-reads the links and fails if GitHub did not record them. |
 | `claim` | `claim <id> <holder>` | `issue comment`, comments re-read, `issue edit --add-label --remove-label --add-assignee @me` | Claims, above. |
-| `heartbeat` | `heartbeat <id> <holder>` | `issue comment`, comments re-read | Fails when the holder is not the claimant before or after the write. |
+| `heartbeat` | `heartbeat <id> <holder>` | `issue comment`, comments re-read | Fails when the ticket is not `in progress`, or the holder is not the claimant before or after the write. |
 | `set state` | `set-state <id> <state> <actor> [--reason <text>]` | `issue comment`, `issue edit --add-label --remove-label`, `issue close` for `merged`/`dropped`, `issue edit --remove-assignee @me` on release, then `issue view` | Child or parent table by whether the issue has a parent. `approved` -> `in progress` of a child only through `claim`; any other move to `in progress` needs an existing claim (none: move to `approved` and `claim`). A move to `approved`, `merged`, `taste pending` or `dropped` clears the claim from any state. Reason required for `blocked`. |
-| `log milestone` | `log <id> <milestone> <actor> [--detail <text>]` | `issue comment`, comments re-read | Milestone names from `tickets.md`; renews the holder's lease. Returns the line as re-read. |
+| `log milestone` | `log <id> <milestone> <actor> [--detail <text>]` | `issue comment`, comments re-read | Exactly the milestone words of `tickets.md`, `decision` included; renews the lease only when the actor is the holder of an `in progress` ticket. Returns the line as re-read. |
 | `attach evidence` | `attach-evidence <id> <pass\|fail> <verdict.md path> <bundle pointer> <actor>` | `issue comment`, comments re-read | Same rules as plain files: runs the plugin's validator `scripts/evidence.mjs validate` first ("validator missing" when it is absent), whose output is the summary (at most 15 lines, first line `<id> <verdict> ...`); checks that the verdict, ticket and commit agree with `verdict.md`, that the pointer is `evidence/<id>/<full sha>/` and the ticket a `verifying` child; then posts `verdict: <pass/fail>, round <n>; bundle <pointer> (by <actor>)` with the summary indented below, in one comment. |
 | `link PR` | `link-pr <id> <PR URL or branch> <actor>` | `issue comment`, re-read | Never put `Closes #<id>` in the PR body: GitHub would close the issue on merge without moving its label, and the ticket would then read as malformed. The ticket closes through `close`. |
 | `close` | `close <id> <merged/dropped> <actor>` | as `set state` | Final state; closes the issue. |
-| `stale` | `stale [--at <UTC timestamp>]` | `issue list --state open --label ax:in-progress`, comments of each | In-progress children whose lease expired at `--at` (default now): id, `claimed_by`, `heartbeat_at`, `lease_until`. Reads only. |
+| `stale` | `stale [--at <UTC timestamp>]` | `issue list --state open --label ax:in-progress`, comments of each | `{ at, stale, no_claim }`: `stale` lists the in-progress children whose lease expired at `--at` (default now) with id, `claimed_by`, `heartbeat_at`, `lease_until`; `no_claim` lists the ids of in-progress children with no claim, never judged stale. Reads only. |
 
 The `actor` on `set state`, `log milestone`, `link PR` and `close`, and the `stale` verb,
 come from the T04 contract additions; the actor is recorded on the milestone line as
@@ -147,6 +174,7 @@ no-AI-attribution rule before these commands run (`verbs.md`, Common rules).
 
 ## Emulated features
 - **Atomic claim:** comment order plus re-read (Claims).
+- **Lock busy:** wait for a write in flight, withdraw a beaten write (Lock busy).
 - **States:** labels, because GitHub has only open and closed.
 - **Lease and staleness:** replayed from event comments; `stale` evaluates them.
 - **Brief fields:** the metadata block in the body.
@@ -168,11 +196,10 @@ None. `gh` keeps its login in the user's own `gh` config, outside the repo, so
 `worktree.copy` needs no entry for this adapter.
 
 ## Limits
-- **Not yet aligned with the contract** (the rules live in `model.mjs`): a `milestone`
-  comment renews the holder's lease whoever its actor is, where the contract renews it
-  only for the holder; the `decision` milestone is not accepted yet; `stale` fails on an
-  in-progress issue with no claim instead of listing it under `no_claim`; a lost
-  concurrent write is not reported as "lock busy".
+- "Lock busy" narrows the race but does not close it: a write that edits labels just
+  after another write's comment, before that comment is visible to it, can still
+  interleave. `claim`, `set state` and `close` re-read the state label afterwards and
+  fail if it is not what they set.
 - One repo per project: parents and blockers in another repo fail loudly.
 - `gh` returns at most 50 blockers and 100 sub-issues per issue; a ticket over that fails
   instead of being read partly.

@@ -29,6 +29,7 @@ import {
   AdapterError, HOLDER_RE, ID_RE, REPO_RE, MILESTONES, STATES, LABEL_SPECS, RELEASING,
   stateLabel, stateFromIssue, renderBody, parseBody, renderEvent, replay,
   transitionError, isReady, naturalCompare, linkedNumbers, stateSlug, parseTime,
+  inFlight, interleaved, lastEventId, toIso,
 } from './model.mjs';
 
 class UsageError extends Error {}
@@ -38,6 +39,10 @@ const ISSUE_FIELDS = 'number,title,body,labels,state,stateReason,assignees,paren
 const VALIDATOR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'evidence.mjs');
 const SUMMARY_MAX_LINES = 15;
 const LIST_LIMIT = 1000;
+// tickets.md, Claiming item 5: retry every 200 ms for at most 5 seconds, then "lock busy".
+const LOCK_RETRY_MS = 200;
+const LOCK_WAIT_MS = 5000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // ---------------------------------------------------------------------------
 // gh
@@ -86,7 +91,52 @@ function postEvent(repo, id, fields, text) {
 
 function readTicket(repo, id, trusted) {
   const issue = viewIssue(repo, id);
-  return buildTicket(repo, id, issue, listComments(repo, id), trusted);
+  const comments = listComments(repo, id);
+  return { ...buildTicket(repo, id, issue, comments, trusted), comments };
+}
+
+function deleteComment(repo, commentId) {
+  gh(['api', '-X', 'DELETE', `repos/${repo}/issues/comments/${commentId}`]);
+}
+
+// ---------------------------------------------------------------------------
+// "Lock busy" on GitHub (tickets.md, Claiming items 2 and 5; model.mjs explains the two
+// checks). Every writing verb reads the ticket only once no other write is in flight, and
+// a write whose comment another write beat is withdrawn (its comment deleted) and retried
+// on a fresh read. After 5 seconds of either, it fails "lock busy after retry" and leaves
+// the ticket as it found it.
+
+function busy(verb, id, reason) {
+  return new AdapterError(`${verb}: lock busy after retry: ticket ${id}: ${reason}; nothing was changed`);
+}
+
+function readSettled(repo, id, trusted, verb, deadline) {
+  for (;;) {
+    const read = readTicket(repo, id, trusted);
+    const why = inFlight(read.log, read.ticket.state);
+    if (!why) return read;
+    if (Date.now() + LOCK_RETRY_MS > deadline) throw busy(verb, id, why);
+    sleep(LOCK_RETRY_MS);
+  }
+}
+
+// `prepare(read)` checks the ticket and returns the event { fields, text } to post, or
+// throws. Returns the read the write was decided on, our comment id and the comments as
+// re-read after posting.
+function lockedWrite(repo, id, trusted, verb, prepare) {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    const read = readSettled(repo, id, trusted, verb, deadline);
+    const { fields, text } = prepare(read);
+    const seen = lastEventId(read.comments, { trusted });
+    const mine = postEvent(repo, id, fields, text);
+    const comments = listComments(repo, id);
+    const first = interleaved(comments, { trusted, after: seen, mine });
+    if (first === null) return { read, mine, comments };
+    deleteComment(repo, mine);
+    if (Date.now() + LOCK_RETRY_MS > deadline) throw busy(verb, id, `another write (comment ${first}) landed first`);
+    sleep(LOCK_RETRY_MS);
+  }
 }
 
 function buildTicket(repo, id, issue, comments, trusted) {
@@ -242,7 +292,7 @@ function setIssueState(repo, id, from, to) {
 
 function claim(repo, id, holder, trusted, now) {
   if (!HOLDER_RE.test(holder)) throw new AdapterError(`claim: holder "${holder}" must match ${HOLDER_RE}`);
-  const { ticket } = readTicket(repo, id, trusted);
+  const { ticket } = readSettled(repo, id, trusted, 'claim', Date.now() + LOCK_WAIT_MS);
   if (ticket.parent == null) throw new AdapterError(`claim: ticket ${id} is a parent ticket and is never claimed`);
   let text = `claimed: ${holder}`;
   if (ticket.state === 'in progress' && ticket.claimed_by && ticket.claimed_by !== holder) {
@@ -251,7 +301,9 @@ function claim(repo, id, holder, trusted, now) {
     }
     text += `, takeover from ${ticket.claimed_by}, lease expired ${ticket.lease_until}`;
   } else if (ticket.state === 'in progress' && !ticket.claimed_by) {
-    throw new AdapterError(`claim: ticket ${id} is in progress with no claim in its comments; the coordinator must fix it`);
+    // tickets.md, Claiming item 10: no claim means no live claim; only the coordinator
+    // starts this takeover, by claiming for the worker it launches.
+    text += ', takeover, no previous claim';
   } else if (ticket.state === 'approved') {
     if (!isReady(ticket, blockerRecords(repo, ticket, new Map()))) {
       throw new AdapterError(`claim: ticket ${id} is not ready (a blocker is not merged)`);
@@ -278,7 +330,8 @@ function claim(repo, id, holder, trusted, now) {
 
 function heartbeat(repo, id, holder, trusted) {
   if (!HOLDER_RE.test(holder)) throw new AdapterError(`heartbeat: holder "${holder}" must match ${HOLDER_RE}`);
-  const before = replay(listComments(repo, id), { trusted, id });
+  const { log: before, ticket } = readSettled(repo, id, trusted, 'heartbeat', Date.now() + LOCK_WAIT_MS);
+  if (ticket.state !== 'in progress') throw new AdapterError(`heartbeat: ticket ${id} is "${ticket.state}"; heartbeat needs in progress`);
   if (!before.claim || before.claim.holder !== holder) {
     throw new AdapterError(`heartbeat: ${holder} is not the claimant of ticket ${id} (claimant: ${before.claim ? before.claim.holder : 'none'}); stop work on it`);
   }
@@ -303,20 +356,21 @@ function setState(repo, id, to, actor, reason, trusted, { verb = 'set state' } =
   if (!STATES.includes(to)) throw new AdapterError(`${verb}: unknown state "${to}"`);
   if (to === 'blocked' && !reason) throw new AdapterError(`${verb}: a reason is required for blocked`);
   if (reason) oneLine(verb, 'reason', reason);
-  const { ticket } = readTicket(repo, id, trusted);
-  const isChild = ticket.parent != null;
-  const err = transitionError(ticket.state, to, isChild);
-  if (err) throw new AdapterError(`${verb}: ticket ${id}: ${err}`);
-  if (isChild && ticket.state === 'approved' && to === 'in progress') {
-    throw new AdapterError(`${verb}: ticket ${id}: approved -> in progress happens only through claim`);
-  }
-  // tickets.md, Claiming item 9: a resume keeps an existing claim; with none there is no
-  // holder to resume, so the ticket goes back to approved and is claimed.
-  if (isChild && to === 'in progress' && !ticket.claimed_by) {
-    throw new AdapterError(`${verb}: ticket ${id}: "${ticket.state}" -> "in progress" needs an existing claim to resume; move it to approved and claim it`);
-  }
-  const text = `${to}${reason ? `: ${reason}` : ''} (by ${actor})`;
-  postEvent(repo, id, { kind: 'state', to: stateSlug(to), actor }, text);
+  const { read } = lockedWrite(repo, id, trusted, verb, ({ ticket }) => {
+    const isChild = ticket.parent != null;
+    const err = transitionError(ticket.state, to, isChild);
+    if (err) throw new AdapterError(`${verb}: ticket ${id}: ${err}`);
+    if (isChild && ticket.state === 'approved' && to === 'in progress') {
+      throw new AdapterError(`${verb}: ticket ${id}: approved -> in progress happens only through claim`);
+    }
+    // tickets.md, Claiming item 9: a resume keeps an existing claim; with none there is no
+    // holder to resume, so the ticket goes back to approved and is claimed.
+    if (isChild && to === 'in progress' && !ticket.claimed_by) {
+      throw new AdapterError(`${verb}: ticket ${id}: "${ticket.state}" -> "in progress" needs an existing claim to resume; move it to approved and claim it`);
+    }
+    return { fields: { kind: 'state', to: stateSlug(to), actor }, text: `${to}${reason ? `: ${reason}` : ''} (by ${actor})` };
+  });
+  const { ticket } = read;
   setIssueState(repo, id, ticket.state, to);
   if (RELEASING.includes(to) && ticket.claimed_by) gh(['issue', 'edit', id, '--repo', repo, '--remove-assignee', '@me']);
   const issue = viewIssue(repo, id, 'number,labels,state');
@@ -329,9 +383,11 @@ function logMilestone(repo, id, milestone, actor, detail, trusted) {
   checkActor('log milestone', actor);
   if (!MILESTONES.includes(milestone)) throw new AdapterError(`log milestone: unknown milestone "${milestone}" (allowed: ${MILESTONES.join(', ')})`);
   if (detail) oneLine('log milestone', 'detail', detail);
-  readTicket(repo, id, trusted); // not found or malformed fails here
-  const mine = postEvent(repo, id, { kind: 'milestone', name: stateSlug(milestone), actor }, `${milestone}${detail ? `: ${detail}` : ''} (by ${actor})`);
-  const after = replay(listComments(repo, id), { trusted, id });
+  const { mine, comments } = lockedWrite(repo, id, trusted, 'log milestone', () => ({
+    fields: { kind: 'milestone', name: stateSlug(milestone), actor },
+    text: `${milestone}${detail ? `: ${detail}` : ''} (by ${actor})`,
+  }));
+  const after = replay(comments, { trusted, id });
   const line = after.milestones.find((m) => m.comment === mine);
   if (!line) throw new AdapterError(`log milestone: ticket ${id}: the milestone comment is missing on re-read`);
   return { id, line: line.line };
@@ -340,8 +396,7 @@ function logMilestone(repo, id, milestone, actor, detail, trusted) {
 function linkPr(repo, id, link, actor, trusted) {
   checkActor('link PR', actor);
   if (!/^[A-Za-z0-9._/:-]+$/.test(link)) throw new AdapterError(`link PR: "${link}" is not a PR URL or branch name`);
-  readTicket(repo, id, trusted);
-  postEvent(repo, id, { kind: 'pr', link, actor }, `pr: ${link} (by ${actor})`);
+  lockedWrite(repo, id, trusted, 'link PR', () => ({ fields: { kind: 'pr', link, actor }, text: `pr: ${link} (by ${actor})` }));
   const { ticket } = readTicket(repo, id, trusted);
   if (ticket.pr !== link) throw new AdapterError(`link PR: ticket ${id} re-read shows pr ${ticket.pr ?? 'none'}`);
   return { id, pr: ticket.pr };
@@ -392,12 +447,13 @@ function attachEvidence(repo, id, verdict, verdictPath, bundle, actor, trusted, 
   if (!verdictFile.split(path.sep).join('/').endsWith(`/${expected}verdict.md`)) {
     throw new AdapterError(`attach evidence: ${verdictFile}: the verdict file is not inside the bundle ${expected}`);
   }
-  const { ticket } = readTicket(repo, id, trusted);
-  if (ticket.parent == null) throw new AdapterError(`attach evidence: ticket ${id} is a parent ticket; evidence goes on its children`);
-  if (ticket.state !== 'verifying') throw new AdapterError(`attach evidence: ticket ${id} needs state "verifying", the ticket is "${ticket.state}"`);
   const text = [`verdict: ${verdict}, round ${fm.round}; bundle ${pointer} (by ${actor})`, ...summary.map((l) => `  ${l}`)].join('\n');
-  const mine = postEvent(repo, id, { kind: 'evidence', actor }, text);
-  const after = replay(listComments(repo, id), { trusted, id });
+  const { mine, comments } = lockedWrite(repo, id, trusted, 'attach evidence', ({ ticket }) => {
+    if (ticket.parent == null) throw new AdapterError(`attach evidence: ticket ${id} is a parent ticket; evidence goes on its children`);
+    if (ticket.state !== 'verifying') throw new AdapterError(`attach evidence: ticket ${id} needs state "verifying", the ticket is "${ticket.state}"`);
+    return { fields: { kind: 'evidence', actor }, text };
+  });
+  const after = replay(comments, { trusted, id });
   if (!after.milestones.some((m) => m.comment === mine)) throw new AdapterError(`attach evidence: ticket ${id}: the verdict comment is missing on re-read`);
   return { id, verdict, pointer, summary_lines: summary.length };
 }
@@ -407,16 +463,19 @@ function stale(repo, at, trusted) {
     '--limit', String(LIST_LIMIT), '--json', 'number,labels,state,parent']);
   if (issues.length >= LIST_LIMIT) throw new AdapterError(`${repo} has ${LIST_LIMIT} or more tickets in progress; stale cannot see them all`);
   const out = [];
+  const noClaim = [];
   for (const issue of issues) {
     const id = String(issue.number);
     if (!issue.parent || issue.parent.number == null) continue; // parents are never stale
     if (stateFromIssue(issue, id) !== 'in progress') continue;
     const { claim: c } = replay(listComments(repo, id), { trusted, id });
-    if (!c) throw new AdapterError(`stale: ticket ${id} is in progress with no claim in its comments; the coordinator must fix it`);
-    if (at > Date.parse(c.lease_until)) out.push({ id, claimed_by: c.holder, heartbeat_at: c.heartbeat_at, lease_until: c.lease_until });
+    // tickets.md, Staleness: no claim means no lease to judge; reported apart.
+    if (!c) noClaim.push(id);
+    else if (at > Date.parse(c.lease_until)) out.push({ id, claimed_by: c.holder, heartbeat_at: c.heartbeat_at, lease_until: c.lease_until });
   }
   out.sort((a, b) => naturalCompare(a.id, b.id));
-  return out;
+  noClaim.sort(naturalCompare);
+  return { at: toIso(at), stale: out, no_claim: noClaim };
 }
 
 // ---------------------------------------------------------------------------

@@ -38,8 +38,12 @@ Notes:
   line the write appends (`tickets.md`, Actors). The adapter enforces the allowed
   transitions, not identity: the "Who" column of `tickets.md` is a rule for agents,
   checked by the verifier and the coordinator, not authentication.
-- **Who renews a lease** (W3): only a write by the lease holder. `claim` and `heartbeat`
-  by the holder renew it, and so does `log milestone` when its actor is the holder and
+- **Who claims** (W5 refinement, decision 2026-11-11 "The coordinator claims; workers
+  never do"): the coordinator calls `claim` with the worker's ticket branch as holder,
+  right before it launches that worker. A worker never calls `claim`; it only checks
+  that the ticket is `in progress` and held by its branch, then keeps the lease alive.
+- **Who renews a lease** (W3): only a write by the lease holder. `claim` for the holder
+  and `heartbeat` by the holder renew it, and so does `log milestone` when its actor is the holder and
   the ticket is `in progress`. A milestone logged by anyone else, such as the
   coordinator recording a `decision`, never renews it, so `stale` still finds a dead
   worker. The one exception is a resume (`set state` back to `in progress`, below).
@@ -146,10 +150,15 @@ Notes:
   explicit approval; the always-stop hook asks for it anyway.
 
 ## Example
-A worker's calls for one ticket, in order (plain-files adapter, `ACME-12`):
+The calls for one ticket, in order (plain-files adapter, `ACME-12`). The coordinator
+claims with the worker's branch as holder, right before it launches the worker; the
+worker never claims, and its heartbeats and milestones renew the lease (decision
+2026-11-11, "The coordinator claims; workers never do").
 ```text
+# coordinator
 get ACME-12
 claim ACME-12 t/ACME-12-search-box          -> lease_until 2026-11-10T10:05Z
+# worker on t/ACME-12-search-box
 heartbeat ACME-12 t/ACME-12-search-box      -> lease_until 2026-11-10T10:20Z
 log milestone ACME-12 built "pushed 3f2a9c1" t/ACME-12-search-box
 open PR t/ACME-12-search-box dev "ACME-12: Search box on the orders page" <summary>

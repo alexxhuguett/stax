@@ -287,7 +287,7 @@ test('resuming renews the lease, so a resumed ticket is not stale', (t) => {
   const r = w.run(['set-state', '5', 'in progress', 'coordinator']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(w.run(['get', '5']).json.lease_until, '2026-11-11T09:00:00Z');
-  assert.deepEqual(w.run(['stale', '--at', '2026-11-11T08:30Z']).json, []);
+  assert.deepEqual(w.run(['stale', '--at', '2026-11-11T08:30Z']).json.stale, []);
 });
 
 test('log milestone appends a line with the actor and renews the lease', (t) => {
@@ -452,10 +452,15 @@ test('stale lists only in-progress children whose lease expired at the given tim
   t.after(w.cleanup);
   const r = w.run(['stale', '--at', '2026-11-10T10:00Z']);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.json, [{ id: '5', claimed_by: 't/A', heartbeat_at: '2026-11-10T08:00:00Z', lease_until: '2026-11-10T09:00:00Z' }]);
+  assert.deepEqual(r.json.stale, [{ id: '5', claimed_by: 't/A', heartbeat_at: '2026-11-10T08:00:00Z', lease_until: '2026-11-10T09:00:00Z' }]);
+  assert.deepEqual(r.json.no_claim, []);
   assert.equal(w.run(['stale', '--at', 'yesterday']).status, 1);
   w.write((s) => { s.issues['6'].comments = []; });
-  assert.match(w.run(['stale', '--at', '2026-11-10T10:00Z']).stderr, /in progress with no claim/);
+  // tickets.md, Staleness: an in progress child with no claim is reported apart, never judged stale.
+  const noClaim = w.run(['stale', '--at', '2026-11-10T10:00Z']);
+  assert.equal(noClaim.status, 0, noClaim.stderr);
+  assert.deepEqual(noClaim.json.no_claim, ['6']);
+  assert.deepEqual(noClaim.json.stale.map((x) => x.id), ['5']);
 });
 
 test('malformed tickets fail loudly instead of being guessed', (t) => {

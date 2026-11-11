@@ -19,10 +19,10 @@ export const STATES = [
   'taste pending', 'blocked', 'paused', 'dropped',
 ];
 
-// tickets.md, "Milestone log".
+// tickets.md, "Milestone log": exactly these words, no others.
 export const MILESTONES = [
   'claimed', 'built', 'verifying', 'verdict', 'merged', 'blocked', 'paused', 'resumed',
-  'dropped', 'proposed', 'approved', 'in progress', 'taste pending', 'pr',
+  'dropped', 'proposed', 'approved', 'in progress', 'taste pending', 'pr', 'decision',
 ];
 
 // tickets.md, Claiming item 1: the holder (and actor) format.
@@ -219,8 +219,10 @@ export function sortComments(comments) {
 //   is ignored. So of two claimers, the one whose comment GitHub created first wins, and
 //   both see the same answer when they re-read.
 // - heartbeat by the current holder renews, even after lease_until; anyone else's is ignored.
-// - a milestone renews the current holder's lease; a state event to a releasing state
-//   clears the claim; a state event back to `in progress` renews it.
+// - a milestone renews the lease only when its actor is the holder and the ticket is in
+//   progress (tickets.md, Claiming item 7: a coordinator's line never keeps a dead
+//   worker's lease alive); a state event to a releasing state clears the claim; a state
+//   event back to `in progress` renews it (the resume exception, item 8).
 //
 // Only comments by `trusted` logins count, so nobody else can claim by commenting.
 export function replay(comments, { trusted, id }) {
@@ -231,6 +233,8 @@ export function replay(comments, { trusted, id }) {
   const claims = [];
   let pr = null;
   let blockedReason = null;
+  let current = null; // the state the events say, when they say one
+  let lastStateTo = null; // the `to` of the latest state event
   for (const c of sortComments(comments)) {
     const login = c.user && c.user.login ? String(c.user.login).toLowerCase() : '';
     if (!trust.has(login)) continue;
@@ -252,6 +256,7 @@ export function replay(comments, { trusted, id }) {
         claim = { holder, claimed_at: atIso, heartbeat_at: atIso, lease_until: toIso(at + LEASE_MS) };
         won = true;
       }
+      if (won) current = 'in progress';
       claims.push({ comment: c.id, holder, won });
       if (won) milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
       continue;
@@ -261,9 +266,12 @@ export function replay(comments, { trusted, id }) {
       continue;
     }
     milestones.push({ comment: c.id, line: `- ${atIso} ${ev.text}` });
-    if (kind === 'milestone') renew();
-    else if (kind === 'state') {
+    if (kind === 'milestone') {
+      if (claim && ev.fields.actor === claim.holder && current === 'in progress') renew();
+    } else if (kind === 'state') {
       const to = slugState(ev.fields.to || '');
+      current = to;
+      lastStateTo = to;
       if (RELEASING.includes(to)) claim = null;
       else if (to === 'in progress') renew();
       if (to === 'blocked') {
@@ -274,7 +282,48 @@ export function replay(comments, { trusted, id }) {
       pr = ev.fields.link || null;
     }
   }
-  return { claim, milestones, claims, pr, blockedReason };
+  return { claim, milestones, claims, pr, blockedReason, lastStateTo };
+}
+
+// ---------------------------------------------------------------------------
+// "Lock busy" on GitHub (tickets.md, Claiming items 2 and 5). There is no lock: a write
+// is one comment, then label edits. Two checks stand in for the lock:
+// - in flight: the latest state comment names a state the label does not show yet, so
+//   another write is between its comment and its label edit; wait for it.
+// - interleaved: after posting, another write's comment sits between what we read and
+//   our comment, so we decided on stale data; withdraw ours and retry.
+
+export function inFlight(log, labelState) {
+  if (log.lastStateTo && log.lastStateTo !== labelState) {
+    return `another write is in flight (its state comment says "${log.lastStateTo}" but the label is "${labelState}")`;
+  }
+  return null;
+}
+
+// The id of the newest trusted event comment (heartbeats aside), or null.
+export function lastEventId(comments, { trusted }) {
+  const writes = eventWrites(comments, trusted);
+  return writes.length ? writes[writes.length - 1].id : null;
+}
+
+function eventWrites(comments, trusted) {
+  const trust = new Set(trusted.map((l) => l.toLowerCase()));
+  return sortComments(comments).filter((c) => {
+    const login = c.user && c.user.login ? String(c.user.login).toLowerCase() : '';
+    const ev = trust.has(login) ? parseEvent(c.body) : null;
+    return ev && ev.fields.kind !== 'heartbeat';
+  });
+}
+
+// The first trusted write (heartbeats aside) that GitHub ordered after `after` (the newest
+// one we had read, or null for none) and before our own comment `mine`; null if none.
+export function interleaved(comments, { trusted, after, mine }) {
+  const writes = eventWrites(comments, trusted);
+  const ids = writes.map((c) => c.id);
+  const start = after == null ? 0 : ids.indexOf(after) + 1;
+  const end = ids.indexOf(mine);
+  if (end < 0) throw new AdapterError(`comment ${mine} is missing on re-read`);
+  return start < end ? ids[start] : null;
 }
 
 // ---------------------------------------------------------------------------
