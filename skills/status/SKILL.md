@@ -57,11 +57,12 @@ parent's roll-up: a Shape run has one parent per goal.
 
 ## Steps
 
-1. **Check the argument.** Run `ST scope 'ARG'`, with `ARG` in single quotes. If `ARG`
-   contains a single quote it is outside the grammar: run `ST scope "'"` instead, which
-   prints the usage, so that the shell never sees an unbalanced quote. Exit 2 means
-   outside the grammar: print stderr as is and stop, so that nothing is read for a typo.
-   Exit 0 prints the scope.
+1. **Check the argument, with no command.** Trim spaces from both ends of `ARG` and
+   match it against the table above yourself. If it matches no row, or has any character
+   outside `[A-Za-z0-9 _-]`, or is over 100 characters, print the usage of
+   [commands.md](commands.md) and stop: run no command at all. Otherwise the trimmed
+   text is `SCOPE`. Never put `ARG` itself in a shell command, not even quoted: the text
+   could close the quotes and run (`'$(touch X)'`, `'; touch X #`).
 2. **Find the project.** Run `ST where`. It prints JSON: the main checkout, tracker
    adapter, tickets folder, run folder, digests folder and budgets, following the
    project settings (`config.md` lookup order). Stop and show the message when:
@@ -81,7 +82,8 @@ parent's roll-up: a Shape run has one parent per goal.
    - **any other tracker:** `--get`: its `get` row with `--json` and `{id}` where the id
      goes, and `--find-ready` as above. If either row is missing, stop with
      `status: no mapping for "<verb>" in <adapter file>`, never an improvised call.
-5. **Render.** Run `ST show 'ARG'` with the flags from step 4. It reads the run log
+5. **Render.** Run `ST show 'SCOPE'` (the matched value from step 1, never `ARG`) with
+   the flags from step 4; the script checks the grammar again. It reads the run log
    (`<run folder>/run-log.md`), the tickets, the whole ticket tree (`## Children` and
    `parent`, at any depth), and for `agents` the `budget.jsonl` in the run folder.
    A non-zero exit is a failure: show
