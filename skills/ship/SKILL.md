@@ -55,16 +55,11 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
 
 ## Steps
 
-1. **Check the argument.** Pass it unchanged as one single-quoted word, never a heredoc:
-<!-- cc:begin -->
-   ```sh
-   SHIP args '$ARGUMENTS'
-   ```
-<!-- cc:end -->
-   Go on only when it exits 0 **and** prints exactly `args: ok`. Any other result
-   (exit 2, a shell error from a quote, any other exit code or output) stops before
-   any other command: print `usage: /ax:ship` (no arguments) and stop, so a stray word
-   never starts a release.
+1. **Check the argument, with no command.** Ship takes no argument. What was typed
+   after `/ax:ship`: `$ARGUMENTS` <!-- cc -->
+   If that is anything but empty or spaces, print `usage: /ax:ship` (no arguments) and
+   stop. Never put the typed text in a shell command, not even quoted: the text could
+   close the quotes and run.
 2. **Context.** Load the `tickets` skill and run its context steps (it stops outside a
    project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy` and `RUN`, and find `CHECK`.
 3. **Pin the commit** ([commands.md](commands.md), step 3). Fetch, read `C` and `P`.
@@ -88,9 +83,9 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
         stray files, folders, lock files);
       - an unreadable or missing ticket, or a `parent` naming no ticket;
       - a cycle, a root with no children, no tickets at all;
-      - a heading (setext and indented ones too) whose text, normalised (NFKC, emphasis,
-        Unicode spaces, zero-width and look-alike letters), starts with "children" and
-        is not exactly `## Children`; a second one, or one out of place;
+      - any heading-like line (`#` after spaces or marks, `<h1>`-`<h6>`, setext) that is
+        not exactly a heading of the ticket contract; a second `## Children`, or one out
+        of place;
       - a tickets folder that can't be listed;
       - a `## Children` line outside the grammar below, with its line number;
       - exit 2.
@@ -143,7 +138,7 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
 ## Example
 
 ```text
-SHIP args -> args: ok; C=4e1f..., P=9a0c... (ancestor of C)
+no argument, no command -> C=4e1f..., P=9a0c... (ancestor of C)
 last tag v0.1.0; 7 commits; gates: tickets clear, CHANGELOG 0.2.0, CHECK pass, CI pass
 Stop 1 -> "yes" -> push C to main (hook asks too) -> main at 4e1f... -> CI pass
 Stop 2 -> "yes" -> tag v0.2.0 on C, pushed; Stop 3 -> no deploy command -> report

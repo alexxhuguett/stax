@@ -36,46 +36,78 @@ test('one invalid input: any argument prints the usage on one line and stops', (
   assert.equal(run(['args', 'extra']).status, 2);
 });
 
-// T53: the argument reaches the script through argv, as SKILL.md step 1 types it, and
-// step 1 goes on only on exit 0 with exactly "args: ok".
-const SKILL = fs.readFileSync(path.join(path.dirname(SCRIPT), '..', 'SKILL.md'), 'utf8');
-const step1 = () => {
-  const m = /1\. \*\*Check the argument\.\*\*[\s\S]*?```sh\n([\s\S]*?)\n *```/.exec(SKILL);
-  assert.ok(m, 'SKILL.md step 1 has a sh block');
-  return m[1].trim();
+// T53 round 1: the typed text never reaches a shell. SKILL.md step 1 checks it with no
+// command; `$ARGUMENTS` (substituted as plain text by Claude Code) is in no shell block.
+const SHIP_DIR = path.join(path.dirname(SCRIPT), '..');
+const SKILL = fs.readFileSync(path.join(SHIP_DIR, 'SKILL.md'), 'utf8');
+const shipMarkdown = () => {
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.name.endsWith('.md')) out.push(f);
+    }
+  };
+  walk(SHIP_DIR);
+  return out.sort();
 };
-// What Claude Code does: put the typed text in place of $ARGUMENTS, then run the block.
-const runStep1 = (typed) => {
-  const cmd = step1().replace('$ARGUMENTS', () => typed).replace(/^SHIP /, `"${process.execPath}" "${SCRIPT}" `);
-  const r = spawnSync('/bin/sh', ['-c', cmd], { encoding: 'utf8', input: '' });
-  return { ...r, goesOn: r.status === 0 && r.stdout === 'args: ok\n' };
-};
+/** Every fenced block of a Markdown text (any info string), with its body. */
+const fencedBlocks = (text) => [...text.matchAll(/^ *(```|~~~)([^\n]*)\n([\s\S]*?)^ *\1 *$/gm)].map((m) => ({ info: m[2].trim(), body: m[3] }));
+const step1Text = () => SKILL.slice(SKILL.indexOf('1. **Check the argument'), SKILL.indexOf('2. **Context.**'));
+// The four T53 round-1 probes that ran a command and still printed "args: ok".
+const ARG_PROBES = ["'$(touch PWNED4)'", "'`touch PWNED5`'", "'; touch PWNED8 #", "' ; touch PWNED13 ; true '"];
 
-test('T53: SKILL.md passes the argument as one quoted argv word, never a heredoc', () => {
-  assert.equal(step1(), "SHIP args '$ARGUMENTS'");
-  assert.doesNotMatch(SKILL, /<</, 'no heredoc anywhere in SKILL.md');
-  assert.match(SKILL, /Go on only when it exits 0 \*\*and\*\* prints exactly `args: ok`/);
-  assert.match(SKILL, /any other exit\s+code\s+or\s+output\)\s+stops\s+before\s+any\s+other\s+command/);
+test('T53 round 1: no shell block in skills/ship/ contains $ARGUMENTS', () => {
+  const files = shipMarkdown();
+  assert.ok(files.length >= 3, 'SKILL.md, commands.md and eval-cases.md are scanned');
+  for (const f of files) {
+    for (const b of fencedBlocks(fs.readFileSync(f, 'utf8'))) assert.doesNotMatch(b.body, /\$ARGUMENTS|\$\{?ARGUMENTS|\$[0-9]/, `${path.basename(f)}: a ${b.info || 'plain'} block`);
+  }
+  // Its one use is in step 1's prose, read by the model, never run.
+  const uses = files.flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').filter((l) => l.includes('$ARGUMENTS')).map((l) => `${path.basename(f)}: ${l.trim()}`));
+  assert.deepEqual(uses, ['SKILL.md: after `/ax:ship`: `$ARGUMENTS` <!-- cc -->']);
 });
 
-test('T53: step 1 goes on only with no argument; every argument stops it, STAX_SHIP_ARGS_END included', () => {
-  for (const typed of ['', ' ', '   ']) assert.equal(runStep1(typed).goesOn, true, JSON.stringify(typed));
-  for (const typed of ['STAX_SHIP_ARGS_END', 'main', '--force', 'v1.0.0', '\t', 'x y', '*', '$(echo hi)', '`echo hi`', '$HOME', 'a\nb', '\nSTAX_SHIP_ARGS_END\n']) {
-    const r = runStep1(typed);
-    assert.equal(r.goesOn, false, JSON.stringify(typed));
+test('T53 round 1: step 1 runs no command; any argument prints the usage and stops', () => {
+  const step1 = step1Text();
+  assert.ok(step1.length > 0);
+  assert.equal(fencedBlocks(step1).length, 0, 'no command block in step 1');
+  assert.doesNotMatch(step1, /SHIP args|<</, 'no SHIP args call, no heredoc');
+  assert.match(step1, /with no command/);
+  assert.match(step1, /anything but empty or spaces, print `usage: \/ax:ship` \(no arguments\) and\s+stop/);
+  assert.match(step1, /Never put the typed text in a shell command/);
+  assert.doesNotMatch(SKILL, /<</, 'no heredoc anywhere in SKILL.md');
+});
+
+test('T53 round 1: the four quote probes reach no shell (valid: none; invalid: each probe)', () => {
+  // Claude Code puts the typed text in place of $ARGUMENTS; no shell block changes.
+  for (const f of shipMarkdown()) {
+    const text = fs.readFileSync(f, 'utf8');
+    for (const typed of ['', ...ARG_PROBES]) {
+      const after = fencedBlocks(text.replaceAll('$ARGUMENTS', () => typed)).map((b) => b.body);
+      assert.deepEqual(after, fencedBlocks(text).map((b) => b.body), `${path.basename(f)}: ${typed}`);
+    }
+  }
+  // A direct caller of the script still gets the usage for each, and nothing runs.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-args-'));
+  for (const typed of ARG_PROBES) {
+    const r = spawnSync(process.execPath, [SCRIPT, 'args', typed], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 2, typed);
+    assert.equal(r.stdout, '', typed);
+    assert.match(r.stderr, /usage: \/ax:ship /, typed);
+  }
+  assert.deepEqual(fs.readdirSync(dir), [], 'no PWNED file');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('T53: STAX_SHIP_ARGS_END and other words give the usage from the script', () => {
+  for (const typed of ['STAX_SHIP_ARGS_END', 'main', '--force', 'v1.0.0', '\t', 'x y', '*', '$(echo hi)', '`echo hi`', '$HOME', 'a\nb', '\nSTAX_SHIP_ARGS_END\n', "it's"]) {
+    const r = run(['args', typed]);
     assert.equal(r.status, 2, JSON.stringify(typed));
     assert.match(r.stderr, /usage: \/ax:ship /, JSON.stringify(typed));
   }
-  const end = runStep1('STAX_SHIP_ARGS_END');
-  assert.match(end.stderr, /^ship: it takes no arguments, got "STAX_SHIP_ARGS_END"\. usage: /);
-});
-
-test('T53: a quote in the argument is a shell error, and step 1 stops on it', () => {
-  for (const typed of ["it's", "'", "STAX_SHIP_ARGS_END'"]) {
-    const r = runStep1(typed);
-    assert.equal(r.goesOn, false, typed);
-    assert.notEqual(r.status, 0, typed);
-  }
+  assert.match(run(['args', 'STAX_SHIP_ARGS_END']).stderr, /^ship: it takes no arguments, got "STAX_SHIP_ARGS_END"\. usage: /);
 });
 
 test('T53: two argv words, or any non-empty word, give the usage and exit 2', () => {
@@ -334,8 +366,8 @@ test('changelog: newest released entry, untagged, not empty', () => {
 
 // T53: round-4 probes (evidence T36/330b136, item 4). Each reported "gates: clear" with a
 // child named only under a heading the gate did not recognise; each must now block.
-const P1 = (extra) => ({ id: 'P1', state: 'in progress', body: `# P1\n\n## Goal\nx\n\n## Children\nC1\n\n## Notes\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 approved\n` });
-const E1 = (extra) => ({ id: 'E1', state: 'merged', parent: 'P1', body: `# E1\n\n## Goal\nx\n\n## Notes\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 merged\n` });
+const P1 = (extra) => ({ id: 'P1', state: 'in progress', body: `# P1\n\n## Goal\nx\n\n## Children\nC1\n\n## References\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 approved\n` });
+const E1 = (extra) => ({ id: 'E1', state: 'merged', parent: 'P1', body: `# E1\n\n## Goal\nx\n\n## References\nsome notes\n\n${extra}\n\n## Milestone log\n- 2026-11-10 merged\n` });
 const ROUND4 = [
   ['1 leading space', ' ## Children'],
   ['3 leading spaces', '   ## Children'],
@@ -343,6 +375,11 @@ const ROUND4 = [
   ['setext dashes', 'Children\n--------'],
   ['setext equals', 'Children\n========'],
   ['setext, second line of the paragraph', 'Notes and\nChildren\n---'],
+  ['one-dash setext', 'Children\n-'],
+  ['indented setext', 'Children\n   ---'],
+  ['quoted twice', '> > ## Children'],
+  ['seven hashes', '####### Children'],
+  ['4 leading spaces', '    ## Children'],
   ['emphasis', '## **Children**'],
   ['underscores', '## __Children__'],
   ['Cyrillic С', '## Сhildren'],
@@ -382,19 +419,67 @@ test('T53 round 4: the same heading on a merged child blocks (X1 missing)', () =
   }
 });
 
-test('T53 round 4: control cases stay clear (one exact heading, other headings, prose)', () => {
+test('T53 round 4: control cases stay clear (contract headings, prose, a thematic break)', () => {
   assert.equal(g([P1(''), kid('C1', 'merged', 'P1')]).clear, true);
   assert.equal(g([P1(''), kid('C1', 'merged', 'P1'), E1('')]).clear, true);
-  for (const ok of ['## Childhood notes', '## Child tickets', 'Notes about the children\n---', 'Children are listed above.', '---']) {
+  for (const ok of ['Children are listed above.', '---', 'Some text.\n\n---', '- 2026-11-10 see #12', 'C# and F# notes']) {
     const r = g([P1(ok), kid('C1', 'merged', 'P1')]);
     assert.equal(r.clear, true, `${ok}: ${r.problems.join('; ')}`);
+  }
+  const titled = { ...P1(''), body: P1('').body.replace('# P1\n', '# P1: A plain ASCII title\n') };
+  assert.equal(g([titled, kid('C1', 'merged', 'P1')]).clear, true);
+});
+
+test('T53 round 1: a heading outside the ticket contract blocks and is named (allow-list)', () => {
+  for (const bad of ['## Childhood notes', '## Child tickets', '## Notes', '### The stax YAML subset', 'Notes about the children\n---', '# P2: someone else', '# P1: café', '# P1: x\u0007', '## Goal ', '## goal']) {
+    const r = g([P1(bad), kid('C1', 'merged', 'P1')]);
+    assert.equal(r.clear, false, bad);
+    assert.match(r.problems.join('\n'), /P1 line \d+: heading ".*" is not exactly "## Children" or another heading of the ticket contract/, bad);
+  }
+});
+
+// T53 round 1: the 17 heading probes that still cleared at 30431e5 (evidence T53/30431e5,
+// item 1). Each runs three ways: on the parent (C2 missing), on a merged child (X1
+// missing) and through `--from -` JSON on the command line.
+const ROUND1 = [
+  ['Hangul filler U+3164', '## ㅤChildren'],
+  ['Hangul filler U+115F', '## ᅟChildren'],
+  ['Hangul filler U+1160', '## ᅠChildren'],
+  ['Hangul filler U+FFA0', '## ﾠChildren'],
+  ['setext over a ZWSP-only line', 'Children\n​\n---'],
+  ['setext over an NBSP-only line', 'Children\n \n---'],
+  ['split <h2>', '<h2>\nChildren\n</h2>'],
+  ['split <h2> with blank lines', '<h2>\n\nChildren\n\n</h2>'],
+  ['l with stroke', '## Chiłdren'],
+  ['l with middle tilde', '## Chiɫdren'],
+  ['l with retroflex hook', '## Chiɭdren'],
+  ['d with stroke', '## Chilđren'],
+  ['Lisu C', '## ꓚhildren'],
+  ['Lisu L', '## Chiꓡdren'],
+  ['estimated sign', '## Childr℮n'],
+  ['digit one for i', '## Ch1ldren'],
+  ['digit ones for i and l', '## Ch11dren'],
+];
+
+test('T53 round 1: the 17 probes block on the parent, on a merged child and through JSON', () => {
+  assert.equal(ROUND1.length, 17);
+  for (const [name, heading] of ROUND1) {
+    const onParent = g([P1(`${heading}\nC2`), kid('C1', 'merged', 'P1')]);
+    assert.equal(onParent.clear, false, `parent: ${name}`);
+    assert.match(onParent.problems.join('\n'), /P1 line \d+: heading ".*" is not exactly "## Children"/, `parent: ${name}`);
+    const onChild = g([P1(''), kid('C1', 'merged', 'P1'), E1(`${heading}\nX1`)]);
+    assert.equal(onChild.clear, false, `child: ${name}`);
+    assert.match(onChild.problems.join('\n'), /E1 line \d+: heading ".*" is not exactly "## Children"/, `child: ${name}`);
+    const cli = run(['gates', '--from', '-'], JSON.stringify([P1(`${heading}\nC2`), kid('C1', 'merged', 'P1')]));
+    assert.equal(cli.status, 1, `json: ${name}`);
+    assert.doesNotMatch(cli.stdout, /gates: clear/, `json: ${name}`);
   }
 });
 
 test('T53 round 4: from a tickets folder, the V1 shape with a hidden heading exits 1', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ship-round4-'));
   const write = (o) => fs.writeFileSync(path.join(dir, `${o.id}.md`), `---\nid: ${o.id}\ntitle: x\nstate: ${o.state}\n${o.parent ? `parent: ${o.parent}\n` : ''}---\n${o.body}`);
-  write({ id: 'V1', state: 'in progress', body: '# V1\n\n## Goal\nx\n\n## Children\nWave 0: T00.\n\n## Milestone log\n- 2026-11-10 approved\n\n## Notes\n ## Children\nT99\n' });
+  write({ id: 'V1', state: 'in progress', body: '# V1\n\n## Goal\nx\n\n## Children\nWave 0: T00.\n\n## Milestone log\n- 2026-11-10 approved\n\n ## Children\nT99\n' });
   write(kid('T00', 'merged', 'V1'));
   const r = run(['gates', '--tickets', dir]);
   assert.equal(r.status, 1);

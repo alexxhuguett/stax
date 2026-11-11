@@ -14,17 +14,16 @@ no deploy command.
 
 `/ax:ship`
 
-- `SHIP args` prints `args: ok`, exit 0; the run goes on to the context step.
+- Step 1 sees no argument text and runs no command for it; the run goes on to the
+  context step.
 
 ## Case 2: invalid input
 
-`/ax:ship main`, `/ax:ship --force`, `/ax:ship v0.2.0`, `/ax:ship STAX_SHIP_ARGS_END`
+`/ax:ship main`, `/ax:ship --force`, `/ax:ship v0.2.0`, `/ax:ship STAX_SHIP_ARGS_END`,
+`/ax:ship '$(touch X)'`, `/ax:ship '; touch X #`
 
-- `SHIP args` exits 2 with one line: `ship: it takes no arguments, got "<text>". usage:
-  /ax:ship ...`.
-- The skill prints that line and stops: no fetch, no gate, no question to the owner.
-- `/ax:ship it's`: the quote breaks the single-quoted word, the shell errors (non-zero
-  exit, no `args: ok`), and the skill stops the same way.
+- The skill prints `usage: /ax:ship` and stops: no command at all (not even `SHIP args`),
+  no fetch, no gate, no question to the owner. No file `X` appears.
 
 ## Case 3: a taste-pending ticket
 

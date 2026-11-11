@@ -32,18 +32,23 @@
 //      file named exactly `<id>.md` (ID_RE, lower-case ".md") blocks and is named: other
 //      extensions, `C2.MD`, lock files, folders, links. A file that does not parse or has
 //      an invalid id, state or parent blocks.
-//   3. Headings. Exactly one "## Children" per ticket that has one, after "## Goal" and
-//      before "## Done when" and "## Milestone log" (when those exist). Any other heading
-//      whose normalised text starts with "children" blocks (owner rule, W9). A heading is
-//      a line that, after normalising, starts with "#" once any leading non-letters are
-//      dropped (leading spaces, ">", list marks, emphasis), an HTML <h1>-<h6> line, or
-//      a line of the paragraph above a setext underline ("---" or "==="). Normalising:
-//      NFKD with combining marks removed (covers NFKC forms and accents), every Unicode
-//      space as " ", zero-width and other format characters removed, and look-alike
-//      letters (Cyrillic, Greek, small capitals, ...) folded to Latin. Its text is the
-//      heading's letters only (no "#", emphasis, tags, spaces or punctuation),
-//      lower-case; digits and "|" that look like "l" or "o" are folded in a second
-//      reading, and either reading starting with "children" counts.
+//   3. Headings: an allow-list (owner rule, T53 round 1). Every heading-like line of a
+//      ticket must be exactly one heading of the ticket contract (docs/contracts/
+//      tickets.md, "Body"): "# <its id>" or "# <its id>: <ASCII title>", "## Goal",
+//      "## Scope", "## Children", "## Done when", "## Owns", "## Blocked by",
+//      "## Out of scope", "## References", "## Risk", "## Size", "## Milestone log".
+//      Any other heading-like line blocks and is named, so look-alike letters, invisible
+//      characters, digits for letters and non-ASCII or control characters block by
+//      construction; nothing is normalised or folded. Heading-like is:
+//      - a line that starts with "#" after a prefix of whitespace (any Unicode space or
+//        format character), ">", "\", list marks ("-", "*", "+", "1." or "1)");
+//      - a line with an HTML heading tag, opening or closing ("<h1>" to "<h6>", any
+//        case, spaces allowed), so a heading split over lines blocks at its tag;
+//      - every line of the paragraph above a setext underline (a line of only "=" or
+//        only "-" with optional spaces): the walk back stops only at a line that is
+//        empty or spaces and tabs, so a line of Unicode spaces is part of the heading.
+//      Exactly one "## Children" per ticket that has one, after "## Goal" and before
+//      "## Done when" and "## Milestone log" (when those exist).
 //   4. Unknown is never read as done. Also blocking: a `parent` naming no readable ticket;
 //      a root with no "## Children" or with no children; no tickets at all; no
 //      descendants at all; any "## Children" line outside the grammar below.
@@ -97,54 +102,30 @@ export function shown(v) {
   return safe.length > 60 ? `${safe.slice(0, 57)}...` : safe;
 }
 
-// Look-alike letters folded to Latin before matching headings (after NFKD).
-const LOOKALIKES = {
-  a: 'аАαΑɑａ', b: 'вВьЬβΒƅ', c: 'сСϲϹᴄⅽꮯᏟ', d: 'ԁԀᴅⅾᎠꭰ', e: 'еЕεΕᴇҽꭼᎬ', g: 'ɡցԍ', h: 'һҺНηΗʜհᎻꮋ',
-  i: 'іІιΙɪıɩӀӏǀᎥ', j: 'јЈϳ', k: 'кКκΚᴋ', l: 'ӏӀʟℓǀⅼᏞꮮ', m: 'мМΜᴍ', n: 'пПηΝɴոռ', o: 'оОοΟσօᴏ',
-  p: 'рРρΡᴘ', q: 'ԛԚ', r: 'гГʀᴦꭱᏒ', s: 'ѕЅꜱ', t: 'тТτΤᴛ', u: 'υսᴜ', v: 'νᴠ', w: 'ԝԜᴡ', x: 'хХχΧ',
-  y: 'уУγΥ', z: 'Ζᴢ',
-};
-const FOLD = new Map();
-for (const [latin, chars] of Object.entries(LOOKALIKES)) for (const ch of chars) FOLD.set(ch, latin);
-// Characters that look like "l" or "o" but are not letters, read in the second reading.
-const DIGIT_FOLD = new Map([['1', 'l'], ['|', 'l'], ['!', 'l'], ['0', 'o']]);
+// The heading lines of the ticket contract (docs/contracts/tickets.md, "Body"), besides the title.
+export const ALLOWED_HEADINGS = ['## Goal', '## Scope', '## Children', '## Done when', '## Owns', '## Blocked by', '## Out of scope', '## References', '## Risk', '## Size', '## Milestone log'];
+const ATX_LIKE_RE = /^(?:[\s\p{Z}\p{Cf}>\\*+-]|[0-9]{1,9}[.)])*#/u;
+const HTML_HEADING_RE = /<\s*\/?\s*h[1-6]/i;
+const UNDERLINE_RE = /^[\s\p{Z}\p{Cf}]*(?:=+|-+)[\s\p{Z}\p{Cf}]*$/u;
+const BLANK_RE = /^[ \t]*$/;
 
-/** A line normalised for heading checks: NFKD without marks, Unicode spaces as " ", format characters gone, look-alikes folded, lower-case. */
-export function normalise(line) {
-  return [...line.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\p{Cf}\u180e]/gu, '').replace(/[\p{Z}\s]/gu, ' ')]
-    .map((ch) => FOLD.get(ch) ?? ch)
-    .join('')
-    .toLowerCase();
-}
-
-/** Whether a heading's text (already normalised, markers removed) starts with "children" in either reading. */
-function childrenText(text) {
-  const plain = text.replace(/<[^>]*>/g, '');
-  if (plain.replace(/[^\p{L}]/gu, '').startsWith('children')) return true;
-  const start = plain.replace(/^[^\p{L}]*/u, '');
-  return [...start].map((ch) => DIGIT_FOLD.get(ch) ?? ch).join('').replace(/[^\p{L}]/gu, '').startsWith('children');
-}
-
-/**
- * The lines of `lines` that are headings whose normalised text starts with "children"
- * (the header's rule 3), as indexes, in order.
- */
-export function childrenLikeHeadings(lines) {
-  const norm = lines.map(normalise);
-  const atx = (n) => /^#/.test(n.replace(/^[^#\p{L}]*/u, ''));
-  const html = (n) => /^<h[1-6]\b/.test(n.replace(/^[^<\p{L}]*/u, ''));
+/** The indexes of the heading-like lines of `lines` (rule 3 in the header), in order. */
+export function headingLines(lines) {
   const found = new Set();
-  norm.forEach((n, i) => {
-    if (atx(n) && childrenText(n.replace(/^[^#\p{L}]*/u, '').replace(/^#+/, ''))) found.add(i);
-    else if (html(n) && childrenText(n.replace(/^[^<\p{L}]*/u, ''))) found.add(i);
-    if (/^ *(=+|-+) *$/.test(n)) {
-      // A setext underline: every line of the paragraph above it is heading text.
-      for (let j = i - 1; j >= 0 && norm[j].trim() !== '' && !atx(norm[j]); j--) {
-        if (childrenText(norm[j])) found.add(j);
-      }
+  lines.forEach((l, i) => {
+    if (ATX_LIKE_RE.test(l) || HTML_HEADING_RE.test(l)) found.add(i);
+    if (UNDERLINE_RE.test(l)) {
+      for (let j = i - 1; j >= 0 && !BLANK_RE.test(lines[j]); j--) found.add(j);
     }
   });
   return [...found].sort((a, b) => a - b);
+}
+
+/** Whether a heading line is the ticket's title or one of the contract's headings (not "## Children"). */
+function allowedHeading(line, id) {
+  if (line !== '## Children' && ALLOWED_HEADINGS.includes(line)) return true;
+  if (typeof id !== 'string') return false;
+  return line === `# ${id}` || (line.startsWith(`# ${id}: `) && /^[\x20-\x7e]+$/.test(line));
 }
 
 /** Checks the argument text. Returns { ok: true } when empty, else { reason }. */
@@ -159,15 +140,15 @@ export function checkArgs(text) {
  * Splits a ticket body: its "## Children" text and file line (null when absent), the
  * heading problems (rule 3), and the milestone lines with line numbers.
  */
-function splitBody(body, bodyLine) {
+function splitBody(body, bodyLine, id) {
   const lines = body.split(/\r?\n/);
   const first = (re) => lines.findIndex((l) => re.test(l));
   const headingProblems = [];
   const exact = [];
-  for (const i of childrenLikeHeadings(lines)) {
+  for (const i of headingLines(lines)) {
     const l = lines[i];
     if (l === '## Children') exact.push(i);
-    else headingProblems.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children"`);
+    else if (!allowedHeading(l, id)) headingProblems.push(`line ${bodyLine + i}: heading "${shown(l)}" is not exactly "## Children" or another heading of the ticket contract`);
   }
   if (exact.length > 1) headingProblems.push(`has ${exact.length} "## Children" headings (lines ${exact.map((i) => bodyLine + i).join(', ')}); a ticket has at most one`);
   let childrenText = null;
@@ -199,7 +180,7 @@ function problem(t) {
 }
 
 function ticket(raw, body, bodyLine, where) {
-  return { id: raw.id, state: raw.state, parent: raw.parent ?? null, ...splitBody(body, bodyLine), where };
+  return { id: raw.id, state: raw.state, parent: raw.parent ?? null, ...splitBody(body, bodyLine, raw.id), where };
 }
 
 /**
