@@ -46,33 +46,24 @@ export function hasCredentialUrl(text) {
   return false;
 }
 
-/** A git config key whose value is a credential, or whose name holds one. Always blocked. */
+/**
+ * A git config key read that can print a credential in any repo: the key names
+ * `credential` or `extraheader` anywhere (any letter case), or holds a URL with a
+ * credential. Always blocked.
+ */
 export function isSecretConfigKey(key) {
-  const k = key.toLowerCase();
-  return k === 'credential' || k.startsWith('credential.') || /\.extraheader$/.test(k) || hasCredentialUrl(key);
+  return /credential|extraheader/i.test(key) || hasCredentialUrl(key);
 }
 
-/** A git config key whose value is a remote URL: blocked when the repo's URLs hold credentials. */
+/**
+ * A git config key read that can print a remote URL: the key names `url` or `http`
+ * (remote.<n>.url, pushurl, url.<base>.insteadOf, http.*), or holds a regular-expression
+ * character other than `.`. Blocked unless the target repo is known to hold no
+ * credential URL.
+ */
 export function isUrlConfigKey(key) {
-  const k = key.toLowerCase();
-  return /^remote\..+\.(?:url|pushurl)$/.test(k) || /^url\..+\.(?:insteadof|pushinsteadof)$/.test(k);
+  return /url|http/i.test(key) || /[*+?()[\]{}|^$\\]/.test(key);
 }
-
-// Sample keys a --get-regexp pattern is tried against.
-const SECRET_CONFIG_SAMPLES = [
-  'credential.helper',
-  'credential.username',
-  'credential.https://example.org.helper',
-  'credential.https://example.org.username',
-  'http.extraheader',
-  'http.https://example.org/.extraheader',
-];
-const URL_CONFIG_SAMPLES = [
-  'remote.origin.url',
-  'remote.origin.pushurl',
-  'url.https://example.org/.insteadof',
-  'url.https://example.org/.pushinsteadof',
-];
 
 // ---- Reading a command the way a shell does ----
 
@@ -165,6 +156,32 @@ export function parseShell(text) {
     }
   }
 
+  // ANSI-C quoting, $'...', from just after the opening quote: backslash escapes are
+  // decoded (\n, \t, \xHH, \uHHHH, \NNN octal, \', \\, ...).
+  function readAnsiC(j) {
+    const SIMPLE = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+    let value = '';
+    while (j < n) {
+      const c = text[j];
+      if (c === "'") return { value, end: j + 1 };
+      if (c !== '\\' || j + 1 >= n) { value += c; j += 1; continue; }
+      const e = text[j + 1];
+      let m;
+      if (Object.hasOwn(SIMPLE, e)) { value += SIMPLE[e]; j += 2; }
+      else if ((m = /^x([0-9A-Fa-f]{1,2})/.exec(text.slice(j + 1, j + 4)))) { value += String.fromCharCode(parseInt(m[1], 16)); j += 1 + m[0].length; }
+      else if ((m = /^u([0-9A-Fa-f]{1,4})/.exec(text.slice(j + 1, j + 6)))) { value += String.fromCodePoint(parseInt(m[1], 16)); j += 1 + m[0].length; }
+      else if ((m = /^U([0-9A-Fa-f]{1,8})/.exec(text.slice(j + 1, j + 10)))) {
+        const cp = parseInt(m[1], 16);
+        value += cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+        j += 1 + m[0].length;
+      } else if ((m = /^[0-7]{1,3}/.exec(text.slice(j + 1, j + 4)))) { value += String.fromCharCode(parseInt(m[0], 8) & 0xff); j += 1 + m[0].length; }
+      else if (e === 'c' && j + 2 < n) { value += String.fromCharCode(text.charCodeAt(j + 2) & 0x1f); j += 3; }
+      else { value += '\\' + e; j += 2; }
+    }
+    ok = false;
+    return { value, end: n };
+  }
+
   // One word from i; stops at a blank, a separator or a redirection outside quotes.
   function readWord(i) {
     let word = '';
@@ -173,14 +190,25 @@ export function parseShell(text) {
     while (i < n) {
       const c = text[i];
       if (BLANK.has(c) || SEPARATORS.has(c) || c === '<' || c === '>') break;
+      // A line continuation joins lines and is no word of its own, so
+      // `gh auth \<newline>  token` is `gh auth token`.
+      if (c === '\\' && text[i + 1] === '\n') { i += 2; continue; }
+      if (c === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue; }
       started = true;
       if (c === '\\') {
         quoted = true;
-        if (text[i + 1] === '\n') { i += 2; continue; }
         if (i + 1 < n) word += text[i + 1];
         i += 2;
         continue;
       }
+      if (text.startsWith("$'", i)) {
+        quoted = true;
+        const r = readAnsiC(i + 2);
+        word += r.value;
+        i = r.end;
+        continue;
+      }
+      if (text.startsWith('$"', i)) { i += 1; continue; } // $"..." reads like "..."
       if (c === "'") {
         quoted = true;
         const k = text.indexOf("'", i + 1);
@@ -293,6 +321,14 @@ export function parseShell(text) {
 }
 
 // ---- Matching ----
+//
+// Every simple command is checked twice:
+// - at its start, after skipping assignments, keywords and the known prefixes below
+//   (this is where `env` and `printenv` with no names count as an environment dump);
+// - at every later word, whatever comes before it, for the position-independent
+//   sequences: gh auth token|status <token flag>|git-credential, git credential fill|get,
+//   git-credential-<helper> get, git var -l, the git config and remote URL forms,
+//   printenv <secret name>, and shell -c strings, eval and env -S read again.
 
 const MAX_DEPTH = 8;
 
@@ -308,44 +344,47 @@ function basename(word) {
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'builtin']);
 
-/** Index of the first word after the options; valueOptions take the next word. */
+/**
+ * Index of the first word after the options. A word in valueOptions takes the next word,
+ * also when it ends a cluster of short flags (`-iu user`).
+ */
 function skipOptions(args, valueOptions, i = 0) {
   while (i < args.length) {
     const w = args[i];
     if (w === '--') return i + 1;
     if (!w.startsWith('-') || w === '-') return i;
-    i += valueOptions.has(w) ? 2 : 1;
+    const clusterEnd = /^-[A-Za-z]{2,}$/.test(w) ? `-${w[w.length - 1]}` : null;
+    i += valueOptions.has(w) || (clusterEnd && valueOptions.has(clusterEnd)) ? 2 : 1;
   }
   return i;
 }
 
-const SUDO_VALUE = new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '-R',
-  '--user', '--group', '--host', '--prompt', '--close-from', '--chdir', '--role', '--type',
-  '--other-user', '--command-timeout', '--chroot']);
-const NICE_VALUE = new Set(['-n', '--adjustment']);
-const TIMEOUT_VALUE = new Set(['-s', '--signal', '-k', '--kill-after']);
-const EXEC_VALUE = new Set(['-a']);
-const TIME_VALUE = new Set(['-f', '-o', '--format', '--output']);
-const XARGS_VALUE = new Set(['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a', '--max-args',
-  '--max-procs', '--delimiter', '--arg-file', '--replace', '--max-lines', '--eof', '--max-chars']);
-const ENV_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P']);
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
-
-/** The command a prefix runs, as words, or null when it runs none. */
-function unwrapPrefix(name, args) {
-  if (name === 'sudo') return args.slice(skipOptions(args, SUDO_VALUE));
-  if (name === 'command') {
-    if (args.some((w) => w === '-v' || w === '-V')) return null;
-    return args.slice(skipOptions(args, new Set()));
-  }
-  if (name === 'nice') return args.slice(skipOptions(args, NICE_VALUE));
-  if (name === 'timeout') return args.slice(skipOptions(args, TIMEOUT_VALUE) + 1);
-  if (name === 'nohup') return args.slice(skipOptions(args, new Set()));
-  if (name === 'exec') return args.slice(skipOptions(args, EXEC_VALUE));
-  if (name === 'time') return args.slice(skipOptions(args, TIME_VALUE));
-  if (name === 'xargs') return args.slice(skipOptions(args, XARGS_VALUE));
-  return undefined;
-}
+// Prefixes that run the command after their options. Used only to find where a command
+// starts (for the environment dump); the other forms are matched at any word.
+const PREFIX_VALUE = {
+  sudo: ['-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '-R', '--user', '--group',
+    '--host', '--prompt', '--close-from', '--chdir', '--role', '--type', '--other-user',
+    '--command-timeout', '--chroot'],
+  doas: ['-u', '-C'],
+  command: [],
+  nice: ['-n', '--adjustment'],
+  ionice: ['-c', '-n', '-p', '--class', '--classdata'],
+  nohup: [],
+  exec: ['-a'],
+  time: ['-f', '-o', '--format', '--output'],
+  xargs: ['-I', '-L', '-n', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-procs',
+    '--delimiter', '--arg-file', '--replace', '--max-lines', '--eof', '--max-chars'],
+  stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'],
+  setsid: [],
+  chronic: [],
+  unbuffer: [],
+  caffeinate: ['-t', '-w'],
+  timeout: ['-s', '--signal', '-k', '--kill-after'],
+};
+const PREFIXES = new Map(Object.entries(PREFIX_VALUE).map(([k, v]) => [k, new Set(v)]));
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+// Commands whose -c / --command option takes a command string.
+const DASH_C_RUNNERS = new Set(['su', 'runuser', 'script']);
 
 function checkText(text, ctx, depth, strictVia) {
   if (depth > MAX_DEPTH) return hit('commands nested too deep to check', text);
@@ -363,31 +402,59 @@ function checkText(text, ctx, depth, strictVia) {
 }
 
 function checkSimple(words, ctx, depth) {
+  const start = checkStart(words, ctx, depth);
+  if (start) return start;
+  for (let i = 1; i < words.length; i++) {
+    const found = checkAt(words.slice(i), ctx, depth);
+    if (found) return found;
+  }
+  return null;
+}
+
+// At the start of a command: the environment dump, after skipping prefixes.
+function checkStart(words, ctx, depth) {
   let i = 0;
   while (i < words.length && (KEYWORDS.has(words[i]) || ASSIGNMENT_RE.test(words[i]))) i += 1;
   if (i >= words.length) return null;
   const rest = words.slice(i);
   const name = basename(rest[0]);
   const args = rest.slice(1);
+  if (name === 'command' && args.some((w) => w === '-v' || w === '-V')) return null;
+  if (PREFIXES.has(name)) {
+    let j = skipOptions(args, PREFIXES.get(name));
+    if (name === 'timeout') j += 1; // the duration
+    return j < args.length ? checkStart(args.slice(j), ctx, depth) : null;
+  }
+  if (name === 'env') return checkEnv(rest, ctx, depth, true);
+  if (name === 'printenv') return checkPrintenv(rest, true);
+  return checkAt(rest, ctx, depth);
+}
 
-  const inner = unwrapPrefix(name, args);
-  if (inner !== undefined) return inner === null || inner.length === 0 ? null : checkSimple(inner, ctx, depth);
-  if (name === 'env') return checkEnv(rest, ctx, depth);
-  if (SHELLS.has(name)) return checkShell(name, args, ctx, depth);
-  if (name === 'eval') return args.length === 0 ? null : checkText(args.join(' '), ctx, depth + 1, 'eval');
+// At any word: the position-independent sequences.
+function checkAt(rest, ctx, depth) {
+  const name = basename(rest[0]);
+  const args = rest.slice(1);
   if (name === 'gh') return checkGh(rest);
   if (name === 'git') return checkGit(rest, ctx);
-  if (name === 'printenv') return checkPrintenv(rest);
+  if (name.startsWith('git-credential-')) {
+    return args.filter((w) => !w.startsWith('-')).includes('get') ? hit('git credential helper get', rest) : null;
+  }
+  if (name === 'printenv') return checkPrintenv(rest, false);
+  if (name === 'env') return checkEnv(rest, ctx, depth, false);
+  if (SHELLS.has(name)) return checkShell(name, args, ctx, depth);
+  if (DASH_C_RUNNERS.has(name)) return checkDashC(name, args, ctx, depth);
+  if (name === 'eval') return args.length === 0 ? null : checkText(args.join(' '), ctx, depth + 1, 'eval');
   return null;
 }
 
-// sh|bash|zsh|dash|ksh -c '<command>': the command string is checked, strictly.
+// sh|bash|zsh|dash|ksh|fish -c '<command>': the command string is checked, strictly.
 function checkShell(name, args, ctx, depth) {
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
+    if (w.startsWith('--command=')) return checkText(w.slice('--command='.length), ctx, depth + 1, `${name} -c`);
     if (w === '--' || !(w.startsWith('-') || w.startsWith('+'))) return null;
     if (w === '-o' || w === '+o' || w === '-O' || w === '+O') { i += 1; continue; }
-    if (/^-[A-Za-z]+$/.test(w) && w.includes('c')) {
+    if (w === '--command' || (/^-[A-Za-z]+$/.test(w) && w.includes('c'))) {
       const cmd = args[i + 1];
       return cmd === undefined ? null : checkText(cmd, ctx, depth + 1, `${name} -c`);
     }
@@ -395,9 +462,27 @@ function checkShell(name, args, ctx, depth) {
   return null;
 }
 
-// env with no command prints every variable; env with a command runs it, so the command
-// is checked; env -S '<command>' splits its string into a command, checked strictly.
-function checkEnv(words, ctx, depth) {
+// su|runuser|script with -c / --command '<command>' anywhere among the arguments.
+function checkDashC(name, args, ctx, depth) {
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    let cmd;
+    if (w === '-c' || w === '--command') cmd = args[i + 1];
+    else if (w.startsWith('--command=')) cmd = w.slice('--command='.length);
+    else continue;
+    if (cmd === undefined) return null;
+    const found = checkText(cmd, ctx, depth + 1, `${name} -c`);
+    if (found) return found;
+  }
+  return null;
+}
+
+const ENV_VALUE = new Set(['-u', '--unset', '-C', '--chdir', '-P']);
+
+// env with no command prints every variable (checked only at the start of a command);
+// env -S '<command>' splits its string into a command, checked strictly. The command
+// env runs is checked from its own start.
+function checkEnv(words, ctx, depth, atStart) {
   let i = 1;
   while (i < words.length) {
     const w = words[i];
@@ -416,8 +501,8 @@ function checkEnv(words, ctx, depth) {
     else break;
   }
   while (i < words.length && ASSIGNMENT_RE.test(words[i])) i += 1;
-  if (i >= words.length) return hit('environment dump', words);
-  return checkSimple(words.slice(i), ctx, depth);
+  if (i >= words.length) return atStart ? hit('environment dump', words) : null;
+  return atStart ? checkStart(words.slice(i), ctx, depth) : null;
 }
 
 // ---- gh ----
@@ -460,6 +545,7 @@ function checkGh(words) {
   }
   if (pos[0] !== 'auth') return null;
   if (pos[1] === 'token') return hit('gh auth token', words);
+  if (pos[1] === 'git-credential') return hit('gh auth git-credential', words);
   if (pos[1] === 'status' && showsToken(args)) return hit('gh auth status --show-token', words);
   return null;
 }
@@ -468,14 +554,27 @@ function checkGh(words) {
 
 const GIT_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
 
+// A path the hook can resolve: literal, with no expansion left in it (`~/` is fine).
+const LITERAL_PATH_RE = /^(?:~\/|~$|[^~$`])[^$`]*$/;
+
 function checkGit(words, ctx) {
-  const repo = { dirs: [], gitDir: null };
+  const repo = { dirs: [], gitDir: null, unknown: false };
   let i = 1;
   while (i < words.length && words[i].startsWith('-')) {
     const w = words[i];
-    if (w === '-C' && words[i + 1] !== undefined) repo.dirs.push(words[i + 1]);
-    if (w === '--git-dir' && words[i + 1] !== undefined) repo.gitDir = words[i + 1];
-    if (w.startsWith('--git-dir=')) repo.gitDir = w.slice('--git-dir='.length);
+    const value = words[i + 1];
+    if (w === '-C') {
+      if (value === undefined || !LITERAL_PATH_RE.test(value)) repo.unknown = true;
+      else repo.dirs.push(value);
+    }
+    let gitDir = null;
+    if (w === '--git-dir') gitDir = value === undefined ? '' : value;
+    if (w.startsWith('--git-dir=')) gitDir = w.slice('--git-dir='.length);
+    if (gitDir !== null) {
+      if (!LITERAL_PATH_RE.test(gitDir)) repo.unknown = true;
+      else repo.gitDir = gitDir;
+    }
+    if ((w === '-c' || w === '--config-env') && value !== undefined && /^include/i.test(value)) repo.unknown = true;
     i += GIT_VALUE.has(w) ? 2 : 1;
   }
   const sub = words[i];
@@ -483,8 +582,9 @@ function checkGit(words, ctx) {
   const args = words.slice(i + 1);
   if (args.includes('--help')) return null;
   const pos = args.filter((w) => !w.startsWith('-'));
-  if (sub === 'credential' && pos[0] === 'fill') return hit('git credential fill', words);
+  if (sub === 'credential' && (pos[0] === 'fill' || pos[0] === 'get')) return hit('git credential fill', words);
   if (sub.startsWith('credential-') && pos.includes('get')) return hit('git credential helper get', words);
+  if (sub === 'var' && args.some((w) => w === '-l' || w === '--list')) return hit('git var -l', words);
   if (sub === 'config') return checkGitConfig(args, words, ctx, repo);
   if (sub === 'remote') {
     const verbose = args.some((w) => w === '-v' || w === '--verbose');
@@ -497,41 +597,33 @@ function checkGit(words, ctx) {
   return null;
 }
 
+// Allowed only when the hook knows the target repo and its config holds no credential URL.
 function remoteUrlPrint(words, ctx, repo) {
-  const risky = !ctx || typeof ctx.repoHasCredentialUrl !== 'function' || ctx.repoHasCredentialUrl(repo);
-  return risky ? hit('remote URL that holds a credential', words) : null;
+  if (repo.unknown || ctx.targetChanged || typeof ctx.repoHasCredentialUrl !== 'function') {
+    return hit('remote URL print in a repo the hook cannot check', words);
+  }
+  return ctx.repoHasCredentialUrl(repo) ? hit('remote URL that holds a credential', words) : null;
 }
 
 const CONFIG_VALUE = new Set(['-f', '--file', '--blob', '--type', '--default', '--comment', '--value', '--url']);
 const CONFIG_LIST_FLAGS = new Set(['-l', '--list']);
-const CONFIG_REGEXP_FLAGS = new Set(['--get-regexp', '--regexp']);
-const CONFIG_GET_FLAGS = new Set(['--get', '--get-all', '--all', '--get-urlmatch']);
+// Pattern reads: always blocked, since a pattern can reach any key.
+const CONFIG_PATTERN_FLAGS = new Set(['--get-regexp', '--regexp', '--get-urlmatch', '--url']);
+const CONFIG_GET_FLAGS = new Set(['--get', '--get-all', '--all']);
 const CONFIG_OTHER_FLAGS = new Set([
   '--unset', '--unset-all', '--add', '--replace-all', '--rename-section', '--remove-section',
   '-e', '--edit', '--get-color', '--get-colorbool',
 ]);
+// Options that point git config at a file the hook does not read.
+const CONFIG_OTHER_FILE = new Set(['-f', '--file', '--blob', '--system', '--worktree']);
 const CONFIG_SUBCOMMANDS = new Set(['get', 'list', 'set', 'unset', 'rename-section', 'remove-section', 'edit']);
-
-/** 'secret', 'url' or null: what a --get-regexp pattern may print. */
-function regexpReach(pattern) {
-  if (pattern === undefined) return 'secret';
-  let re;
-  try {
-    re = new RegExp(pattern, 'i');
-  } catch {
-    return 'secret'; // can't tell what it matches, so treat it as matching everything
-  }
-  if (SECRET_CONFIG_SAMPLES.some((k) => re.test(k))) return 'secret';
-  if (URL_CONFIG_SAMPLES.some((k) => re.test(k))) return 'url';
-  return null;
-}
 
 function checkGitConfig(args, words, ctx, repo) {
   const flags = new Set();
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const w = args[i];
-    if (CONFIG_VALUE.has(w)) i += 1;
+    if (CONFIG_VALUE.has(w)) { flags.add(w); i += 1; }
     else if (w.startsWith('-')) flags.add(w.split('=')[0]);
     else pos.push(w);
   }
@@ -541,44 +633,52 @@ function checkGitConfig(args, words, ctx, repo) {
 
   if (sub === 'list' || (sub === null && has(CONFIG_LIST_FLAGS))) return hit('git config --list', words);
   if (sub !== null && sub !== 'get') return null;
-  if (has(CONFIG_REGEXP_FLAGS)) {
-    const reach = regexpReach(pos[0]);
-    if (reach === 'secret') return hit('git config read of a credential key', words);
-    if (reach === 'url') return remoteUrlPrint(words, ctx, repo);
-    return null;
-  }
+  if (has(CONFIG_PATTERN_FLAGS)) return hit('git config read of a credential key', words);
   if (has(CONFIG_OTHER_FLAGS)) return null;
   const isGet = sub === 'get' || has(CONFIG_GET_FLAGS) || pos.length === 1;
   const key = pos[0];
   if (!isGet || key === undefined) return null;
-  const urlmatch = flags.has('--get-urlmatch') || flags.has('--url');
-  if (isSecretConfigKey(key) || (urlmatch && key.toLowerCase() === 'http')) {
-    return hit('git config read of a credential key', words);
+  if (isSecretConfigKey(key)) return hit('git config read of a credential key', words);
+  if (isUrlConfigKey(key)) {
+    return remoteUrlPrint(words, ctx, { ...repo, unknown: repo.unknown || has(CONFIG_OTHER_FILE) });
   }
-  if (isUrlConfigKey(key)) return remoteUrlPrint(words, ctx, repo);
   return null;
 }
 
 // ---- printenv ----
 
-function checkPrintenv(words) {
+// A secret name anywhere; no names at all (a dump) only at the start of a command.
+function checkPrintenv(words, atStart) {
   const args = words.slice(1);
   if (args.includes('--help') || args.includes('--version')) return null;
   const names = args.filter((w) => !w.startsWith('-'));
-  if (names.length === 0) return hit('environment dump', words);
+  if (names.length === 0) return atStart ? hit('environment dump', words) : null;
   if (names.some(isSecretEnvName)) return hit('printenv of a secret name', words);
   return null;
 }
 
+// ---- Where git runs ----
+
+// A command that may change which repo, or which config, a later git command reads: a
+// folder change, sourcing a script, or setting a GIT_* variable, HOME or XDG_CONFIG_HOME.
+// Matched on the raw text, nested strings included, so it errs on the side of "changed".
+const TARGET_WORD_RE = /(?:^|[\s;&|(){}`'"])(?:cd|pushd|popd|source|\.)(?=$|[\s;&|()`'"])/;
+const TARGET_VAR_RE = /(?:^|[^A-Za-z0-9_])(?:GIT_[A-Za-z0-9_]*|HOME|XDG_CONFIG_HOME)=/;
+
+export function changesGitTarget(command) {
+  return TARGET_WORD_RE.test(command) || TARGET_VAR_RE.test(command);
+}
+
 /**
  * The first credential-printing form in a raw shell command, or null.
- * `ctx.repoHasCredentialUrl({ dirs, gitDir })` says whether the repo the git command runs
- * in has a remote or url.* setting whose URL holds a credential; without it, every remote
- * URL print is treated as if it did.
+ * `ctx.repoHasCredentialUrl({ dirs, gitDir })` says whether the git config the command
+ * reads holds a URL with a credential; without it, or when the command changes where git
+ * runs, every remote URL print is blocked.
  * @param {string} command
  * @param {{ repoHasCredentialUrl?: (repo: { dirs: string[], gitDir: string | null }) => boolean }} [ctx]
  * @returns {{ form: string, text: string } | null}
  */
 export function findCredentialPrint(command, ctx) {
-  return checkText(command, ctx, 0, null);
+  const full = { ...(ctx || {}), targetChanged: changesGitTarget(command) };
+  return checkText(command, full, 0, null);
 }

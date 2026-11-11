@@ -179,7 +179,6 @@ test('form 4 near-misses: writes, unsets and reads of other keys are allowed', (
     'git config --get user.name',
     'git config user.email',
     'git config --get remote.origin.url',
-    "git config --get-regexp '^user\\.'",
     'git config get core.hooksPath',
     'git config --help',
   ]);
@@ -246,7 +245,11 @@ test('secret git config keys: credential.* and *.extraheader', () => {
   for (const k of ['credential', 'credential.helper', 'Credential.https://example.org.username', 'http.extraheader', 'http.https://example.org/.extraHeader']) {
     assert.ok(isSecretConfigKey(k), k);
   }
-  for (const k of ['user.name', 'credentials.foo', 'http.proxy', 'remote.origin.url', 'core.extraheaderx']) {
+  // Round 3: any key naming credential or extraheader is secret.
+  for (const k of ['credentials.foo', 'core.extraheaderx', 'url.https://u:p@example.org/.insteadof']) {
+    assert.ok(isSecretConfigKey(k), k);
+  }
+  for (const k of ['user.name', 'http.proxy', 'remote.origin.url', 'core.editor']) {
     assert.ok(!isSecretConfigKey(k), k);
   }
 });
@@ -393,7 +396,9 @@ test('sh -c, bash -c, zsh -c, eval and env -S are checked inside', () => {
     "sh -c 'sh -c \"gh auth token\"'",
     "sh -c 'echo $(gh auth token)'",
   ], null);
-  assertAllowed(["sh -c 'npm test'", "bash -c 'echo gh auth token'", 'eval echo ok', 'bash script.sh', "env -S 'npm test'"]);
+  // Round 3: the sequences match at any word, so `bash -c 'echo gh auth token'` (unquoted
+  // inside) blocks; the quoted form stays allowed.
+  assertAllowed(["sh -c 'npm test'", `bash -c 'echo "gh auth token"'`, 'eval echo ok', 'bash script.sh', "env -S 'npm test'"]);
 });
 
 test('a command string for sh -c, eval or env -S that cannot be parsed is blocked', () => {
@@ -413,8 +418,6 @@ test('remote URLs: printing them is blocked when a configured URL holds a creden
     'git config --get remote.origin.url',
     'git config remote.origin.url',
     'git config get remote.up.pushurl',
-    "git config --get-regexp '^remote\\.'",
-    "git config --get-regexp 'url'",
     'git remote -v',
     'git remote --verbose',
     'git remote get-url origin',
@@ -494,4 +497,151 @@ test('nesting deeper than the limit is blocked rather than followed', () => {
   for (let k = 0; k < 12; k++) cmd = `eval ${JSON.stringify(cmd)}`;
   assert.equal(handle(bash(cmd), deps()).decision, 'block');
   assert.equal(handle(bash('eval "eval \\"gh auth status\\""'), deps()).decision, 'allow');
+});
+
+// ---- Round 3: sequences match at any word; unknown target repos block ----
+
+// A fake file system for the round-2 probes: $S is /s; each cwd name is a folder there.
+const S = '/s';
+const eacces = (p) => Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES' });
+const CREDSUB_CONFIG = [
+  '[remote "origin"]', '\turl = git@example.org:acme/app.git',
+  '[remote "upstream"]', '\turl = https://faketoken@example.org/acme/app.git',
+  '[url "https://faketoken@example.org/"]', '\tinsteadOf = https://example.org/', '',
+].join('\n');
+const PROBE_FILES = {
+  [`${S}/plain/.git/config`]: PLAIN_CONFIG,
+  [`${S}/cred/.git/config`]: CRED_CONFIG,
+  [`${S}/credsub/.git/config`]: CREDSUB_CONFIG,
+  [`${S}/wt/.git`]: `gitdir: ${S}/cred/.git/worktrees/wt\n`,
+  [`${S}/cred/.git/worktrees/wt/commondir`]: '../..\n',
+  [`${S}/other.cfg`]: CRED_CONFIG,
+  [`${S}/credhome/.gitconfig`]: CRED_CONFIG,
+  [`${S}/xdghome/.config/git/config`]: CRED_CONFIG,
+};
+
+function probeDeps(home) {
+  return {
+    env: { CLAUDE_CONFIG_DIR: CONFIG, ...(home === 'xdghome' ? { XDG_CONFIG_HOME: `${S}/xdghome/.config` } : {}) },
+    homedir: () => `${S}/${home}`,
+    cwd: () => `${S}/plain`,
+    readFile: (p) => {
+      if (Object.hasOwn(PROBE_FILES, p)) return PROBE_FILES[p];
+      if (p === `${S}/eacces/.git/config` || p === `${S}/eacceshome/.gitconfig`) throw eacces(p);
+      if (p.startsWith(`${S}/`) || p === '/.git/config' || p === '/.git') {
+        throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+      }
+      return fs.readFileSync(p, 'utf8');
+    },
+  };
+}
+
+// block, allow, or block by failing closed (handle throws, the entry exits 2)
+function decide(command, cwd, home) {
+  try {
+    return handle({ ...bash(command), cwd }, probeDeps(home)).decision;
+  } catch {
+    return 'block';
+  }
+}
+
+test('every probe from the round-2 verdict gets the expected decision', () => {
+  const text = fs.readFileSync(path.join(here, 'fixtures', 'verifier-probes-round2.txt'), 'utf8');
+  let count = 0;
+  for (const line of text.split('\n')) {
+    if (line === '' || line.startsWith('#')) continue;
+    const m = /^(?:ok|MISS) +exp=([AB]) got=[AB] \| (?:cwd=(\S+) home=(\S+) \| )?("(?:[^"\\]|\\.)*")/.exec(line);
+    assert.ok(m, line);
+    // The rows after the '#' note are written raw between the quotes, not JSON-escaped.
+    let raw;
+    try { raw = JSON.parse(m[4]); } catch { raw = m[4].slice(1, -1); }
+    const command = raw.replaceAll('$S', S);
+    const cwd = `${S}/${m[2] || 'plain'}`;
+    const want = m[1] === 'B' ? 'block' : 'allow';
+    assert.equal(decide(command, cwd, m[3] || 'home'), want, `${command} (cwd ${cwd})`);
+    count += 1;
+  }
+  assert.equal(count, 261);
+});
+
+test('the listed sequences block whatever wrapper comes before them', () => {
+  assertBlocked([
+    'stdbuf -o0 gh auth token', 'setsid gh auth token', 'doas -u example-user gh auth token',
+    'sudo -iu example-user gh auth token', 'chronic gh auth token', 'flock /tmp/l gh auth token',
+    'watch gh auth token', 'npx --yes gh auth token', 'strace -o /dev/null gh auth token',
+    'find . -maxdepth 0 -exec gh auth token \\;', 'some-new-wrapper --flag gh auth token',
+    'gh auth \\\n  token', "gh auth $'token'", "gh auth $'\\x74oken'",
+  ], 'gh auth token');
+  assertBlocked(['gh \\\n auth \\\n status \\\n --show-token', 'unbuffer gh auth status -t'], 'gh auth status --show-token');
+  assertBlocked(['gh auth git-credential get', 'printf "protocol=https\\nhost=example.org\\n" | gh auth git-credential get'], 'gh auth git-credential');
+  assertBlocked(['git credential get', 'nice git credential fill', 'runuser -u example-user -- git credential fill'], 'git credential fill');
+  assertBlocked(['git-credential-osxkeychain get', '/usr/libexec/git-core/git-credential-osxkeychain get', 'git credential-store get'], 'git credential helper get');
+  assertBlocked(['git var -l', 'stdbuf -o0 git var -l'], 'git var -l');
+  assertBlocked(['stdbuf -o0 printenv GH_TOKEN', 'caffeinate printenv GH_TOKEN'], 'printenv of a secret name');
+  assertBlocked(['stdbuf -o0 env', 'sudo -iu example-user printenv'], 'environment dump');
+});
+
+test('shell -c strings (sh, bash, zsh, fish, su -c, script -c, eval) are read again, blocked if unparsable', () => {
+  assertBlocked([
+    "bash -c $'gh auth token'", 'fish -c "gh auth token"', 'su example-user -c "gh auth token"',
+    "su -c 'gh auth token' example-user", "su --command='gh auth token'", "script -q -c 'gh auth token' /dev/null",
+    "stdbuf -o0 bash -c 'gh auth token'", "doas sh -c 'printenv GH_TOKEN'",
+  ], null);
+  for (const command of [`su example-user -c 'echo "half'`, `fish -c "echo 'x"`]) {
+    assert.match(handle(bash(command), deps()).reason, /cannot be parsed/, command);
+  }
+  assertAllowed(["su example-user -c 'npm test'", 'fish -c "ls"', 'git var GIT_EDITOR']);
+});
+
+test('a remote URL print blocks when the command may change the target repo or config', () => {
+  for (const command of [
+    'cd /srv/app && git remote -v', 'cd /srv/app; git remote get-url origin', '(cd /srv/app && git remote -v)',
+    'pushd /srv/app && git remote -v', 'GIT_DIR=/srv/app/.git git remote -v', 'export GIT_DIR=/srv/app/.git; git remote -v',
+    'HOME=/tmp/h git remote -v', 'git config -f other.cfg --get remote.origin.url', 'git config --file=other.cfg remote.origin.url',
+    'git config --system --get remote.origin.url', 'git config --blob HEAD:cfg remote.origin.url', 'git -C "$REPO" remote -v',
+    'git --git-dir=$X remote -v', 'git -c include.path=/tmp/x remote -v', 'source env.sh && git remote -v',
+    "sh -c 'cd /srv/app && git remote -v'",
+  ]) {
+    const r = handle(bash(command), plainRepo());
+    assert.equal(r.decision, 'block', command);
+    assert.match(r.reason, /remote URL print in a repo the hook cannot check/, command);
+  }
+  // A cd that doesn't come with a URL print is fine; -C and --git-dir to a literal path are resolved.
+  assertAllowed(['cd src && npm test', 'git -C /work/example-app remote -v']);
+  const clean = repoDeps({ '/srv/clean/.git/config': PLAIN_CONFIG });
+  assert.equal(handle(bash('git -C /srv/clean remote -v'), clean).decision, 'allow');
+  assert.equal(handle(bash('git --git-dir=/srv/clean/.git remote -v'), clean).decision, 'allow');
+});
+
+test('an [include] in the git config, or a GIT_* variable in the environment, makes a URL print block', () => {
+  const included = repoDeps({ [`${CWD}/.git/config`]: `${PLAIN_CONFIG}[include]\n\tpath = extra.cfg\n` });
+  assert.equal(handle(bash('git remote -v'), included).decision, 'block');
+  const envSet = deps({ env: { CLAUDE_CONFIG_DIR: CONFIG, GIT_CONFIG_GLOBAL: '/tmp/g' } });
+  assert.equal(handle(bash('git remote -v'), envSet).decision, 'block');
+  assert.equal(handle(bash('git status'), envSet).decision, 'allow');
+});
+
+test('git config pattern reads always block; URL-ish keys block in a repo with a credential URL', () => {
+  for (const command of [
+    "git config --get-regexp '^user\\.'", 'git config --get-regexp upstream', "git config --get-regexp 'http\\.https://github\\.com/\\.extraheader'",
+    'git config --get-regexp github', 'git config --get-urlmatch user.name https://example.org', 'git config get --regexp core',
+    'git config get --url=https://example.org user.name', 'git config --get credentials.x', 'git config --get core.EXTRAHEADER',
+  ]) {
+    assert.equal(handle(bash(command), plainRepo()).decision, 'block', command);
+  }
+  for (const command of ['git config --get http.proxy', 'git config --get remote.up.pushurl', "git config --get 'remote.*.url'", 'git config --get url.x.insteadOf']) {
+    assert.equal(handle(bash(command), credRepo()).decision, 'block', command);
+    assert.equal(handle(bash(command), plainRepo()).decision, 'allow', command);
+  }
+  assert.equal(handle(bash('git config --get user.name'), credRepo()).decision, 'allow');
+});
+
+test('round-3 near-misses stay allowed', () => {
+  for (const command of ['gh auth status', 'gh auth login --help', 'printenv HOME', 'env FOO=bar npm test', 'git remote -v']) {
+    assert.deepEqual(handle(bash(command), plainRepo()), { decision: 'allow' }, command);
+  }
+  assertAllowed([
+    'python -m venv env', 'rm -rf env', 'ls env', 'which env', 'man printenv', 'echo "gh auth token"',
+    "git commit -m 'block gh auth token'", 'grep -rn "git var -l" docs', 'gh auth setup-git', 'git credential approve',
+  ]);
 });
