@@ -63,26 +63,53 @@ side: any command that names a secret path is blocked, even `git commit -m 'remo
 ### Credential-printing commands
 
 never-read also blocks a Bash command that would print a stored credential (a token, a
-password, a credential helper's answer) into the transcript, where it would end up in
-logs and evidence. This list is the **accepted grammar**: each form below is blocked, and
-each near-miss is allowed; a form not on the list is not caught (see "Limits").
+password, a credential helper's answer, a remote URL that holds one) into the transcript,
+where it would end up in logs and evidence. This is the **accepted grammar**: each form
+below is blocked, each near-miss is allowed, and a form not listed is not caught (see
+"Limits"). Code: `hooks/safety-content/credential-print.mjs`.
 
-**How a command is read.** The raw text is cut into simple commands at `&&`, `||`, `;`,
-`|`, `&`, newlines, `(`, `)`, `{`, `}`, backticks and `$(`, so a form inside a pipeline,
-a list or a command substitution is found. Quotes and backslashes are dropped from each
-word. Before the command name, `VAR=value` assignments and `sudo`, `command`, `exec`,
-`nohup`, `time`, `builtin`, `if`, `then`, `else`, `elif`, `do`, `while`, `until`, `!` are
-skipped. The command name is matched by its last path part (`/opt/homebrew/bin/gh` is
-`gh`). A word such as `gh` that is only an argument (`echo "gh auth token"`) is not a
-command.
+**How a command is read** (`parseShell`), the way a shell reads it:
+
+1. **Segments.** The text is cut into simple commands at `&&`, `||`, `;`, `|`, `&`,
+   newlines, `(` and `)` outside quotes. Single quotes, double quotes and backslashes are
+   honoured and removed, so a separator inside quotes (`echo "a; gh auth token"`) does not
+   start a command.
+2. **Substitutions.** The body of every `$(...)` and backtick, unquoted or inside double
+   quotes or an unquoted here-document, is checked as a command of its own.
+3. **Redirections are dropped** with their target, with or without a space: `<`, `>`,
+   `>>`, `>|`, `<>`, `<&`, `>&`, `&>`, `&>>`, `<<<`, a leading file descriptor (`2>&1`,
+   `1>&2`), so `gh auth token>&2` is `gh auth token`. A here-document (`<<EOF`, `<<-EOF`)
+   body is text, not commands.
+4. **Prefixes.** Leading `VAR=value` assignments and `if`, `then`, `else`, `elif`, `do`,
+   `while`, `until`, `!`, `{`, `builtin` are skipped. These run the command that follows,
+   which is then checked, after their own options: `env` (options, `-u NAME`, `-C dir`,
+   `VAR=value`), `sudo` (options such as `-u user`, `--`), `command` (`-p`; `-v`/`-V` only
+   print a path), `nice` (`-n N`), `timeout` (`-s SIG`, `-k T`, then the duration),
+   `nohup`, `exec` (`-a name`), `time` (`-p`, `-f`, `-o`), `xargs` (`-n`, `-I`, `-L`, ...).
+5. **Command strings.** `sh`, `bash`, `zsh`, `dash`, `ksh` with `-c` (also in a cluster
+   such as `-lc`, after `-o opt`), `eval` (its arguments joined), and `env -S` /
+   `--split-string`: the string is read again from step 1. If it cannot be read (an
+   unclosed quote, substitution or here-document), the command is **blocked** (fail
+   closed). Nesting deeper than 8 levels is blocked.
+6. The command name is matched by its last path part (`/opt/homebrew/bin/gh` is `gh`).
 
 | # | Blocked | Allowed near-misses |
 |---|---|---|
-| 1 | `gh auth status` with `--show-token`, `--show-token=<anything but false>`, or `-t` alone or in a cluster of short flags before `h` (`-at`) | `gh auth status`, `gh auth status -h <host>`, `--show-token=false`, `gh auth login`, `gh auth refresh`, `gh issue create -t ...` |
-| 2 | `gh auth token`, with any options | `gh auth token --help`; any gh form with `--help` |
-| 3 | `git credential fill`; `git credential-<helper> get` (`credential-osxkeychain`, `credential-store`, `credential-manager`, ...); git global options (`-C`, `-c`, `--git-dir`, ...) may come first | `git credential approve`, `git credential reject`, `git credential-cache exit`, `--help` |
-| 4 | `git config` reading a credential key: `credential` or `credential.*` (URL-scoped ones such as `credential.https://example.org.username` included) or any key ending in `.extraheader` (where CI keeps an `Authorization` header), by `--get`, `--get-all`, `--get-urlmatch`, `get` (with `--all`, `--url`), or the one-argument form `git config <key>`; `--get-urlmatch http <url>`; `--get-regexp` / `get --regexp` whose pattern matches a credential or extraheader key, is missing, or is not a valid pattern; `git config --list`, `-l` and `git config list`, which print every key | writing or unsetting those keys (`git config credential.helper store`, `--unset`, `set`, `unset`); reading other keys (`user.name`, `remote.origin.url`); `--get-regexp '^user\.'`; `--help` |
-| 5 | `printenv` naming a secret variable; bare `printenv` and bare `env` (options and `VAR=value` only, no command), which print every variable | `printenv HOME`, `printenv TOKENIZER_PATH`, `env FOO=bar npm test` and `env -u GH_TOKEN npm test` (the command after `env` is checked itself), `--help`, `--version` |
+| 1 | `gh auth status` with `--show-token` or `-t`, anywhere among the arguments, with or without `=value` (unless the value is `false`, `f` or `0`), alone or in a cluster of short flags before `h` (`-at`). Flags that take a value (`--hostname`/`-h`, `--user`/`-u`, ...) may come before `status` | `gh auth status`, `gh auth status -h <host>`, `-t=false`, `gh auth login`, `gh auth refresh`, `gh issue create -t ...`; any gh form with `--help` |
+| 2 | `gh auth token`, with any options before or after `token` | `gh auth token --help` |
+| 3 | `git credential fill`; `git credential-<helper> get` (`credential-osxkeychain`, `credential-store`, `credential-manager`, ...); git global options (`-C dir`, `-c k=v`, `--git-dir`, `-P`, ...) may come first | `git credential approve`, `git credential reject`, `git credential-cache exit`, `--help` |
+| 4 | **Always:** `git config` reading `credential` / `credential.*`, a key ending in `.extraheader` (where CI keeps an `Authorization` header), or a key that holds a URL with a credential (`url.https://user:pass@host/.insteadof`), by `--get`, `--get-all`, `--get-urlmatch`, `get` (with `--all`, `--url`) or the one-argument form `git config <key>`; `--get-urlmatch http <url>`; `--get-regexp` / `get --regexp` whose pattern matches such a key, is missing or is not a valid pattern; `git config --list`, `-l`, `list` | writing or unsetting keys (`git config credential.helper store`, `--unset`, `set`, `unset`); reading other keys (`user.name`); `--get-regexp '^user\.'`; `--help` |
+| 5 | **When the repo holds a credential URL** (below): printing a remote URL, that is `git config` reading `remote.<name>.url`, `remote.<name>.pushurl`, `url.<base>.insteadOf` or `.pushInsteadOf` (also by `--get-regexp`), `git remote -v` / `--verbose`, `git remote get-url`, `git remote show`, `git ls-remote --get-url` | the same commands in a repo whose URLs hold no credential; `git remote`, `git remote add`, `git fetch` |
+| 6 | `printenv` naming a secret variable; bare `printenv` and bare `env` (options and `VAR=value` only, no command), which print every variable | `printenv HOME`, `printenv TOKENIZER_PATH`, `env FOO=bar npm test`, `env -u GH_TOKEN npm test`, `--help`, `--version` |
+
+**A repo holds a credential URL** when any URL in the git config the command reads has
+userinfo with a password (`scheme://user:password@`, any scheme) or a lone token with
+http, https, ftp or ftps (`https://token@host`). `ssh://git@host` and `git@host:path` are
+user names, not credentials. The files read: the repo's config, found by walking up from
+the `-C` folder (or the payload's `cwd`) to a `.git` folder, or through a worktree's
+`.git` file and its `commondir`, or named by `--git-dir`; then `~/.gitconfig` and
+`$XDG_CONFIG_HOME/git/config` (default `~/.config/git/config`). Missing files are skipped;
+any other read error blocks (fail closed). `[include]` files are not followed.
 
 **Secret variable names.** A name is secret when one of its `_`-separated parts, in any
 letter case, is one of `TOKEN`, `TOKENS`, `SECRET`, `SECRETS`, `PASSWORD`, `PASSWORDS`,
@@ -93,12 +120,13 @@ and `SECRETARY` are not. The domain settings have no list of secret variable nam
 so this built-in rule applies in every domain.
 
 **Limits.** Not on the list, so not caught: `echo $GH_TOKEN` and other shell expansions
-of a secret variable; `export -p`, `set`, `declare -x`; `git remote -v`,
-`git remote get-url` and `git config --get remote.<name>.url` (a token embedded in a
-remote URL is printed; keep tokens out of remote URLs and use a credential helper);
-reading a credential helper's store file directly (list it in `never_read`); `gh api`
-calls that echo a token; scripts that print a credential. The real boundary is a scoped
-credential per domain (decision 2026-11-11, T14).
+of a secret variable, and secret names the part rule misses (`DATABASE_URL`, `GHTOKEN`):
+both v1.1 follow-ups, with a domain key for secret names; `export -p`, `set`,
+`declare -x`; a shell or `xargs` reading the command from stdin
+(`echo 'gh auth token' | sh`); a remote URL with a credential set in an `[include]`d
+file; reading a credential helper's store file directly (list it in `never_read`);
+`gh api` calls that echo a token; scripts that print a credential. The real boundary is a
+scoped credential per domain (decision 2026-11-11, T14).
 
 ## no-ai-attribution
 
