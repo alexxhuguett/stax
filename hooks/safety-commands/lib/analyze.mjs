@@ -16,6 +16,18 @@ export class Unknown extends Error {
   }
 }
 
+/**
+ * A command whose real text is only known at run time (eval of a variable, xargs into
+ * git, a variable as the command, a shell reading unseen code, ...). always-stop asks;
+ * repo-limits blocks, because git or gh could run behind it with any target.
+ */
+export class Indirect extends Unknown {
+  constructor(reason) {
+    super(reason);
+    this.name = 'Indirect';
+  }
+}
+
 const isUnknown = (w) => Boolean(w && (w.unknown || w.glob));
 
 // ---- Fixed lists (the README names each one) ----
@@ -39,6 +51,10 @@ const GIT_ALLOWED = new Set([
   'show-ref', 'sparse-checkout', 'stash', 'status', 'stripspace', 'update-index', 'var', 'verify-commit',
   'verify-tag', 'version', 'whatchanged', 'worktree', 'write-tree',
 ]);
+
+// git subcommands with their own rules below (local unless listed in GIT_NETWORK).
+const GIT_HANDLED = new Set(['push', 'branch', 'tag', 'reset', 'rebase', 'commit', 'merge', 'pull', 'checkout', 'switch',
+  'fetch', 'ls-remote', 'clone', 'remote', 'reflog', 'symbolic-ref', 'update-ref', 'filter-branch', 'filter-repo', 'replace']);
 
 // git global options that take no value and change nothing we check.
 const GIT_GLOBAL_FLAGS = new Set([
@@ -223,7 +239,7 @@ function runCommands(commands, st) {
     } catch (err) {
       if (err instanceof Unknown) {
         st.asks.push(err.reason);
-        st.targets.push({ kind: 'unknown', reason: err.reason });
+        st.targets.push({ kind: err instanceof Indirect ? 'unproven' : 'unknown', reason: err.reason });
       } else if (err instanceof ShellParseError) {
         st.asks.push(`part of the command can't be read: ${err.reason}`);
         st.targets.push({ kind: 'unknown', reason: err.reason });
@@ -244,7 +260,7 @@ function runCommand(c, st, pipedFrom) {
   // Strip wrappers such as sudo, env, nohup, timeout, xargs.
   for (let guard = 0; guard < 10 && words.length; guard += 1) {
     const w = words[0];
-    if (isUnknown(w)) throw new Unknown('the command name is only known when the shell runs it');
+    if (isUnknown(w)) throw new Indirect('the command name is only known when the shell runs it');
     const name = path.basename(w.text);
     if (!WRAPPERS.has(name)) break;
     if (name === 'command' && words[1] && !isUnknown(words[1]) && /^-[vV]$/.test(words[1].text)) return; // lookup only
@@ -252,7 +268,7 @@ function runCommand(c, st, pipedFrom) {
     let k = 1;
     while (k < words.length) {
       const t = words[k];
-      if (isUnknown(t)) throw new Unknown(`"${name}" has an argument only known when the shell runs it`);
+      if (isUnknown(t)) throw new Indirect(`"${name}" has an argument only known when the shell runs it`);
       if (name === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) {
         const eq = t.text.indexOf('=');
         env[t.text.slice(0, eq)] = { text: t.text.slice(eq + 1), unknown: false };
@@ -260,7 +276,7 @@ function runCommand(c, st, pipedFrom) {
         continue;
       }
       if (name === 'env' && (t.text === '-C' || t.text.startsWith('--chdir') || t.text === '-S' || t.text.startsWith('--split-string'))) {
-        throw new Unknown('"env" with -C or -S changes how the command runs in a way this hook does not follow');
+        throw new Indirect('"env" with -C or -S changes how the command runs in a way this hook does not follow');
       }
       if (name === 'timeout' && k === firstNonOption(words, 1) && /^[0-9.]+[smhd]?$/.test(t.text)) { k += 1; break; }
       if (t.text.startsWith('-')) {
@@ -277,16 +293,17 @@ function runCommand(c, st, pipedFrom) {
   }
   if (words.length === 0) return;
   const head = words[0];
-  if (isUnknown(head)) throw new Unknown('the command name is only known when the shell runs it');
+  if (isUnknown(head)) throw new Indirect('the command name is only known when the shell runs it');
   const name = path.basename(head.text);
 
   for (const [k] of Object.entries(env)) {
     if (GIT_REDIRECT_ENV.test(k) && (name === 'git' || name === 'gh')) {
-      throw new Unknown(`${k} points git at another repository or config, which this hook does not follow`);
+      throw new Indirect(`${k} points git at another repository or config, which this hook does not follow`);
     }
   }
 
   if (argsUnknown && isSensitive(name, st)) {
+    if (['git', 'gh', 'eval', 'env', 'xargs', 'sudo', ...SHELLS].includes(name)) throw new Indirect(`"xargs ${name}" takes arguments only known when it runs`);
     throw new Unknown(`"xargs ${name}" takes arguments only known when it runs`);
   }
 
@@ -301,8 +318,10 @@ function runCommand(c, st, pipedFrom) {
     case 'export':
       for (const w of words.slice(1)) {
         if (isUnknown(w)) {
-          if (w.text.startsWith('GH_REPO=')) st.ghRepo = { text: '', unknown: true };
-          else st.gitRedirect = true;
+          // The name is known when the text before the value is (PATH=$PATH:x).
+          const named = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(w.text);
+          if (named && named[1] === 'GH_REPO') st.ghRepo = { text: '', unknown: true };
+          else if (!named || GIT_REDIRECT_ENV.test(named[1])) st.gitRedirect = true;
           continue;
         }
         const m = /^([A-Za-z_][A-Za-z0-9_]*)=?(.*)$/.exec(w.text);
@@ -311,14 +330,18 @@ function runCommand(c, st, pipedFrom) {
         if (m[1] === 'GH_REPO') st.ghRepo = { text: m[2], unknown: false };
       }
       return;
-    case 'eval':
-      throw new Unknown('"eval" runs text this hook can\'t check');
+    case 'eval': {
+      // eval of literal words runs that text: check it like `sh -c`. Either way, always-stop asks.
+      if (words.slice(1).some(isUnknown)) throw new Indirect('"eval" runs text only known when the shell runs it');
+      runNested(words.slice(1).map((w) => w.text).join(' '), st, 'eval');
+      throw new Unknown('"eval" runs text built from its arguments');
+    }
     case 'git':
-      if (st.gitRedirect) throw new Unknown('an exported GIT_* variable points git elsewhere, which this hook does not follow');
-      gitCommand(words, st);
+      if (st.gitRedirect) throw new Indirect('an exported GIT_* variable points git elsewhere, which this hook does not follow');
+      networkGuard(st, (holder) => gitCommand(words, st, holder));
       return;
     case 'gh':
-      ghCommand(words, env, st);
+      networkGuard(st, (holder) => ghCommand(words, env, st, holder));
       return;
     default:
       break;
@@ -339,20 +362,50 @@ function shellCommand(name, words, c, st, pipedFrom) {
   if (shape.info) return;
   if (shape.inline !== null) {
     const script = words[shape.inline];
-    if (!script || isUnknown(script)) throw new Unknown(`"${name} -c" runs text only known when the shell runs it`);
-    runCommands(parseShell(script.text).commands, st);
+    if (!script || isUnknown(script)) throw new Indirect(`"${name} -c" runs text only known when the shell runs it`);
+    runNested(script.text, st, `${name} -c`);
     return;
   }
   if (shape.script !== null) return; // a script file: only its path is checked (deploy commands)
-  if (c.stdinUnknown) throw new Unknown(`"${name}" runs commands from stdin that are only known when the shell runs it`);
-  if (c.stdin) { runCommands(parseShell(c.stdin).commands, st); return; }
+  if (c.stdinUnknown) throw new Indirect(`"${name}" runs commands from stdin that are only known when the shell runs it`);
+  if (c.stdin) { runNested(c.stdin, st, name); return; }
   if (c.redirects.some((r) => r.op === '<' || r.op === '<>')) {
-    throw new Unknown(`"${name}" runs commands from a file on stdin, which this hook can't read`);
+    throw new Indirect(`"${name}" runs commands from a file on stdin, which this hook can't read`);
   }
   if (pipedFrom) {
     const text = literalOutput(pipedFrom);
-    if (text === null) throw new Unknown(`"${name}" runs commands it reads from stdin (a pipe), which this hook can't read`);
-    runCommands(parseShell(text).commands, st);
+    if (text === null) throw new Indirect(`"${name}" runs commands it reads from stdin (a pipe), which this hook can't read`);
+    runNested(text, st, name);
+  }
+}
+
+// Run text that a shell or eval will execute. If it can't be parsed, apply the same rule
+// as for a top-level command: it is indirect when git or gh could reach a remote in it.
+function runNested(text, st, what) {
+  let parsed;
+  try {
+    parsed = parseShell(text);
+  } catch (err) {
+    if (!(err instanceof ShellParseError)) throw err;
+    // Text run by a shell or eval that can't be read: blocked by repo limits whenever
+    // git or gh could run in it, since nothing here can resolve its targets later.
+    if (/(^|[^A-Za-z0-9_.-])(git|gh)(?=$|[\s;&|(){}<>])/.test(normalizeRaw(text)) || /[$\x60]/.test(text)) {
+      throw new Indirect(`"${what}" runs text this hook can't read (${err.reason})`);
+    }
+    throw err;
+  }
+  runCommands(parsed.commands, st);
+}
+
+// Run a git or gh analysis. A value only known at run time inside a command that can
+// reach a remote makes its target unprovable.
+function networkGuard(st, fn) {
+  const holder = { network: true };
+  try {
+    fn(holder);
+  } catch (err) {
+    if (err instanceof Unknown && !(err instanceof Indirect) && holder.network) throw new Indirect(err.reason);
+    throw err;
   }
 }
 
@@ -575,7 +628,10 @@ function val(w, what) {
 
 // ---- git ----
 
-function gitCommand(words, st) {
+// git subcommands that talk to a remote; their target must be proven.
+const GIT_NETWORK = new Set(['push', 'fetch', 'pull', 'clone', 'ls-remote', 'submodule', 'request-pull']);
+
+function gitCommand(words, st, holder = { network: true }) {
   let dir = needCwd(st, 'git');
   let k = 1;
   for (; k < words.length; k += 1) {
@@ -603,6 +659,8 @@ function gitCommand(words, st) {
   if (k >= words.length) return;
   const sub = val(words[k], 'the git subcommand');
   const args = words.slice(k + 1);
+  holder.network = GIT_NETWORK.has(sub) || !(GIT_ALLOWED.has(sub) || GIT_HANDLED.has(sub)) ||
+    (sub === 'remote' && args.length > 0) || (sub === 'archive' && args.some((w) => isUnknown(w) || w.text.startsWith('--remote')));
   const g = { dir, st, sub };
 
   // Any argument that is a hosted repo URL is a repo-limits target.
@@ -635,7 +693,7 @@ function gitCommand(words, st) {
       return;
     default:
       if (GIT_ALLOWED.has(sub)) return;
-      st.asks.push(`"git ${sub}" is not a git command this hook knows (it may be an alias)`);
+      throw new Indirect(`"git ${sub}" is not a git command this hook knows (it may be an alias that reaches a remote)`);
   }
 }
 
@@ -980,7 +1038,13 @@ function gitSymbolicRef(args, g) {
 
 // ---- gh ----
 
-function ghCommand(words, env, st) {
+// gh command groups that touch no repository.
+const GH_NO_REPO = new Set(['auth', 'config', 'alias', 'extension', 'status', 'search', 'help', 'version', 'completion',
+  'gist', 'ssh-key', 'gpg-key', 'org']);
+// gh api endpoints that touch no repository.
+const GH_API_NO_REPO = /^(user|user\/.*|rate_limit|meta|zen|octocat|emojis|gitignore\/templates.*|licenses.*)$/;
+
+function ghCommand(words, env, st, holder = { network: true }) {
   const args = words.slice(1);
   let repo = null;
   const rest = [];
@@ -995,7 +1059,8 @@ function ghCommand(words, env, st) {
   if (!repo && st.ghRepo) repo = st.ghRepo;
   if (rest.length === 0) return;
   const group = val(rest[0], 'the gh command');
-  if (['--version', '--help', '-h', 'version', 'help'].includes(group)) return;
+  if (['--version', '--help', '-h', 'version', 'help'].includes(group)) { holder.network = false; return; }
+  holder.network = !GH_NO_REPO.has(group);
   let sub = null;
   let after = [];
   if (group === 'api') {
@@ -1017,7 +1082,11 @@ function ghCommand(words, env, st) {
   if (repoText) st.targets.push({ kind: 'gh-slug', text: repoText, source: `gh ${group} -R` });
   if (group === 'repo') ghRepoTargets(sub, after, repoText, st);
   else if (group === 'api') ghApiTargets(sub, after, repoText, st);
-  else if (GH_REPO_SCOPED.has(group) && !repoText) st.targets.push({ kind: 'gh-default', dir: needCwd(st, `gh ${group}`), source: `gh ${group}` });
+  else if (GH_REPO_SCOPED.has(group)) {
+    if (!repoText) st.targets.push({ kind: 'gh-default', dir: needCwd(st, `gh ${group}`), source: `gh ${group}` });
+  } else if (!GH_NO_REPO.has(group) && !repoText) {
+    throw new Indirect(`"gh ${group}" is not a gh command whose repository this hook can work out (it may be an extension or alias)`);
+  }
 
   // Always-stop.
   if (group === 'api') { ghApiAsk(sub, after, st); return; }
@@ -1065,14 +1134,13 @@ function ghApiTargets(endpointText, after, repoText, st) {
   }
   m = /^(?:orgs|users)\/([^/?#]+)/.exec(e);
   if (m && !/^\{/.test(m[1])) { st.targets.push({ kind: 'owner', owner: m[1], source: 'gh api' }); return; }
-  if (e === 'graphql') {
-    const p = parseOpts(after, 'gh api', { valued: GH_API_VALUED, lenient: true });
-    for (const o of p.get('-f', '-F', '--field', '--raw-field')) {
-      if (!o.value || isUnknown(o.value)) continue;
-      for (const mm of o.value.text.matchAll(/\bowner\s*:\s*\\?"([^"\\]+)\\?"/g)) st.targets.push({ kind: 'owner', owner: mm[1], source: 'gh api graphql' });
-      const kv = /^owner=(.+)$/.exec(o.value.text);
-      if (kv) st.targets.push({ kind: 'owner', owner: kv[1], source: 'gh api graphql' });
-    }
+  // Any other endpoint (graphql included) can reach any repository: its target can't be
+  // proven. Only repo limits acts on this (it blocks); always-stop judges the method.
+  if (!GH_API_NO_REPO.test(e.replace(/[?#].*$/, ''))) {
+    st.targets.push({
+      kind: 'unproven',
+      reason: `"gh api ${endpointText}" can reach any repository, so its target can't be proven; use a repos/OWNER/REPO, orgs/OWNER or users/OWNER endpoint`,
+    });
   }
 }
 
@@ -1210,6 +1278,100 @@ export function parseRemote(text) {
   return { host, owner: parts[0], repo: parts[1].replace(/\.git$/, '') };
 }
 
+// ---- Unparsable commands (repo limits) ----
+
+// git subcommands that never talk to a remote.
+const GIT_LOCAL = new Set([...GIT_ALLOWED, 'branch', 'tag', 'reset', 'rebase', 'commit', 'merge', 'checkout', 'switch',
+  'reflog', 'symbolic-ref'].filter((x) => !GIT_NETWORK.has(x) && !['remote', 'archive', 'bundle', 'ls-remote', 'clone', 'fetch'].includes(x)));
+const INDIRECT_WORDS_RE = /(^|[^A-Za-z0-9_.-])(eval|xargs|parallel|sh|bash|zsh|dash|ksh|env|source|exec)(?=$|[^A-Za-z0-9_-])/;
+
+/** Quotes, backslashes and line continuations removed: what the shell would join. */
+export function normalizeRaw(text) {
+  return text.replace(/\\\r?\n/g, '').replace(/['"\\]/g, '');
+}
+
+/**
+ * Targets of a command the shell reader can't parse. Every git or gh in it that can
+ * reach a remote must have a provable target, or the result is `unproven`:
+ * - unproven when the text has a `$` or backtick, a word that runs other text (eval,
+ *   xargs, a shell, env, source, exec), or something that moves git elsewhere (cd,
+ *   pushd, popd, -C, --git-dir, --work-tree, GIT_*) next to a network git or gh;
+ * - a git push/fetch/pull/ls-remote with a literal URL is covered by the raw-text scan;
+ *   with a remote name, or none, it targets that remote (or the default one) of the
+ *   repository in the session folder, read from its config;
+ * - git clone needs a literal URL; any other network git (remote, submodule, an alias)
+ *   is unproven;
+ * - gh with -R, `gh repo <sub> OWNER/REPO` or a repos/OWNER/REPO endpoint is covered by
+ *   the scan; a repo-scoped group or repos/{owner}/{repo} targets the session folder's
+ *   repository; a group with no repository is fine; anything else is unproven.
+ * Quotes, backslashes and line continuations are removed first, so `g"h"` and `\gh` are
+ * seen. Returns { targets, unproven: reason | null }.
+ */
+export function unparsableTargets(text, cwd) {
+  const targets = [];
+  const norm = normalizeRaw(text);
+  const re = /(^|[^A-Za-z0-9_.-])(git|gh)(?=$|[\s;&|(){}<>])/g;
+  const network = [];
+  for (const m of norm.matchAll(re)) {
+    const tokens = norm.slice(m.index + m[0].length).split(/[;&|(){}<>\n]/)[0].trim().split(/\s+/).filter(Boolean);
+    if (m[2] === 'gh') {
+      network.push({ tool: 'gh', tokens });
+      continue;
+    }
+    let k = 0;
+    while (k < tokens.length && tokens[k].startsWith('-')) k += tokens[k] === '-C' || tokens[k] === '-c' ? 2 : 1;
+    if (tokens[k] && GIT_LOCAL.has(tokens[k]) && k === 0) continue;
+    network.push({ tool: 'git', tokens });
+  }
+  const reason = (why) => ({ targets, unproven: `this command can't be fully read and ${why}, so git or gh could run in it with a target that can't be proven` });
+  // A value or command only known at run time, or a word that runs other text, could
+  // be git or gh itself, so these count even when no git or gh is visible.
+  if (/[$\x60]/.test(text)) return reason('it has a value or command only known at run time');
+  if (INDIRECT_WORDS_RE.test(norm)) return reason('it runs other text (eval, xargs, a shell, env, source or exec)');
+  if (network.length === 0) return { targets, unproven: null };
+  if (/(^|[^A-Za-z0-9_.-])(cd|pushd|popd)(?=$|[\s;&|(){}<>])|\s(-C|--git-dir|--work-tree)\b|\bGIT_[A-Z_]+=/.test(norm)) {
+    return reason('it changes the folder or repository git works in');
+  }
+  for (const { tool, tokens } of network) {
+    if (tool === 'git') {
+      if (tokens[0] && tokens[0].startsWith('-')) return reason(`"git ${tokens[0]}" options come before the subcommand`);
+      const sub = tokens[0];
+      const rest = tokens.slice(1);
+      if (rest.some((t) => looksLikeUrl(t))) continue; // the raw-text scan checks it
+      if (['push', 'fetch', 'pull', 'ls-remote'].includes(sub)) {
+        const push = sub === 'push';
+        if (rest.includes('--all') && sub !== 'push') { targets.push({ kind: 'all-remotes', dir: cwd, source: `git ${sub}` }); continue; }
+        const name = rest.find((t) => !t.startsWith('-') && !t.startsWith('+') && !t.includes(':'));
+        if (name && !rest.some((t) => /^--(repo|receive-pack|exec|upload-pack|push-option)$|^-o$/.test(t))) {
+          targets.push({ kind: 'remote', text: name, dir: cwd, push, source: `git ${sub}` });
+        } else if (!name) targets.push({ kind: 'default-remote', dir: cwd, push, source: `git ${sub}` });
+        else return reason(`"git ${sub}" has options this check does not follow`);
+        continue;
+      }
+      return reason(`"git ${sub || ''}" can reach a remote that this check can't work out`);
+    }
+    const group = tokens[0];
+    if (!group || ['help', 'version', '--version', '--help'].includes(group)) continue;
+    if (tokens.some((t) => t === '-R' || t === '--repo' || t.startsWith('--repo=') || /^-R./.test(t))) continue; // scanned
+    const sub = tokens.slice(1).find((t) => !t.startsWith('-'));
+    if (group === 'repo') {
+      if (sub === 'list') continue; // scanned when an owner is given; else the user's own repos
+      if (tokens.slice(2).some((t) => !t.startsWith('-') && t.includes('/'))) continue; // scanned
+      return reason(`"gh repo ${sub || ''}" does not name OWNER/REPO`);
+    }
+    if (group === 'api') {
+      const ep = (sub || '').replace(/^\/+/, '');
+      if (/^repos\/(\{owner\}|:owner)\//.test(ep)) { targets.push({ kind: 'gh-default', dir: cwd, source: 'gh api' }); continue; }
+      if (/^(repos|orgs|users)\//.test(ep) || GH_API_NO_REPO.test(ep)) continue; // scanned, or no repository
+      return reason(`"gh api ${ep}" can reach any repository`);
+    }
+    if (GH_REPO_SCOPED.has(group)) { targets.push({ kind: 'gh-default', dir: cwd, source: `gh ${group}` }); continue; }
+    if (GH_NO_REPO.has(group)) continue;
+    return reason(`"gh ${group}" is not a gh command whose repository this check can work out`);
+  }
+  return { targets, unproven: null };
+}
+
 // ---- Raw-text scan (repo limits) ----
 
 const CODE_HOST_RE = /(^|\.)(github|gitlab|bitbucket)\.|^git\./i;
@@ -1238,6 +1400,11 @@ function rawTokens(segment) {
  * `unchecked`.
  */
 export function scanRawTargets(command, unparsable) {
+  const norm = normalizeRaw(command);
+  return norm === command ? scanText(command, unparsable) : [...scanText(command, unparsable), ...scanText(norm, unparsable)];
+}
+
+function scanText(command, unparsable) {
   const out = [];
   const unchecked = (what) => out.push({
     kind: 'unchecked',

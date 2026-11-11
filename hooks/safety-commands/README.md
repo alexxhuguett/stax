@@ -6,7 +6,7 @@ by instruction, so that an agent can't talk its way past them.
 | Hook | File | Decision | Settings read |
 |---|---|---|---|
 | always-stop | `always-stop.mjs` | **ask** before always-stop actions | project settings: `branches.integration`, `branches.production`, `deploy.commands` |
-| repo limits | `repo-limits.mjs` | **block** git, gh and MCP actions on repos outside the domain | `domain.yml`: `allowed.orgs`, `allowed.repos` |
+| repo limits | `repo-limits.mjs` | **block** git, gh and MCP actions unless their target is proven to be on the domain's allowed list | `domain.yml`: `allowed.orgs`, `allowed.repos`; the repo's git config files (remotes) |
 
 - **Event:** `PreToolUse`. **Matcher:** `Bash|mcp__.*` (Bash and every MCP tool). Each hook
   allows any other tool without reading anything.
@@ -20,8 +20,11 @@ by instruction, so that an agent can't talk its way past them.
   settings file blocks with a reason that names the file and the fix. Both hooks export
   `handle(payload, deps)`, and every outside read goes through `deps`: `readFile`, `git`,
   `env`, `homedir`.
-- **Speed:** a few `git` calls with no network (`symbolic-ref`, `config --get`,
-  `remote get-url`), well under a second; asserted in `tests/safety-commands/runtime.test.mjs`.
+- **Speed:** a few local `git` calls (`rev-parse`, `symbolic-ref`, `config --get`) and file
+  reads, no network, well under a second. `tests/safety-commands/runtime.test.mjs` asserts
+  it in ways machine load can't break: each hook process uses under 1 s of CPU, `handle()`
+  uses under 250 ms of CPU and at most 10 git calls, and nothing hangs (15 s). The strict
+  wall-clock bound (1 s per process) applies with `STAX_PERF=1`.
 
 ## Where settings come from
 
@@ -36,15 +39,15 @@ dir is `$CLAUDE_CONFIG_DIR`, or else `~/.claude`.
   missing project settings block**, because the hook can't know the project's deploy
   commands. A project file that sets a domain-only key (`allowed`, `never_read`, ...)
   also blocks.
-- repo-limits reads `domain.yml` only when a command touches a hosted repo, so a
-  missing file blocks only those commands.
+- repo-limits reads `domain.yml` only when a command can reach a remote, so a missing
+  file blocks only those commands.
 
 ## Shell grammar (`lib/shell.mjs`)
 
 The reader accepts a strict subset of POSIX shell. **If any part of a command is outside
-it, the whole command is unparsable and always-stop asks.** repo-limits does not rely
-on this reader alone: it also scans the raw text for repo references (see "Repo limits
-grammar"), so an outside repo in an unparsable command is still blocked.
+it, the whole command is unparsable and always-stop asks.** repo-limits has its own rule
+for such commands: a network-capable git or gh in them must still have a provable target,
+or the command is blocked (see "Repo limits grammar").
 
 - **Separators:** `&&`, `||`, `;`, `|`, `|&`, `&` and newline split the command into simple
   commands. Each one is checked, so **if any part asks, the whole command asks; if any
@@ -182,57 +185,119 @@ and the next non-option word is the subcommand.
   `drop`, `purge`, `trash`, `merge`, `migrate`, `migration` or `rollback` asks. So does any
   input string that contains destructive SQL.
 
-## Repo limits grammar
+## Repo limits grammar: an allow-list
 
-A *target* is an owner/repo (or just an owner) on a code host. A target outside
-`allowed.orgs` (by owner) and `allowed.repos` (by `owner/repo`) blocks; both checks ignore
-case. The host is not checked. Local paths and `file://` URLs are not targets.
+**The rule:** a git or gh command that can reach a remote is allowed **only when the hook
+can prove that its target repository is on the allowed list**. A target outside the list
+blocks. **A target the hook can't prove also blocks, and never just asks**, because an
+ask could be approved. Everything else (local git, commands that aren't git or gh) is not
+repo-limits' concern.
 
-Targets come from two places, and both are always used:
+A *target* is an owner/repo, or just an owner, on a code host. It is on the list when its
+owner is in `allowed.orgs`, or `owner/repo` is in `allowed.repos`. Both checks ignore
+case, and the host is not checked. Local paths, `file://` URLs and the `.` remote are not
+targets.
 
-1. **The command grammar** (below), for commands the shell reader can parse.
-2. **A scan of the raw command text** (`scanRawTargets` in `lib/analyze.mjs`), parsed or
-   not, so that no shell form hides a repo:
-   - `ssh://`, `git://` and `git+ssh://` URLs, and `user@host:owner/repo` addresses;
-   - `http(s)` URLs on a code host (`github`, `gitlab`, `bitbucket`, `git.*`) or ending
-     in `.git` (`api.*` hosts by `repos/OWNER/REPO`, `orgs|users/OWNER`);
-   - in any part of the command that runs `gh`: `-R`/`--repo` values,
-     `gh repo <sub> OWNER/REPO`, `gh repo list OWNER`, `repos/OWNER/REPO` and
-     `orgs|users/OWNER`;
-   - `GH_REPO=...` anywhere.
+**Network-capable:**
+- git: `push`, `fetch`, `pull`, `clone`, `ls-remote`, `submodule`, `request-pull`,
+  `remote <sub>`, `archive --remote`, and any subcommand that is not a known local one (it
+  may be an alias).
+- gh: every command except those that touch no repository (`auth`, `config`, `alias`,
+  `extension`, `status`, `search`, `help`, `version`, `completion`, `gist`, `ssh-key`,
+  `gpg-key`, `org`).
 
-**A repo argument only known at run time blocks**, with a reason that asks for a literal
-repository. This covers a `$VAR`, `${...}`, `$(...)` or backtick in a remote position
-(`git push|fetch|pull|ls-remote|clone` remote, `git remote add|set-url` URL),
-`gh -R`/`--repo`/`GH_REPO`, `gh repo <sub>`, or a URL's owner. In a command the reader
-can't parse, a `$` or backtick anywhere in a `git push|fetch|pull|clone|ls-remote|remote|submodule`
-part also blocks.
+### Provable forms (accepted)
 
-- **git:** any argument that is a URL (`scheme://...` or `user@host:path`), after
-  `insteadOf` rewrites (`git ls-remote --get-url`). Also the remote of `push` (its push
-  URLs), `fetch`, `pull` and `ls-remote`; with no remote given, the branch's
-  `pushRemote`/`remote.pushDefault`/`remote`, or else `origin`. `fetch --all`,
-  `pull --all` and `remote update` check every remote. Also the source of `clone` and the
-  URL of `remote add`/`set-url`. A remote name that does not exist blocks.
-- **gh:** `-R`, `--repo` or `GH_REPO` (`OWNER/REPO`, `HOST/OWNER/REPO` or a URL); URL
-  arguments; the positional of `gh repo clone|view|fork|...` (a name without an owner
-  blocks) and the owner of `gh repo list OWNER`; for `gh api`, `repos/OWNER/REPO/...`,
-  `orgs/OWNER`, `users/OWNER` and graphql `owner` values. With no `-R`, repo-scoped
-  groups (`pr`, `issue`, `run`, `workflow`, `release`, `secret`, `variable`, `label`,
-  `cache`, `browse`, `ruleset`) and `repos/{owner}/{repo}` check the remote marked
-  `gh-resolved`, or else every remote.
-- **MCP:** an input with `owner` and `repo`, or a `repo`, `repository`, `full_name`,
-  `repo_full_name` or `repository_full_name` field shaped `OWNER/REPO`, or only `owner`.
-  Free text in MCP inputs is not scanned, so a link in a ticket body doesn't count.
+In a command the shell reader parses, where git or gh is the command word itself (after
+the wrappers in "Shell grammar"), and everything the grammar reads is literal:
+
+| Form | Target |
+|---|---|
+| A URL argument: `scheme://host/OWNER/REPO`, `user@host:OWNER/REPO` | that repository, after `url.<base>.insteadOf` (or `pushInsteadOf` for a push) |
+| `git push\|fetch\|pull\|ls-remote <name>` | every `remote.<name>.url`; for a push, every `pushurl` if any is set |
+| `git push\|fetch\|pull\|ls-remote` with no remote | the default remote: for a push, `branch.<b>.pushRemote`, then `remote.pushDefault`; then `branch.<b>.remote`; then `origin` |
+| `git fetch --all`, `git pull --all`, `git remote update` | every remote |
+| `git clone <URL>`, `git remote add\|set-url <name> <URL>` | that URL; a plain local folder is local |
+| `gh ... -R\|--repo OWNER/REPO` (or `HOST/OWNER/REPO`, a URL), `GH_REPO=...` | that repository |
+| `gh repo <sub> OWNER/REPO`, `gh repo list OWNER` | that repository, or that owner |
+| `gh api repos/OWNER/REPO/...`, `orgs/OWNER`, `users/OWNER` | that repository or owner |
+| `gh api repos/{owner}/{repo}/...`, and `pr`, `issue`, `run`, `workflow`, `release`, `secret`, `variable`, `label`, `cache`, `browse`, `ruleset` with no `-R` | the remote marked `gh-resolved`, or the repo it names, else every remote |
+| `gh api user`, `user/...`, `rate_limit`, `meta`, `zen`, `octocat`, `emojis`, `gitignore/templates`, `licenses` | no repository |
+| `eval` of literal words, `sh -c 'literal'`, a literal here-document or here-string into a shell, `echo literal \| sh` | the targets of that text, read with the same grammar |
+
+**Remotes are read from git's config files, never by running git.** git is only asked
+where the repository is (`git rev-parse --git-dir --git-common-dir`). The hook then reads,
+in git's order: `/etc/gitconfig`, the global config (`$GIT_CONFIG_GLOBAL`, else
+`$XDG_CONFIG_HOME/git/config` and `~/.gitconfig`), the repository's `config`, and the
+worktree's `config.worktree`. It follows every `include.path` and `includeIf.*.path`,
+whatever the condition. Reading a superset of the files can only make the check
+stricter. The branch comes from the worktree's `HEAD` file.
+
+In a command the reader **can't** parse, quotes, backslashes and line continuations are
+removed first, so `g"h"`, `\gh` and split words are seen. The command is then provable
+only when all of these hold:
+- it has no `$` or backtick;
+- it has no word that runs other text (`eval`, `xargs`, `parallel`, a shell, `env`,
+  `source`, `exec`);
+- if any git or gh in it is network-capable, it has nothing that moves git elsewhere
+  (`cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `GIT_*=`);
+- each network git is `push`, `fetch`, `pull` or `ls-remote` with a literal URL, a remote
+  name or no remote (resolved in the session folder as above), or `clone` with a literal
+  URL;
+- each gh has `-R`, `gh repo <sub> OWNER/REPO`, a provable `gh api` endpoint, a repo-scoped
+  group (the session folder's repository), or touches no repository.
+
+### Everything else network-capable blocks
+
+**Blocked:**
+- a variable, substitution or glob anywhere the grammar must read a repo, remote or option
+  of a network git or gh (`gh pr list -R $R`, `git push $REMOTE`, `git push origin $BRANCH`);
+- a command name only known at run time (`$GH repo clone ...`);
+- `eval` of anything not literal;
+- `xargs` into git, gh, eval, env, sudo, xargs or a shell;
+- `env -S` and `env -C`;
+- `GIT_DIR`, `GIT_WORK_TREE` or `GIT_CONFIG*` set or exported for git or gh;
+- a shell that runs code it reads from a pipe (other than `echo literal`), a file, or a
+  here-string with a variable;
+- a git alias or unknown subcommand;
+- a gh extension or unknown group;
+- a `gh api` endpoint other than those listed above (`graphql` included);
+- an unparsable command that fails the conditions above;
+- a remote name that the repository doesn't define;
+- a folder that is not in a repository when a remote must be resolved.
+
+**The block message says how to rewrite the command:** "run git/gh directly with a
+literal repository on the allowed list (no eval, variables or pipes into git/gh);
+allowed: example-org/*, partner-org/shared-config".
+
+### Also scanned, parsed or not
+
+On top of the grammar, the raw command text is scanned as typed and with quotes removed
+(`scanRawTargets` in `lib/analyze.mjs`). Every reference it finds must be on the list:
+- `ssh://`, `git://` and `git+ssh://` URLs, and `user@host:owner/repo` addresses;
+- `http(s)` URLs on a code host (`github`, `gitlab`, `bitbucket`, `git.*`) or ending in
+  `.git` (on `api.*` hosts, by `repos/OWNER/REPO` and `orgs|users/OWNER`);
+- in any part of the command that runs `gh`: `-R`/`--repo` values,
+  `gh repo <sub> OWNER/REPO`, `gh repo list OWNER`, `repos/OWNER/REPO` and
+  `orgs|users/OWNER`;
+- `GH_REPO=...` anywhere.
+
+A reference in the scan that contains a `$` or backtick blocks.
+
+### MCP tools
+
+An input with `owner` and `repo` fields, or a `repo`, `repository`, `full_name`,
+`repo_full_name` or `repository_full_name` field shaped `OWNER/REPO`, or only an `owner`
+field. Free text in MCP inputs is not scanned, so a link in a ticket body doesn't count.
 
 ## Known limits
 
 The raw-text scan is broad on purpose. A code-host URL that names an outside repo
 anywhere in a Bash command blocks, even inside a commit message or an `echo`. Use the
-`OWNER/REPO#N` form in such text.
+`OWNER/REPO#N` form in such text. Running a script file (`./x.sh`, `bash x.sh`) is
+allowed: the hook can't see the git or gh commands a script runs.
 
 These are guardrails, not a sandbox. They don't see what scripts, Makefiles, package
 scripts or aliases run inside; a deploy hidden in a script is caught only if the script is
-listed in `deploy.commands`. The MCP word list is a heuristic. graphql reads can name
-repos in ways other than `owner:`. Anyone who can edit `.stax/config.yml` in the main
-checkout can change the deploy list.
+listed in `deploy.commands`. The MCP word list is a heuristic. Anyone who can edit
+`.stax/config.yml` in the main checkout can change the deploy list.
