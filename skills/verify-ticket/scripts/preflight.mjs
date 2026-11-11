@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// verify-ticket's deterministic parts: the accepted input grammar (W9), where the run folder
+// and the project's verify skill are (config.md, run-folder.md), and the evidence-format
+// stamp check (decision 2026-11-11, "The project's verify skill is model-invocable").
+//
+// Command line (run from the root of the checkout under test):
+//   node preflight.mjs inputs <ticket id> <full commit sha>
+//       Exit 0 and "inputs: ok <id> <sha>" when both match the accepted grammar below;
+//       otherwise one usage line on stderr and exit 2. Nothing else is read or changed.
+//   node preflight.mjs context
+//       Prints JSON: repo_root, project, run_folder (absolute), verify_skill,
+//       verify_skill_abs, verify_installed, integration, settings_file, warnings.
+//   node preflight.mjs stamp <verify skill folder>
+//       Compares the stax version stamped in <folder>/evidence-format.md, and its text,
+//       with the installed stax. Prints one line: "stamp: current ..." or
+//       "stamp: outdated: ..." (exit 0 either way); exit 1 when stax itself can't be read.
+//
+// Accepted grammar (whole argument, nothing trimmed):
+//   ticket id   ID_RE  = /^[A-Za-z0-9_-]+$/   (docs/contracts/tickets.md, Frontmatter `id`)
+//   commit      SHA_RE = /^[0-9a-f]{40}$/     (full lowercase SHA, as git rev-parse prints it)
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from '../../../scripts/lib/yaml.mjs';
+import {
+  readSettings,
+  configDir,
+  staxVersion,
+  renderEvidenceFormat,
+  STAMP_RE,
+  CONTRACTS,
+  PLUGIN_JSON,
+} from '../../make-verifier/scripts/render.mjs';
+
+export const ID_RE = /^[A-Za-z0-9_-]+$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
+export const USAGE =
+  'usage: verify-ticket <ticket id> <full 40-character lowercase commit SHA>, for example: verify-ticket ACME-12 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
+
+/** Checks the two launch inputs against the accepted grammar. Returns null when accepted, else the reason. */
+export function checkInputs(args) {
+  if (!Array.isArray(args) || args.length !== 2) return `expected exactly 2 inputs, got ${Array.isArray(args) ? args.length : 0}`;
+  const [id, sha] = args;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return `"${id}" is not a ticket id (letters, digits, "_" and "-" only)`;
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) return `"${sha}" is not a full 40-character lowercase commit SHA`;
+  return null;
+}
+
+/** The run folder, as the verifier-cant-edit hook computes it (run-folder.md). */
+export function resolveRunFolder(runFolder, project, env = process.env, home = os.homedir()) {
+  if (runFolder !== null && runFolder !== undefined) {
+    let rf = runFolder;
+    if (rf === '~' || rf.startsWith('~/')) rf = path.join(home, rf.slice(1));
+    if (!path.isAbsolute(rf)) throw new Error(`run_folder "${runFolder}" must be an absolute path`);
+    return path.resolve(rf);
+  }
+  if (/[/\\]/.test(project) || project === '.' || project === '..') throw new Error(`project name "${project}" can't be used as a folder name`);
+  return path.join(configDir(env), 'stax', 'runs', project);
+}
+
+/** Settings the verifier needs, from the checkout at `repo`. */
+export function context(repo, env = process.env) {
+  const s = readSettings(repo, env);
+  let integration = 'dev';
+  if (s.settings_file) {
+    const data = parseYaml(fs.readFileSync(s.settings_file, 'utf8')) ?? {};
+    const b = Object.hasOwn(data, 'branches') ? data.branches : null;
+    if (b && typeof b === 'object' && Object.hasOwn(b, 'integration') && b.integration !== null) {
+      if (typeof b.integration !== 'string') throw new Error(`${s.settings_file}: branches.integration must be a branch name`);
+      integration = b.integration;
+    }
+  }
+  return {
+    repo_root: s.repo_root,
+    project: s.project,
+    run_folder: resolveRunFolder(s.run_folder, s.project, env),
+    verify_skill: s.verify_skill,
+    verify_skill_abs: s.verify_skill_abs,
+    verify_installed: s.installed,
+    integration,
+    settings_file: s.settings_file,
+    warnings: s.warnings,
+  };
+}
+
+/**
+ * Compares a verify skill's evidence-format.md with the installed stax: the stamped version
+ * and the text the current contracts would render. Returns { current, line }.
+ */
+export function checkStamp(skillDir, { contractsDir = CONTRACTS, pluginJson = PLUGIN_JSON } = {}) {
+  const installed = staxVersion(pluginJson);
+  const file = path.join(skillDir, 'evidence-format.md');
+  const advice = 're-run make-verifier so that its evidence follows the current format';
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return { current: false, line: `stamp: outdated: ${file} is missing; installed stax is ${installed}; ${advice}` };
+  }
+  const m = STAMP_RE.exec(text);
+  if (!m) return { current: false, line: `stamp: outdated: ${file} has no stax-version stamp; installed stax is ${installed}; ${advice}` };
+  if (m[1] !== installed) return { current: false, line: `stamp: outdated: evidence-format.md is stamped ${m[1]}, installed stax is ${installed}; ${advice}` };
+  const now = renderEvidenceFormat({ contractsDir, pluginJson });
+  if (now !== text) return { current: false, line: `stamp: outdated: evidence-format.md is stamped ${m[1]} like the installed stax, but the evidence contracts changed since; ${advice}` };
+  return { current: true, line: `stamp: current (stax ${installed})` };
+}
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (cmd === 'inputs') {
+    const why = checkInputs(rest);
+    if (why) {
+      process.stderr.write(`verify-ticket: ${why}; nothing was done. ${USAGE}\n`);
+      return 2;
+    }
+    process.stdout.write(`inputs: ok ${rest[0]} ${rest[1]}\n`);
+    return 0;
+  }
+  if (cmd === 'context' && rest.length === 0) {
+    process.stdout.write(`${JSON.stringify(context(process.cwd()), null, 2)}\n`);
+    return 0;
+  }
+  if (cmd === 'stamp' && rest.length === 1) {
+    process.stdout.write(`${checkStamp(path.resolve(rest[0])).line}\n`);
+    return 0;
+  }
+  process.stderr.write('preflight: usage: preflight.mjs inputs <ticket id> <full sha> | context | stamp <verify skill folder>\n');
+  return 2;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exit(main(process.argv.slice(2)));
+  } catch (err) {
+    process.stderr.write(`preflight: ${err.message}\n`);
+    process.exit(1);
+  }
+}
