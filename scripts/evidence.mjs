@@ -26,7 +26,9 @@
 //       The round gate: reads the ticket's verdicts under <dir>/<ticket>/ and the grants in
 //       the run log, and prints the next round ("round: <n>") and, above 2, the grant that
 //       allows it ("granted_by: \"...\""), exit 0; or refuses with exit 1 when no
-//       accepted grant covers that round. Malformed grant lines are reported on stderr.
+//       accepted grant covers that round, or when the evidence can't be read as the run
+//       folder's evidence/ (checkEvidenceRoot, ticketVerdicts). Malformed grant lines are
+//       reported on stderr.
 // Exit 2: bad usage.
 
 import fs from 'node:fs';
@@ -208,18 +210,34 @@ export function citation(grant) {
  * folders with no verdict.md yet. Throws when a verdict's round can't be read, so a
  * broken verdict never hides a round.
  */
-export function ticketVerdicts(evidenceDir, ticket) {
+export function ticketVerdicts(evidenceDir, ticket, runLogText) {
+  checkEvidenceRoot(evidenceDir);
   const dir = path.join(evidenceDir, ticket);
-  if (!fs.existsSync(dir)) return { verdicts: [], pending: [] };
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error(`cannot read ${dir}: ${err.message}`);
+    // No folder means no verdicts only when the run log never sent the ticket to a verifier.
+    const seen = runLogText === undefined ? undefined : verificationLine(runLogText, ticket);
+    if (seen) throw new Error(`${ticket} has no folder in ${evidenceDir}, but the run log has a verification of it (line ${seen}); is --evidence the run folder's evidence/ folder?`);
+    return { verdicts: [] };
+  }
+  if (st.isSymbolicLink()) throw new Error(`${dir} is a symbolic link; a ticket folder must be a real folder`);
+  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
   const verdicts = [];
-  const pending = [];
   for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!e.isDirectory()) continue;
-    const file = path.join(dir, e.name, 'verdict.md');
-    if (!fs.existsSync(file)) {
-      pending.push(path.join(dir, e.name));
-      continue;
-    }
+    const bundle = path.join(dir, e.name);
+    // Every entry counts: anything that is not a plain <sha> folder holding verdict.md is
+    // refused, so nothing unknown is ever read as "no verdict".
+    if (e.isSymbolicLink()) throw new Error(`${bundle} is a symbolic link; a bundle must be a real <full commit SHA> folder`);
+    if (!e.isDirectory() || !SHA_RE.test(e.name)) throw new Error(`${bundle} is not a bundle folder (a folder named by the full 40-character commit SHA)`);
+    const names = fs.readdirSync(bundle);
+    const file = path.join(bundle, 'verdict.md');
+    if (!names.includes('verdict.md')) throw new Error(`${bundle} has no verdict.md; a verification may still be running, or the bundle is broken`);
+    const fst = fs.lstatSync(file);
+    if (fst.isSymbolicLink()) throw new Error(`${file} is a symbolic link; verdict.md must be a real file`);
+    if (!fst.isFile()) throw new Error(`${file} is not a file`);
     let round;
     try {
       round = parseFrontmatter(fs.readFileSync(file, 'utf8')).data.round;
@@ -229,7 +247,44 @@ export function ticketVerdicts(evidenceDir, ticket) {
     if (!isRound(round)) throw new Error(`${file} has no valid round (round: ${JSON.stringify(round)}); fix it before counting rounds`);
     verdicts.push({ file, round });
   }
-  return { verdicts, pending };
+  return { verdicts };
+}
+
+const VERIFICATION_EVENTS = new Set(['verifying', 'verified', 'failed']);
+
+/** The line number of the run log's first verifying, verified or failed line for a ticket, or 0. */
+export function verificationLine(runLogText, ticket) {
+  const lines = String(runLogText).split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const ev = EVENT_RE.exec(lines[i]);
+    if (ev && VERIFICATION_EVENTS.has(ev[2]) && ev[3] === ticket) return i + 1;
+  }
+  return 0;
+}
+
+/**
+ * Throws unless `dir` is an evidence root: a real folder named `evidence` whose entries
+ * are all real folders named by a ticket id. The run folder (it holds run-log.md) and a
+ * ticket folder (it holds SHA folders) are refused, so a wrong path never reads as "no
+ * verdicts".
+ */
+export function checkEvidenceRoot(dir) {
+  let st;
+  try {
+    st = fs.statSync(dir);
+  } catch (err) {
+    throw new Error(`the evidence folder ${dir} does not exist (${err.code || err.message})`);
+  }
+  if (!st.isDirectory() || path.basename(fs.realpathSync(dir)) !== 'evidence') {
+    throw new Error(`${dir} is not an evidence root; pass the run folder's evidence/ folder (<run folder>/evidence), which holds one folder per ticket`);
+  }
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isSymbolicLink()) throw new Error(`${p} is a symbolic link; the evidence root holds only real ticket folders`);
+    if (!e.isDirectory() || !TICKET_RE.test(e.name) || SHA_RE.test(e.name)) {
+      throw new Error(`${p} is not a ticket folder; is ${dir} really the run folder's evidence/ folder?`);
+    }
+  }
 }
 
 /**
@@ -295,14 +350,14 @@ function checkRound(text, data, { grants, others } = {}) {
  * The next round of a ticket and the grant that allows it (the round gate). The next round
  * is one more than the highest round among the ticket's verdicts. Rounds 1 and 2 need no
  * grant; round 3 and up need an accepted grant in the run log that covers it.
- * @returns {{ ok: boolean, round: number, grant?: object, grantedBy?: string, malformed, mentions, pending }}
+ * @returns {{ ok: boolean, round: number, grant?: object, grantedBy?: string, malformed, mentions }}
  */
 export function nextRound(ticket, runLogText, evidenceDir) {
   if (typeof ticket !== 'string' || !TICKET_RE.test(ticket)) throw new Error(`"${ticket}" is not a ticket id (letters, digits, ".", "_", "-")`);
   const grants = readGrants(runLogText);
-  const { verdicts, pending } = ticketVerdicts(evidenceDir, ticket);
+  const { verdicts } = ticketVerdicts(evidenceDir, ticket, runLogText);
   const round = verdicts.reduce((m, v) => Math.max(m, v.round), 0) + 1;
-  const out = { round, pending, ...grantProblems(grants, ticket) };
+  const out = { round, ...grantProblems(grants, ticket) };
   if (round <= 2) return { ok: true, ...out };
   const grant = grantFor(grants, ticket, round);
   if (!grant) return { ok: false, ...out };
@@ -589,23 +644,23 @@ export function extraRoundContext(text, verdictPath, { runLog, evidence } = {}) 
   const runLogPath = runLog ?? (inRun ? path.join(path.dirname(path.dirname(path.dirname(bundle))), 'run-log.md') : undefined);
   const evidenceDir = evidence ?? (inRun ? path.dirname(path.dirname(bundle)) : undefined);
   const opts = {};
+  let runLogText;
   if (runLogPath === undefined) {
     errors.push({ line, message: `round ${data.round} is an extra round; its grant can't be checked without the run log (pass --run-log <run-log.md>)` });
   } else {
     try {
-      opts.grants = readGrants(fs.readFileSync(runLogPath, 'utf8'));
+      runLogText = fs.readFileSync(runLogPath, 'utf8');
+      opts.grants = readGrants(runLogText);
     } catch (err) {
       errors.push({ line, message: `round ${data.round} is an extra round; cannot read the run log ${runLogPath} to check its grant: ${err.message}` });
     }
   }
   if (evidenceDir === undefined) {
     errors.push({ line, message: `round ${data.round} is an extra round; one verdict per round can't be checked without the ticket's other verdicts (pass --evidence <run folder>/evidence)` });
-  } else if (!fs.existsSync(evidenceDir) || !fs.statSync(evidenceDir).isDirectory()) {
-    errors.push({ line, message: `round ${data.round} is an extra round; the evidence folder ${evidenceDir} does not exist` });
   } else {
     try {
       const self = fs.existsSync(verdictPath) ? fs.realpathSync(verdictPath) : path.resolve(verdictPath);
-      opts.others = ticketVerdicts(evidenceDir, data.ticket).verdicts.filter((o) => fs.realpathSync(o.file) !== self);
+      opts.others = ticketVerdicts(evidenceDir, data.ticket, runLogText).verdicts.filter((o) => fs.realpathSync(o.file) !== self);
     } catch (err) {
       errors.push({ line, message: err.message });
     }
@@ -724,14 +779,12 @@ function main(argv) {
     let r;
     try {
       const runLog = fs.readFileSync(opts['run-log'], 'utf8');
-      if (!fs.existsSync(opts.evidence) || !fs.statSync(opts.evidence).isDirectory()) throw new Error(`the evidence folder ${opts.evidence} does not exist`);
       r = nextRound(ticket, runLog, opts.evidence);
     } catch (err) {
       fail(`refused: ${err.message}`);
     }
     for (const m of r.malformed) process.stderr.write(`rounds: ${opts['run-log']}:${m.line}: malformed grant or decided-for-you line, grants nothing: ${m.message}\n`);
     for (const m of r.mentions) process.stderr.write(`rounds: ${opts['run-log']}:${m.line}: free text about a grant, not a grant line; it grants nothing\n`);
-    for (const p of r.pending) process.stderr.write(`rounds: ${p} has no verdict.md yet; a verification may still be running\n`);
     if (!r.ok) {
       const need = r.round === 3
         ? `round 3 needs ${ticket}'s first decided-for-you: extra-round line or an owner-grant line covering it`
