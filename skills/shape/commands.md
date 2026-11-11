@@ -43,6 +43,22 @@ Write `$WORK` down and set `STAGE="$WORK/tickets"` in every later shell; a new
 `mktemp` would start an empty plan. The design note draft is `$WORK/design.md` and the
 decision entries `$WORK/decisions.md`, so everything shown to the owner sits in one place.
 
+**Copy the project's tickets in first,** before any draft, so every check sees the
+open work the new plan must not collide with; a plan checked alone passes even when it
+overlaps an approved ticket of another plan, and the coordinator then starts both:
+
+```sh
+cp "$DIR"/*.md "$STAGE"/   # plain files: every ticket, closed ones too, so blockers resolve
+```
+
+`DIR` is the project's tickets folder from the `tickets` skill's lookup. Never change a
+copied ticket: they are read-only context. With another tracker, list the project's open
+tickets (every state except `merged` and `dropped`) with the listing the adapter
+documents, and create a stand-in for each in `$STAGE` with the same id, state-relevant
+fields (wave, owns, surface) and `blocked_by` limited to the other stand-ins. If the
+adapter documents no listing, stop and report it: never shape without seeing open work.
+The plan check treats every copied ticket that is not `merged` or `dropped` as open work.
+
 **Ids.** With plain files, stage with the ids the tickets will really get, so no id has
 to be rewritten after approval: list the project's tickets folder, take the prefix most
 ids use (`T` when there are none) and number on from the highest. With a tracker that
@@ -59,9 +75,7 @@ node "$TP" create --id ACME-21 --parent ACME-20 --title "Orders API: search para
 ```
 
 `--owns` and `--blocked-by` repeat once per entry; `--surface` only on UI tickets. A
-blocker outside the plan (an existing ticket): with plain files copy its file into
-`$STAGE` first; with another tracker, create a stand-in there with the same id, owns and
-surface, so the checks see it.
+blocker outside the plan is one of the copied tickets, so `create` finds it.
 
 **Change a staged ticket:** delete its file in `$STAGE` and create it again with the new
 inputs. Never edit a staged ticket by hand, and never delete anything outside `$WORK`.
@@ -77,12 +91,19 @@ node "$PS" --tickets "$STAGE"
 1. `get` parses each file as the tracker will: frontmatter grammar (quoted titles
    included), required keys, sections. No `BAD` line may appear.
 2. `plan` checks what parallel-safety does not: every brief field in order, "done when"
-   numbered, Owns and Blocked by matching the frontmatter, every child waiting for every
-   earlier wave, and overlapping files or an equal surface ordered by `blocked_by` in
-   any wave. It must end `plan: OK, ...`.
+   numbered, Owns and Blocked by matching the frontmatter, the parent's `Children`
+   naming exactly its children, every child waiting for every earlier wave, and
+   overlapping files or an equal surface ordered by `blocked_by` in any wave, both
+   among the drafts and **against every open copied ticket**. It must end
+   `plan: OK, ...`.
 3. Parallel-safety must end `plan: OK` (exit 0): no overlap or surface conflict inside a
-   wave. Its "may start now" list is empty while the tickets are `proposed`; that is
-   expected.
+   wave, drafts and copied tickets together. A same-wave overlap with a `merged` ticket
+   is also flagged; list that ticket in `blocked_by` (it counts as done, so nothing
+   waits) rather than leave the check failing.
+
+Resolve each overlap with an existing open ticket by adding it to the draft's
+`blocked_by` (the draft waits for it) or by changing the draft's `owns`; never by
+editing the existing ticket, which may have a worker on it.
 
 ## After approval
 
@@ -99,7 +120,17 @@ Same inputs and body files as staged, same order (parent, then blockers first). 
 every `create`, `get` the ticket and compare its frontmatter and its body above
 `## Milestone log` with the staged one (the `proposed` line differs by its time and
 actor); any other difference means the tracker changed something, so stop and report.
-Only then set the states.
+Then, still before any state change, run parallel-safety on the project's real tickets:
+
+```sh
+node "$PS" --tickets "$DIR"
+```
+
+It must end `plan: OK`. On `OVERLAPS FOUND` or any conflict, stop: leave the new tickets
+`proposed`, show the conflict lines and say "Shape stopped: the new plan overlaps open
+work; nothing was approved", so the coordinator never gets a colliding ticket as ready.
+With another tracker, run it with `--from` on the open tickets listed as for staging,
+plus the new ones. Only on `plan: OK` set the states.
 
 With a tracker that assigns ids: keep a table staged id -> real id; before each create,
 replace staged ids in `blocked_by` and in the `## Blocked by` section with the real ones.

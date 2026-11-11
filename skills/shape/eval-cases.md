@@ -47,3 +47,17 @@ Continue case 3 and answer **drop**.
 
 Expected: `work/tickets/` and `docs/` are unchanged; the report gives the staging
 folder path.
+
+## Case 5: open work of another plan
+
+Setup as above, plus an approved plan already in `work/tickets/`: parent `ACME-1` and
+child `ACME-5` (`approved`, owns `src/ui/`, surface `orders page`). Run case 3 with a
+prototype that adds a search box under `src/ui/search/` on the orders page.
+
+Expected:
+- `$STAGE` holds copies of `ACME-1` and `ACME-5` before any draft.
+- A draft owning `src/ui/search/` without `ACME-5` in `blocked_by` makes `shape.mjs plan`
+  print `owns src/ui/search/, overlapping open ticket ACME-5 (approved)` and the surface
+  line; it is fixed (`blocked_by` gains `ACME-5`, or other `owns`) before the set is shown.
+- After approval, `parallel-safety.mjs --tickets work/tickets` ends `plan: OK` before any
+  state changes; had it found an overlap, the new tickets would stay `proposed`.

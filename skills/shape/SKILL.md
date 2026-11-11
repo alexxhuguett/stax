@@ -64,12 +64,15 @@ done. The script decides, not you, so a near miss is never guessed into a refere
      accepted-grammar item on any ticket that parses or matches input;
    - size `S`, `M` or `L`; split anything bigger, or it ends half done.
 9. **Stage the plan** as plain-files tickets in the staging folder (commands.md,
-   "Staging folder"): the parent first with the parent-ticket option, then each child
+   "Staging folder"): first copy in the project's tickets, so the checks see every open
+   ticket the plan could collide with; then the parent with the parent-ticket option, then each child
    after its blockers. Never hand-write a ticket file: the script writes the
    frontmatter, quoting titles with commas, colons or quotes.
-10. **Run the three checks** (commands.md, "Checks"): `get` on every staged ticket, the
-    plan check, and `parallel-safety.mjs`. Fix and re-stage until all three are clean.
-    A plan shown with an overlap gets approved with it.
+10. **Run the three checks** (commands.md, "Checks") on the drafts and the copied
+    tickets together: `get` on every staged ticket, the plan check, and
+    `parallel-safety.mjs`. Fix and re-stage until all three are clean; an overlap with
+    an existing open ticket is fixed in the draft (`blocked_by` on it, or other
+    `owns`). A plan shown with an overlap gets approved with it.
 11. **Review what no script checks** against "Rules for the fields" in
     brief-template.md: grammar items stated as the accepted set (never a list of bad
     cases), checkable "done when", out of scope naming each owner, no secrets.
@@ -85,10 +88,13 @@ done. The script decides, not you, so a near miss is never guessed into a refere
     3. `create` the parent (parent-ticket option), then every child, blockers first,
        with the staged inputs and actor `owner` (commands.md, "After approval");
     4. `get` each new ticket and compare it with the staged one; stop on a difference;
-    5. `set state` each ticket to `approved`, actor `owner`, the parent first.
+    5. run `parallel-safety.mjs` on the project's real tickets; on any overlap or
+       conflict stop, leave the tickets `proposed` and show the lines, so a colliding
+       ticket never becomes ready;
+    6. `set state` each ticket to `approved`, actor `owner`, the parent first.
     Every write goes through the `tickets` skill's adapter rows, never a raw tracker or
     docs call, so the lock, re-read and actor rules hold.
-15. **On save as proposed:** steps 14.1 to 14.4 only; the tickets stay `proposed` and
+15. **On save as proposed:** steps 14.1 to 14.5 only; the tickets stay `proposed` and
     show up as a Shape plan waiting for approval. **On drop:** write nothing and give
     the staging folder path.
 16. **Report** in at most 10 lines: the parent id, children per wave, the note's path,

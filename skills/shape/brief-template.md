@@ -16,7 +16,7 @@ writes it, so quoting and key order are right):
 | wave | 0 for foundations (contracts, shared types, schema, app shell, shared UI parts), 1 for parallel work built against them, 2 for one integration and polish ticket. |
 | parent | The plan's parent id. |
 | owns | Every file or folder the ticket writes, repo-relative, a folder ending in `/`. At least one, so the worker has a fence. Shared hot files (router, global store, central config, lockfiles) go to the wave-0 or integration ticket only. |
-| blocked_by | Every ticket of the earlier waves (directly or through another blocker), every earlier ticket whose files it takes over, and the earlier ticket on its surface. |
+| blocked_by | Every ticket of the earlier waves (directly or through another blocker), every earlier ticket whose files it takes over, the earlier ticket on its surface, and every open ticket of another plan whose files or surface it shares. |
 | size | `S`, `M` or `L`, each one session. Anything bigger is split, or it ends half done. |
 | risk | `risky` when it touches data, auth, payments, migrations or anything hard to undo; else `normal`. |
 | taste | `true` when any "done when" item is a taste item. |
