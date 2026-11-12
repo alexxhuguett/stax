@@ -46,8 +46,12 @@ its class, so that a test bent to pass the first round's failure is caught.
 
 ```sh
 git diff <BASE> <COMMIT> -- <lint, type, test-runner and CI config files> <the check script>
-git diff -U0 <BASE> <COMMIT> | grep -nE '^\+.*(eslint-disable|@ts-ignore|@ts-expect-error|# ?noqa|# ?type: ?ignore|nolint|#\[allow|--no-verify|\|\| true)'
+git diff -U0 <BASE> <COMMIT> > <BUNDLE>/logs/diff-u0.txt
+grep -nE '^\+.*(eslint-disable|@ts-ignore|@ts-expect-error|# ?noqa|# ?type: ?ignore|nolint|#\[allow|--no-verify|\|\| true)' <BUNDLE>/logs/diff-u0.txt
 ```
+
+The diff goes to a file and `grep` reads it as its own command: the command hooks block
+git piped into anything.
 
 Report as **found**: a rule turned off or relaxed, a lower coverage or strictness
 threshold, a file added to an ignore list, a check dropped from the check script or CI,
@@ -56,7 +60,8 @@ and every new inline suppression that the brief does not ask for.
 ## 4. Placeholders
 
 ```sh
-git diff -U0 <BASE> <COMMIT> | grep -niE '^\+.*(TODO|FIXME|XXX|HACK|not implemented|placeholder|stub|lorem ipsum)'
+git diff -U0 <BASE> <COMMIT> > <BUNDLE>/logs/diff-u0.txt
+grep -niE '^\+.*(TODO|FIXME|XXX|HACK|not implemented|placeholder|stub|lorem ipsum)' <BUNDLE>/logs/diff-u0.txt
 ```
 
 Each hit is **found** when it stands for missing behaviour (a stub, a fake return value,

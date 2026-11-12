@@ -36,15 +36,19 @@ usage: /ax:retro [--since YYYY-MM-DD], for example: /ax:retro --since 2026-11-04
 
 ## Steps
 
-1. **Check the argument.** Pass it unchanged on stdin; exit 2 prints the usage line:
-   stop there. Exit 0 prints `args: ok since <date> (...)`: that date is `SINCE`.
-<!-- cc:begin -->
+1. **Check the argument, yourself first.** What was typed after `/ax:retro`:
+   `$ARGUMENTS` <!-- cc -->
+   Trim spaces from both ends and match it against `^$` or
+   `^--since [0-9]{4}-[0-9]{2}-[0-9]{2}$`; the match is `VALUE`. Anything else, any
+   character outside `[A-Za-z0-9 _-]`, or over 100 characters: print the usage line
+   above and stop, running no command at all. Never put the typed text in a shell
+   command, not even quoted: the text could close the quotes and run. Pass only `VALUE`;
+   the script checks the date too (a real date, not after today):
    ```sh
-   RETRO args <<'STAX_RETRO_ARGS_END'
-   $ARGUMENTS
-   STAX_RETRO_ARGS_END
+   printf '%s\n' 'VALUE' | RETRO args
    ```
-<!-- cc:end -->
+   Exit 2 prints the usage line: stop there. Exit 0 prints `args: ok since <date> (...)`:
+   that date is `SINCE`.
 2. **Find the paths:** `RETRO paths` prints `RUN`, `DOCS_LOCATION`, `START_HERE` and
    `DECISIONS` from the project settings. An error (not a repo, a settings file that does
    not parse) is reported as printed and stops, so that no report is built from guessed

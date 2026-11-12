@@ -60,7 +60,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
 import {
   normalizeTicket,
@@ -410,6 +409,8 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
   return 2;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2));
 }

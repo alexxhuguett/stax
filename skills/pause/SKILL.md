@@ -32,16 +32,12 @@ the note, and the cases that need the owner.
 
 ## Steps
 
-1. **Check the argument.** Pass the argument text, unchanged, on stdin:
-<!-- cc:begin -->
-   ```sh
-   CTL args pause <<'STAX_PAUSE_ARGS_END'
-   $ARGUMENTS
-   STAX_PAUSE_ARGS_END
-   ```
-<!-- cc:end -->
-   Exit 2: print its usage line and stop, changing nothing, so a stray word never pauses
-   a run the owner meant to talk about. Exit 0 prints `args: ok`.
+1. **Check the argument, with no command.** Pause takes no argument. What was typed
+   after `/ax:pause`: `$ARGUMENTS` <!-- cc -->
+   If that is anything but empty or spaces, print `usage: /ax:pause, with no arguments`
+   and stop, changing nothing, so a stray word never pauses a run the owner meant to talk
+   about. Never put the typed text in a shell command, not even quoted: the text could
+   close the quotes and run.
 2. **Is there a run to pause?** Load the `tickets` skill and run its context steps; find
    `RUN`. Run `CTL state --run-log LOG`. Only `run: active` goes on; `paused`: say it is
    already paused and that `/ax:resume` continues it; anything else: say there is no <!-- cc -->
@@ -87,7 +83,7 @@ the note, and the cases that need the owner.
 ## Example
 
 ```text
-CTL args pause <<< ""            -> args: ok
+no argument, no command        -> go on
 CTL state --run-log LOG           -> run: active, parent: ACME-10
 CTL inflight --parent ACME-10     -> ACME-14 running, ACME-13 verifying
 loop ended; checkpoint messages to the ACME-14 worker and ACME-13 verifier; both report

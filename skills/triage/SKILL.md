@@ -48,14 +48,18 @@ Confirm "small", or answer "tiny", "large" or "no".
 
 ## Steps
 
-1. **Check the input** (above). Empty: print the usage line and stop.
+1. **Check the input** (above). Empty: print the usage line and stop. Never put the
+   input as typed in a shell command, not even quoted: the text could close the quotes
+   and run. The only typed value a command may take is the one word of step 3, and only
+   when it matches `^[A-Za-z0-9_-]+$`.
 2. **Is it one piece of work?** If it describes no change at all (a greeting, a
    question about the code), reply `triage: no piece of work found; describe the change
    you want` and stop. If it holds two or more unrelated changes, list them one per line
    and ask the owner to triage each on its own, proposing nothing, so that one size
    never hides a second item that needed another route.
-3. **Look up an inbox ticket** only when the input is one word: run the `get` verb
-   through the `tickets` skill. Not found means the word is free text. Any other
+3. **Look up an inbox ticket** only when the input is one word matching
+   `^[A-Za-z0-9_-]+$`: run the `get` verb through the `tickets` skill. Not found, or
+   any other word, means it is free text. Any other
    failure (tracker unreachable, malformed ticket) stops with the verb's message, so an
    outage is never read as "no such ticket". A found ticket that is not `proposed` stops
    with `triage: <id> is <state>; only proposed inbox tickets are triaged`, because

@@ -84,8 +84,6 @@
 // before the next "## " heading. Its tag is "v" + X.
 
 import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   ID_RE, STATES, WAVE_LINE_RE, LIST_LINE_RE, ALLOWED_HEADINGS, OTHER_EOL_RE, TreeInputError,
   shown, headingLines, expandRange, childIds, parseBody, ticketProblem, otherEol, readTicketsFolder,
@@ -313,6 +311,8 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   process.exitCode = main(process.argv.slice(2));
 }

@@ -36,7 +36,9 @@ usage: /ax:correct <what went wrong and why>, for example: /ax:correct The worke
 
 ## Steps
 
-1. **Check the input** (above). Empty: print the usage line and stop.
+1. **Check the input** (above). Empty: print the usage line and stop. Never put the
+   description as typed in a shell command, not even quoted: the text could close the
+   quotes and run. Only your own restated words reach a command (commands.md, "Record").
 2. **Restate it in three short lines** and show them: *what happened* (one concrete
    instance), *why it matters* (the owner's reason, never invented), and the *class*: a
    generic noun phrase for the kind of mistake (`hand-typed timestamps`), with no

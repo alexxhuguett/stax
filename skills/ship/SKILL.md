@@ -92,7 +92,8 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
       - a `## Children` line outside the grammar below, with its line number;
       - exit 2.
 
-      The fix goes in the ticket, never here.
+      The fix goes in the ticket, never here. The gate passes only on exit 0 with the
+      first line exactly `gates: clear`; anything else, empty output included, fails it.
 
       `## Children` accepted grammar. Each line is blank, or a list of waves, or a plain list:
       ```text
@@ -106,7 +107,8 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
       Anything else blocks: an em dash, `C10 to C12`, `C1–C010`, prose, bullets, or
       trailing spaces.
    2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
-      It gives `V` and `TAG`; exit 1 means no entry for a new version yet.
+      It gives `V` and `TAG` on a `version: <V> tag: <TAG>` line with exit 0; exit 1
+      means no entry for a new version yet, and empty output fails the gate.
    3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in
       `MAIN` (it may hold other work), and read its exit code (decision 2026-11-11,
       "Nobody pushes without a passing check"). Remove the scratch worktree after.

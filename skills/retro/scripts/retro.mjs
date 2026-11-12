@@ -28,7 +28,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
 import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
 
@@ -295,7 +294,9 @@ function main(argv) {
   throw new UsageError('commands: args, paths, scan');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (err) {

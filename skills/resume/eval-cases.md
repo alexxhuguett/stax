@@ -13,7 +13,7 @@ new session: no agent ids from the pause are known.
 
 `/ax:resume`
 
-- `CTL args resume` prints `args: ok`; `CTL state` prints `run: paused` and the note.
+- Step 1 runs no command; `CTL state` prints `run: paused` and the note.
 - `ACME-12`: the check passes in its worktree, then a plain push of
   `t/ACME-12-search-box` (fast-forward); no commit, amend, rebase or force-push.
 - `resumed - resuming; queue: none` is logged before any merge or launch.
@@ -29,8 +29,8 @@ new session: no agent ids from the pause are known.
 
 `/ax:resume ACME-11`
 
-- `CTL args resume` exits 2 with `resume: it takes no arguments, got "ACME-11". usage:
-  /ax:resume, with no arguments`.
+- Step 1 runs no command and prints `usage: /ax:resume, with no arguments`; the typed
+  text is never put in a shell command.
 - Nothing is pushed, no ticket changes, no run-log line, no agent is launched.
 
 ## Case 3: nothing paused

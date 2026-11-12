@@ -28,7 +28,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { parseFrontmatter } from '../../../scripts/lib/frontmatter.mjs';
 import { ownsOverlaps, compareIds } from '../../../scripts/parallel-safety.mjs';
 
@@ -355,7 +354,9 @@ function main(argv) {
   return 2;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (e) {

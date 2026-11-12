@@ -47,7 +47,10 @@ Fixed paths, so `/ax:shape` and a later session can find them (details in comman
 
 ## Steps
 
-1. **Check the input** (above). Empty: print the usage line and stop.
+1. **Check the input** (above). Empty: print the usage line and stop. Never put the
+   question as typed in a shell command, not even quoted: the text could close the
+   quotes and run. Commands take only values you chose, such as the slug (commands.md,
+   "Names").
 2. **Find the project and its settings** (commands.md, "Setup"): the main checkout,
    `docs.path` and the integration branch. Outside a git repository, say so and stop,
    because a prototype needs a repo to branch from.

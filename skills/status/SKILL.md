@@ -88,7 +88,8 @@ parent's roll-up: a Shape run has one parent per goal.
    `parent`, at any depth), and for `agents` the `budget.jsonl` in the run folder.
    A non-zero exit is a failure: show
    its message and stop, never an empty or partial view, so that "tracker unreachable"
-   is never read as "nothing running".
+   is never read as "nothing running". Empty output is a failure too, so a script that
+   never ran is never read as an empty project.
 6. **Answer.** Print the output unchanged in a code block.
    - When you were not asked for status by name but loaded this to answer a question
      ("is ACME-12 running?"), put one plain sentence answering it above the block,

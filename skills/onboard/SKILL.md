@@ -33,7 +33,8 @@ The arguments are `$ARGUMENTS`, with surrounding spaces ignored. <!-- cc -->
 | anything else | prints `usage: /ax:onboard [tour]` and stops <!-- cc --> |
 
 Check this before any question, read or write, so a typo such as `tuor` or `--tour` never
-starts a setup the owner didn't ask for. Matching is exact: `Tour`, `tour me` and
+starts a setup the owner didn't ask for. Match it yourself and never put the typed text
+in a shell command, not even quoted: the text could close the quotes and run. Matching is exact: `Tour`, `tour me` and
 `tour tour` are "anything else".
 
 ## Tour

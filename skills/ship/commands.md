@@ -64,6 +64,12 @@ at C"):
 ```sh
 git -C <MAIN> show <C>:CHANGELOG.md > <SCR>/CHANGELOG.md
 git -C <MAIN> tag --list > <SCR>/tags.txt
+```
+
+Then, as its own command (`SHIP` holds a variable, which the command hooks block in a
+call that has git in it):
+
+```sh
 SHIP changelog --file <SCR>/CHANGELOG.md --tags <SCR>/tags.txt
 ```
 
@@ -112,7 +118,8 @@ git -C <MAIN> rev-parse refs/heads/<PROD>                # must be C
 ```
 
 Use the `push .` line or the `merge --ff-only` line, never both. Both refuse anything
-but a fast-forward.
+but a fast-forward. The always-stop hook asks before either one moves `PROD`, as it does
+for the push above.
 
 ## Step 8: CI on production
 
@@ -127,6 +134,9 @@ git -C <MAIN> rev-parse refs/tags/<TAG>                  # the tag object, X
 git -C <MAIN> push origin refs/tags/<TAG>
 git -C <MAIN> ls-remote origin refs/tags/<TAG>           # first field must be X
 ```
+
+The always-stop hook asks before `tag -a` and before the tag push: the owner's yes at
+stop 2 comes first, and the hook's prompt is the second check.
 
 `ls-remote` with a full ref name prints only the tag object, never the peeled commit,
 so the commit is checked locally with `rev-list` and the remote by the tag object.

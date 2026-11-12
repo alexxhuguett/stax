@@ -47,9 +47,12 @@ so it can never land out of order or overwrite the log:
 
 ```sh
 mkdir -p "$RUN"
-printf '%s signal %s %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "<ticket or ->" "correct: <class>: <what happened> (occurrence <n>; proposed: <level> <short fix>)" >> "$RUN/run-log.md"
+printf '%s signal %s %s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" '<ticket or ->' 'correct: <class>: <what happened> (occurrence <n>; proposed: <level> <short fix>)' >> "$RUN/run-log.md"
 tail -n 1 "$RUN/run-log.md"
 ```
 
 Replace the two `<...>` arguments with the real values before running; never in a
-worker or verifier, which put the line in their report instead.
+worker or verifier, which put the line in their report instead. The ticket is an id
+matching `^[A-Za-z0-9_-]+$` or `-`. The detail is your own restated words, never text
+copied from the description, in letters, digits, spaces and `_ - . , : ; ( )` only, so
+nothing in single quotes can end the quotes or run (no `'`, `$`, backtick or backslash).
