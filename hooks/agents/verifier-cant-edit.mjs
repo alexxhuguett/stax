@@ -10,7 +10,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import {
   FIELD_AGENT_TYPE,
   FIELD_CWD,
@@ -23,7 +22,7 @@ import {
 } from './constants.mjs';
 import { ID_RE, gitContext, loadSettings, realish, runFolder } from './context.mjs';
 import { fileWrites } from './shell.mjs';
-import { runHook } from './run.mjs';
+import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'verifier-cant-edit';
 
@@ -162,6 +161,6 @@ export const defaultDeps = {
   git: (args, cwd) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   runHook(NAME, handle, defaultDeps);
 }

@@ -7,6 +7,8 @@
 // pass or a crash.
 
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EXIT_ALLOW, EXIT_BLOCK, stopBlockJson } from './constants.mjs';
 
 // Claude Code reads "exit 2, empty stdout, stderr saying a file is missing" on Stop and
@@ -51,4 +53,20 @@ export function runHook(name, handle, deps, opts = {}) {
     process.stderr.write(`${reason}\n`);
   }
   process.exitCode = code;
+}
+
+/**
+ * True when the file at `metaUrl` is the script node was asked to run. Both sides are
+ * resolved to real paths, because node loads the main module by its real path while
+ * process.argv[1] keeps the path as typed: through a symlinked plugin root a plain
+ * comparison is false and the hook would exit 0 without deciding anything.
+ */
+export function isEntry(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  const self = fileURLToPath(metaUrl);
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(self);
+  } catch {
+    return path.resolve(argv1) === self;
+  }
 }

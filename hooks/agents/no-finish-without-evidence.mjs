@@ -11,7 +11,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import {
   EVENT_STOP,
   EVENT_SUBAGENT_STOP,
@@ -23,7 +22,7 @@ import {
 import { ID_RE, gitContext, loadSettings, runFolder } from './context.mjs';
 import { validateHandoff, validateVerdict } from './contracts.mjs';
 import { agentType } from './verifier-cant-edit.mjs';
-import { runHook } from './run.mjs';
+import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'no-finish-without-evidence';
 
@@ -122,6 +121,9 @@ export const defaultDeps = {
   git: (args, cwd) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** Runs the hook on stdin; stop-entry.mjs (the registered command) calls it. */
+export function main() {
   runHook(NAME, handle, defaultDeps, { stopJson: true });
 }
+
+if (isEntry(import.meta.url)) main();

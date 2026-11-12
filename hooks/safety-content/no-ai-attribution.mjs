@@ -7,9 +7,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, MCP_PREFIX, TOOL_FIELDS } from './constants.mjs';
-import { runHook } from './run.mjs';
+import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'no-ai-attribution';
 
@@ -291,6 +290,6 @@ export const defaultDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   runHook(NAME, handle, defaultDeps);
 }
