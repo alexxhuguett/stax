@@ -17,10 +17,10 @@ const all = handlers(JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')));
 const handler = (file, event = 'PreToolUse') => all.find((h) => h.event === event && h.command.includes(`/${file}"`));
 
 let n = 0;
-/** A fresh scratch copy of the plugin (hooks, scripts, skills, manifest) reached through a symlink. */
+/** A fresh scratch copy of the plugin (hooks, scripts, manifest) reached through a symlink. */
 function copyPlugin() {
   const dir = path.join(w.base, `copy-${n++}`);
-  for (const sub of ['hooks', 'scripts', 'skills', '.claude-plugin']) fs.cpSync(path.join(ROOT, sub), path.join(dir, sub), { recursive: true });
+  for (const sub of ['hooks', 'scripts', '.claude-plugin']) fs.cpSync(path.join(ROOT, sub), path.join(dir, sub), { recursive: true });
   const link = `${dir}-link`;
   fs.symlinkSync(dir, link, 'dir');
   return { dir, link };
@@ -49,7 +49,6 @@ const SAFETY = [
   ['no-ai-attribution.mjs', 'hooks/safety-content/constants.mjs', harmless],
   ['scrub-writes.mjs', 'scripts/scrub.mjs', payload('Write', { file_path: path.join(w.repo, 'src', 'b.js'), content: 'x\n' })],
   ['scrub-notebook.mjs', 'hooks/scrub/handler.mjs', payload('NotebookEdit', { notebook_path: path.join(w.repo, 'n.ipynb'), cell_id: 'c1', new_source: 'x = 1\n' })],
-  ['skill-shell.mjs', 'hooks/safety-content/never-read.mjs', payload('Skill', { skill: 'ax:help' })],
   ['verifier-cant-edit.mjs', 'hooks/agents/context.mjs', payload('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' })],
 ];
 

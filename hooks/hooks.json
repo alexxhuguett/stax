@@ -30,16 +30,6 @@
         ]
       },
       {
-        "matcher": "^(Skill|Write|Edit)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/safety-commands/skill-shell.mjs\"",
-            "onFailure": "block"
-          }
-        ]
-      },
-      {
         "matcher": "Read|Grep|Glob|LSP|Bash|PowerShell",
         "hooks": [
           {
