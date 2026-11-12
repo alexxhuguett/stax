@@ -98,10 +98,17 @@ const VALUES = {
   'the deploy command, exactly as shown at stop 3': 'npm run deploy',
 };
 
+// A placeholder that stands for an untracked or secret file (a `worktree.copy` entry) is
+// filled twice: with `sample`, and with `.env.test`, the file onboarding recommends, which
+// the default never_read list (`**/.env.*`) guards. A step that names such a file in a
+// command is blocked once never-read is registered (T50 round 1).
+const SECRET_FILE_RE = /worktree\.copy|untracked|env file|secret/i;
+export const SECRET_FILES = ['sample', '.env.test'];
+
 /** The block as an agent would type it: placeholders filled, command words expanded. */
-export function fill(body) {
+export function fill(body, secretFile = 'sample') {
   return body
-    .replace(/<([^<>\n]+)>/g, (_, name) => (Object.hasOwn(VALUES, name) ? VALUES[name] : 'sample'))
+    .replace(/<([^<>\n]+)>/g, (_, name) => (Object.hasOwn(VALUES, name) ? VALUES[name] : SECRET_FILE_RE.test(name) ? secretFile : 'sample'))
     // A capital-letter word that starts a command names a script (`CTL`, `SHIP`, `PRE`).
     .replace(/(^|\| |&& )([A-Z][A-Z0-9]+)(?= )/gm, (_, before, w) => `${before}node "\${CLAUDE_SKILL_DIR}/scripts/${w.toLowerCase()}.mjs"`);
 }
@@ -119,13 +126,14 @@ const CONTENT_FILES = {
   [`${MAIN}/.git/worktrees/t14/commondir`]: '../..\n',
   [`${MAIN}/.git/worktrees/t14/HEAD`]: `ref: refs/heads/${OWN}\n`,
 };
-function contentDeps() {
+// builtIn: no domain.yml, so never-read uses its built-in list (FALLBACK_NEVER_READ).
+function contentDeps({ builtIn = false } = {}) {
   return {
     env: { CLAUDE_CONFIG_DIR: CONFIG_DIR },
     homedir: () => HOME,
     cwd: () => MAIN,
     readFile: (p) => {
-      if (Object.hasOwn(CONTENT_FILES, p)) return CONTENT_FILES[p];
+      if (Object.hasOwn(CONTENT_FILES, p) && !(builtIn && p.endsWith('/stax/domain.yml'))) return CONTENT_FILES[p];
       const err = new Error(`ENOENT: ${p}`);
       err.code = 'ENOENT';
       throw err;
@@ -168,21 +176,49 @@ describe('the extraction covers every shell block', () => {
 
 describe('every shell block passes the command and content hooks', () => {
   for (const b of all) {
-    const command = fill(b.body);
     const cwd = cwdFor(b.rel);
     test(`${b.rel}:${b.line}: ${b.body.split('\n')[0].slice(0, 70)}`, () => {
+      for (const secretFile of SECRET_FILES) checkBlock(b, fill(b.body, secretFile), cwd);
+    });
+  }
+
+  function checkBlock(b, command, cwd) {
+    {
       const rl = repoLimits(bash(command, cwd), makeDeps());
       assert.equal(rl.decision, 'allow', `repo-limits on:\n${command}\n${rl.reason}`);
       const ask = ASKS.find((a) => a.rel === b.rel && a.command.test(command));
       const as = alwaysStop(bash(command, cwd), makeDeps());
       assert.equal(as.decision, ask ? 'ask' : 'allow', `always-stop on:\n${command}\n${as.reason}`);
       if (ask) assert.match(fs.readFileSync(path.join(root, b.rel), 'utf8'), ask.says, `${b.rel} must say the hook asks`);
-      const nr = neverRead(bash(command, cwd), contentDeps());
-      assert.equal(nr.decision, 'allow', `never-read on:\n${command}\n${nr.reason}`);
+      for (const builtIn of [false, true]) {
+        const nr = neverRead(bash(command, cwd), contentDeps({ builtIn }));
+        assert.equal(nr.decision, 'allow', `never-read (${builtIn ? 'built-in list' : 'domain list'}) on:\n${command}\n${nr.reason}`);
+      }
       const ai = noAiAttribution(bash(command, cwd), contentDeps());
       assert.equal(ai.decision, 'allow', `no-ai-attribution on:\n${command}\n${ai.reason}`);
-    });
+    }
   }
+
+  test('the .env.test fill is real: a cp of a worktree.copy file is blocked, the helper is not', () => {
+    const old = fill('cp <MAIN>/<each worktree.copy file> <S>/<same path>', '.env.test');
+    assert.match(old, /\.env\.test/);
+    for (const builtIn of [false, true]) assert.equal(neverRead(bash(old, MAIN), contentDeps({ builtIn })).decision, 'block', old);
+    const helper = fill('node "${CLAUDE_PLUGIN_ROOT}/skills/tickets/scripts/worktree-copy.mjs" --main <MAIN> --to <S>', '.env.test');
+    for (const builtIn of [false, true]) assert.equal(neverRead(bash(helper, MAIN), contentDeps({ builtIn })).decision, 'allow', helper);
+    assert.equal(alwaysStop(bash(helper, MAIN), makeDeps()).decision, 'allow');
+    assert.equal(repoLimits(bash(helper, MAIN), makeDeps()).decision, 'allow');
+  });
+
+  test('no skill or adapter copies worktree.copy files itself: every step uses the helper', () => {
+    for (const f of files) {
+      const rel = path.relative(root, f);
+      const text = fs.readFileSync(f, 'utf8');
+      const spans = [...text.replace(/^\s*```[\s\S]*?^\s*```$/gm, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]);
+      for (const cmd of [...shellBlocks(text).map((b) => b.body), ...spans]) {
+        assert.doesNotMatch(cmd, /<[^<>\n]*(worktree\.copy|untracked)[^<>\n]*>/i, `${rel}: a command names a worktree.copy file; use skills/tickets/scripts/worktree-copy.mjs`);
+      }
+    }
+  });
 
   test('every documented ask is used by some block', () => {
     for (const a of ASKS) {
@@ -215,6 +251,67 @@ describe('no $ARGUMENTS in any shell block (T53)', () => {
     const rel = path.relative(root, f);
     test(rel, () => {
       assert.deepEqual(argumentHits(rel, fs.readFileSync(f, 'utf8')).map((h) => `${rel}:${h.line}`), []);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Typed text never reaches a shell, whatever stands for it (T50 round 1: /ax:shape ran
+// `node "$SHAPE" input '<typed>'` with no `$ARGUMENTS` in sight). Every user command that
+// takes an argument shows it in prose (`$ARGUMENTS`), says the typed text never goes in a
+// shell command, never tells the agent to pass the argument on as typed, and no command
+// it shows has a placeholder for the typed text.
+
+const norm = (t) => t.replace(/\s+/g, ' ');
+const NEVER_RULE_RE = /never put (?:the [a-z ]*typed[a-z ]*|`ARG` itself) in a shell command/i;
+const PASS_AS_TYPED_RE = /\b(?:run|pass|passes|feed|give)\b[^.]{0,80}\b(?:argument|input|text)\b[^.]{0,60}\b(?:exactly as typed|as typed|unchanged|verbatim|what was typed)\b/i;
+const TYPED_PLACEHOLDER_RE = /\$\{?ARGUMENTS|\bARG\b|<[^<>\n]*(?:typed|argument|question|description|the work|what went wrong)[^<>\n]*>/i;
+const COMMAND_SPAN_RE = /^(?:node|git|gh|printf|echo|cat|sh|bash|[A-Z][A-Z0-9]+) /;
+
+/** Shell blocks and inline code spans that are commands, in a Markdown text. */
+export function commandTexts(text) {
+  const spans = [...text.replace(/^\s*```[\s\S]*?^\s*```$/gm, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).filter((s) => COMMAND_SPAN_RE.test(s));
+  return [...shellBlocks(text).map((b) => b.body), ...spans];
+}
+
+/** The problems of one skill folder: its SKILL.md text and its other files as [name, text]. */
+export function typedTextProblems(skill, others) {
+  const problems = [];
+  if (!skill.includes('$ARGUMENTS')) problems.push('SKILL.md does not show the typed text in prose ($ARGUMENTS)');
+  if (!NEVER_RULE_RE.test(norm(skill))) problems.push('SKILL.md does not say the typed text never goes in a shell command');
+  for (const [name, text] of [['SKILL.md', skill], ...others]) {
+    if (name !== 'eval-cases.md' && PASS_AS_TYPED_RE.test(norm(text))) problems.push(`${name}: tells the agent to pass the argument on as typed`);
+    for (const c of commandTexts(text)) if (TYPED_PLACEHOLDER_RE.test(c)) problems.push(`${name}: a command holds the typed text: ${c.split('\n')[0]}`);
+  }
+  return problems;
+}
+
+describe('typed text never reaches a shell, in every skill that takes an argument', () => {
+  test('the checks catch the old forms', () => {
+    const ok = 'What was typed: `$ARGUMENTS` <!-- cc -->\nNever put the typed text in a shell command, not even quoted.\n';
+    assert.deepEqual(typedTextProblems(ok, []), []);
+    const oldShape = '1. **Check the input.** Run `node "$SHAPE" input` with the argument exactly as typed\n   (commands.md).\n';
+    assert.equal(typedTextProblems(oldShape, []).length, 3);
+    assert.ok(typedTextProblems(ok, [['commands.md', "```sh\nnode \"$SHAPE\" input '<typed argument>'\n```\n"]]).some((p) => /holds the typed text/.test(p)));
+    assert.ok(typedTextProblems(ok, [['commands.md', 'Run `ST show ARG` now.']]).some((p) => /holds the typed text/.test(p)));
+    assert.ok(typedTextProblems('Pass the argument text, unchanged, on stdin: `$ARGUMENTS`\nNever put the typed text in a shell command.', []).some((p) => /as typed/.test(p)));
+  });
+
+  const skills = fs.readdirSync(path.join(root, 'skills')).filter((s) => {
+    const f = path.join(root, 'skills', s, 'SKILL.md');
+    if (!fs.existsSync(f)) return false;
+    const text = fs.readFileSync(f, 'utf8');
+    const front = text.split('\n---')[0];
+    return !/^user-invocable: false$/m.test(front) && (text.includes('$ARGUMENTS') || /^argument-hint:/m.test(front));
+  }).sort();
+  test('the skills that take an argument are found', () => {
+    for (const s of ['build', 'correct', 'explore', 'help', 'onboard', 'pause', 'resume', 'retro', 'shape', 'ship', 'status', 'stop', 'triage']) assert.ok(skills.includes(s), s);
+  });
+  for (const s of skills) {
+    test(`skills/${s}`, () => {
+      const dir = path.join(root, 'skills', s);
+      const others = markdownFiles(dir).filter((f) => path.basename(f) !== 'SKILL.md').map((f) => [path.basename(f), fs.readFileSync(f, 'utf8')]);
+      assert.deepEqual(typedTextProblems(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), others), []);
     });
   }
 });

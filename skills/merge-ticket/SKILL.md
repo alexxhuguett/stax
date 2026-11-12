@@ -65,9 +65,9 @@ directly for the local steps, with the exact commands in [commands.md](commands.
    9 could fail halfway. Fast-forward `MAIN`'s `INT` to the remote's; if they have
    diverged, stop and report (never reset). Set `BASE` to `MAIN`'s `INT` head.
 7. **Rebase in a scratch worktree.** Remove any leftover `stax-merge-` worktree from an
-   interrupted run (it is scratch and detached). Add a new one detached at `C`, copy in
-   the `worktree.copy` files, and rebase onto `BASE`. Never check out `BR` there: the
-   worker's branch stays exactly as verified. On a conflict go to **Conflicts** below.
+   interrupted run (it is scratch and detached). Add one detached at `C`, copy in the
+   `worktree.copy` files with the helper and rebase onto `BASE`. Never check out `BR`
+   there: the worker's branch stays as verified. On a conflict go to **Conflicts** below.
 8. **Re-run the checks** in the scratch worktree: the commands the verifier's
    `## Formal checks` section names, else the formal-checks step of the project's
    verify skill. If neither names a command, stop and ask the owner; never guess one.

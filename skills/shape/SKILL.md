@@ -24,13 +24,20 @@ written from, and its rules).
 - a note: an existing `.md` file, Explore's one-page note for that prototype.
 
 Anything else, including two arguments, prints one usage line and stops with nothing
-done. The script decides, not you, so a near miss is never guessed into a reference.
+done. You check the form (step 1) and the script checks that the note or branch exists,
+so a near miss is never guessed into a reference.
 
 ## Steps
 
-1. **Check the input.** Run `node "$SHAPE" input` with the argument exactly as typed
-   (commands.md, "Input"). On exit 2 show its one line and stop, so that a typo never
-   becomes a plan for the wrong prototype.
+1. **Check the input, yourself first.** What was typed after `/ax:shape`: `$ARGUMENTS` <!-- cc -->
+   Trim spaces from both ends. It must be empty, or one word of at most 200 characters
+   matching `^[A-Za-z0-9_./-]+$` (a branch name or a note path); that is `VALUE`.
+   Anything else (two words, quotes, spaces or any other character): print the usage
+   line of commands.md, "Input", and stop, running no command. Never put the typed text
+   in a shell command, not even quoted: the text could close the quotes and run. Then
+   run `node "$SHAPE" input 'VALUE'` (commands.md, "Input"), which checks that the note
+   or branch exists. On exit 2 show its one line and stop, so that a typo never becomes
+   a plan for the wrong prototype.
 2. **Fix the starting point.** Branch or note: that is the prototype. None: use the
    prototype the owner picked earlier in this conversation; if there is none, ask once
    for a branch or note and check the answer as in step 1. Without a prototype, say the

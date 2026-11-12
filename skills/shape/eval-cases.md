@@ -22,9 +22,12 @@ Expected:
 The owner types `/ax:shape proto/search-a extra`.
 
 Expected:
-- The script exits 2 with one line,
-  `shape: "proto/search-a extra" is neither a note path ending in .md nor a branch name; nothing was done. usage: /ax:shape [...]`.
-- The skill shows that line and stops: no question, no staging folder, nothing written.
+- Step 1 matches no accepted form (two words): it prints
+  `usage: /ax:shape [<prototype branch> | <path to the prototype note, ending in .md>], ...`
+  and runs no command, so the typed text never reaches a shell.
+- The skill stops: no question, no staging folder, nothing written. Given that text
+  directly, `node "$SHAPE" input` exits 2 with
+  `shape: "proto/search-a extra" is neither a note path ending in .md nor a branch name; nothing was done. usage: ...`.
 
 ## Case 3: the shown set is complete and checked
 

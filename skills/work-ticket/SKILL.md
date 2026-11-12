@@ -75,8 +75,9 @@ self-check; an independent verifier decides whether it passes.
    Otherwise `git checkout -b BRANCH origin/INTEGRATION`, and check that
    `git rev-parse HEAD` equals `git rev-parse origin/INTEGRATION`, so that you never
    build on stale code.
-5. **Copy untracked files.** Copy each path in `worktree.copy` from `MAIN`
-   into your worktree. Never `git add` them: they may hold credentials.
+5. **Copy untracked files** (`worktree.copy`) from `MAIN` with the helper, which prints
+   paths only; never `cp`, read or `git add` them, since they may hold credentials:
+   `node "${CLAUDE_PLUGIN_ROOT}/skills/tickets/scripts/worktree-copy.mjs" --main <MAIN> --to <your worktree>`; a non-zero exit stops you (step 13). <!-- cc -->
 6. **Baseline check on clean code**, before any change: the Doctor and the fast formal
    checks from the project's verify skill (`verify_skill` in settings; for a repo
    without one, the check command its instructions file or README names; if neither names

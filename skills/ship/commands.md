@@ -78,7 +78,18 @@ check runs without the settings it needs):
 
 ```sh
 git -C <MAIN> worktree add --detach <SCR>/stax-ship <C>
-cp <MAIN>/<each worktree.copy file> <SCR>/stax-ship/<same path>
+```
+
+The copy is the helper's, as its own command: it reads `worktree.copy` from the settings
+and prints paths only, so no command names a file the never-read hook guards
+(`.env.test`) and its contents never reach the transcript. A non-zero exit fails the gate.
+<!-- cc:begin -->
+```sh
+node "${CLAUDE_PLUGIN_ROOT}/skills/tickets/scripts/worktree-copy.mjs" --main <MAIN> --to <SCR>/stax-ship
+```
+<!-- cc:end -->
+
+```sh
 cd <SCR>/stax-ship && <CHECK>
 git -C <MAIN> worktree remove --force <SCR>/stax-ship
 ```

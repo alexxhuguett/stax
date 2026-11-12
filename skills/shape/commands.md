@@ -13,12 +13,18 @@ PS="${CLAUDE_PLUGIN_ROOT}/scripts/parallel-safety.mjs"
 
 ## Input
 
-Pass the owner's argument as **one** shell argument, single-quoted (a `'` inside it
-written `'\''`), or nothing at all when it is empty, so the script judges exactly what
-was typed:
+Pass only the value SKILL.md step 1 matched (`^[A-Za-z0-9_./-]+$`, so it is safe in
+single quotes), or nothing at all when it is empty; never the typed text itself. The
+script then checks that the note exists or the branch resolves:
 
 ```sh
 node "$SHAPE" input 'proto/search-a'
+```
+
+When step 1 matches nothing, print this and run no command:
+
+```text
+usage: /ax:shape [<prototype branch> | <path to the prototype note, ending in .md>], for example: /ax:shape proto/search-a
 ```
 
 | Output | Meaning |
