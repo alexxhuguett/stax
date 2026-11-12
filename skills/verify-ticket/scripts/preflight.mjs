@@ -25,7 +25,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
 import {
   readSettings,
@@ -144,7 +143,9 @@ function main(argv) {
   return 2;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (err) {

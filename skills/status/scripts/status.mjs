@@ -1150,7 +1150,9 @@ async function main(argv) {
   throw new Fail(`status: usage: status.mjs scope '<argument>' | where | show '<argument>' --get '<cmd {id}>' --find-ready '<cmd>' [--run-folder <dir>] [--digests <dir>] [--now <ts>]`, 2);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   try {
     process.exitCode = await main(process.argv.slice(2));
   } catch (err) {

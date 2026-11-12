@@ -45,7 +45,9 @@ and `digests`.
 ## Step 4: the ticket flags
 
 Copy the commands from `adapter_file`'s Tickets table. For the two built-in adapters they are
-the following; put the values from `where` in place of the angle brackets, quoted.
+the following; put the values from `where` in place of the angle brackets, quoted. The
+result is `<ticket flags>` for step 5, written out in full (no shell arrays: the command
+hooks cannot read them and block the call).
 
 **plain-files** (the default). `TP` is the plugin's tickets script; when the project is
 stax itself, use the main checkout's copy (`<main>/scripts/tickets-plain.mjs`), as the
@@ -54,10 +56,11 @@ adapter says, so that a ticket branch never reads tickets with its own edited co
 <!-- cc:begin -->
 ```sh
 TP="${CLAUDE_PLUGIN_ROOT}/scripts/tickets-plain.mjs"
-TICKETS=(--tickets '<tickets_folder>')
 READY="node '$TP' find-ready --json --dir '<tickets_folder>'"
 ```
 <!-- cc:end -->
+
+`<ticket flags>` is `--tickets '<tickets_folder>'`.
 
 With plain files the script reads every entry of the tickets folder itself, read-only,
 exactly as `/ax:ship`'s gate does, so a ticket linked only by its `parent` field is
@@ -72,10 +75,12 @@ against a guessed repo.
 <!-- cc:begin -->
 ```sh
 TG="${CLAUDE_PLUGIN_ROOT}/adapters/github-issues/tickets-gh.mjs"
-TICKETS=(--get "node '$TG' get {id} --repo '<space>' --trust '<github>'")
+GET="node '$TG' get {id} --repo '<space>' --trust '<github>'"
 READY="node '$TG' find-ready --repo '<space>' --trust '<github>'"
 ```
 <!-- cc:end -->
+
+`<ticket flags>` is `--get "$GET"`.
 
 The GitHub adapter prints JSON by default. A company adapter: copy its `get` and
 `find ready` rows the same way, adding whatever its rows say makes the output JSON.
@@ -83,11 +88,11 @@ The GitHub adapter prints JSON by default. A company adapter: copy its `get` and
 ## Step 5: render
 
 ```sh
-node "$ST" show ''        "${TICKETS[@]}" --find-ready "$READY"   # overview
-node "$ST" show 'ACME-12' "${TICKETS[@]}" --find-ready "$READY"   # one ticket, or a subtree's roll-up
-node "$ST" show 'agents'  "${TICKETS[@]}" --find-ready "$READY"
-node "$ST" show 'wave 2'  "${TICKETS[@]}" --find-ready "$READY"
-node "$ST" show 'digest'                                          # no ticket flags needed
+node "$ST" show ''        <ticket flags> --find-ready "$READY"   # overview
+node "$ST" show 'ACME-12' <ticket flags> --find-ready "$READY"   # one ticket, or a subtree's roll-up
+node "$ST" show 'agents'  <ticket flags> --find-ready "$READY"
+node "$ST" show 'wave 2'  <ticket flags> --find-ready "$READY"
+node "$ST" show 'digest'                                        # no ticket flags needed
 ```
 
 Exit codes: 0 printed the view; 1 a failure, with one message on stderr naming the file

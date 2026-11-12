@@ -33,17 +33,26 @@ states per case, and the note lines.
 
 ## Steps
 
-1. **Check the argument.** Pass the argument text, unchanged, on stdin:
-<!-- cc:begin -->
+1. **Check the argument, yourself first.** What was typed after `/ax:stop`:
+   `$ARGUMENTS` <!-- cc -->
+   Trim spaces from both ends and match it, so a typo or a word such as `all` never
+   stops the whole run:
+   - empty: the whole run, and `VALUE` is empty;
+   - `^(?=[A-Z0-9_-]*[0-9])[A-Z0-9][A-Z0-9_-]*$` (uppercase letters, digits, `_` and
+     `-`, with a digit): one ticket, and `VALUE` is that id;
+   - anything else, any character outside `[A-Za-z0-9 _-]`, or over 100 characters:
+     print `usage: /ax:stop [<ticket id>], nothing to stop the whole run, or one ticket
+     id (uppercase letters, digits, "_" and "-", with a digit) to stop one ticket, for
+     example: /ax:stop ACME-12` and stop, running no command at all.
+
+   Never put the typed text in a shell command, not even quoted: the text could close
+   the quotes and run. Pass only the matched `VALUE`; the script checks it again:
    ```sh
-   CTL args stop <<'STAX_STOP_ARGS_END'
-   $ARGUMENTS
-   STAX_STOP_ARGS_END
+   printf '%s\n' 'VALUE' | CTL args stop
    ```
-<!-- cc:end -->
-   Exit 2: print its usage line and stop, changing nothing, so a typo or a word such as
-   `all` never stops the whole run. Exit 0 prints exactly `args: whole run` (step 5) or
-   `args: one ticket <ID>` (step 4); act only on those two lines, never on a guess.
+   Exit 0 prints exactly `args: whole run` (step 5) or `args: one ticket <ID>` (step 4);
+   act only on those two lines, never on a guess. Exit 2: print its usage line and stop,
+   changing nothing.
 2. **Is there a run?** Load the `tickets` skill and run its context steps; find `RUN`.
    Run `CTL state --run-log LOG`. `active` or `paused` goes on; `stopped`, `ended` or
    `none`: say there is no build run to stop and change nothing. `PARENT` is its
@@ -90,12 +99,12 @@ states per case, and the note lines.
 ## Example
 
 ```text
-CTL args stop <<< "ACME-14"  -> args: one ticket ACME-14
+printf '%s\n' 'ACME-14' | CTL args stop -> args: one ticket ACME-14
 stop message to the ACME-14 worker -> 5c0d2e7, pushed; owner: back to ready
 set state ACME-14 approved
 CTL log ... stopped ACME-14 "stop ACME-14, back to ready" \
   --item "ACME-14 t/ACME-14-filters 5c0d2e7 filter chips half done, WIP pushed"
-CTL args stop <<< ""         -> args: whole run      (CTL args stop <<< "all" -> exit 2)
+printf '%s\n' '' | CTL args stop -> args: whole run   (typed "all": usage, no command)
 loop ended; ACME-16 worker and ACME-13 verifier stopped at once
 set state ACME-16 approved; stopped ACME-16 "stop, claim released, back to ready"
 CTL log ... stopped - "stop; queue: merge ACME-12" --item ... ; run-end ACME-10 owner stop

@@ -717,7 +717,9 @@ export function main(argv) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (err) {

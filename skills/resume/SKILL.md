@@ -33,15 +33,11 @@ ticket with its old agent or a new one, and the cases that need the owner.
 
 ## Steps
 
-1. **Check the argument.** Pass the argument text, unchanged, on stdin:
-<!-- cc:begin -->
-   ```sh
-   CTL args resume <<'STAX_RESUME_ARGS_END'
-   $ARGUMENTS
-   STAX_RESUME_ARGS_END
-   ```
-<!-- cc:end -->
-   Exit 2: print its usage line and stop, changing nothing. Exit 0 prints `args: ok`.
+1. **Check the argument, with no command.** Resume takes no argument. What was typed
+   after `/ax:resume`: `$ARGUMENTS` <!-- cc -->
+   If that is anything but empty or spaces, print `usage: /ax:resume, with no arguments`
+   and stop, changing nothing. Never put the typed text in a shell command, not even
+   quoted: the text could close the quotes and run.
 2. **Is anything paused?** Load the `tickets` skill and run its context steps; find
    `RUN`. Run `CTL state --run-log LOG`. `paused` goes on. `active` goes on only if
    `CTL inflight --parent PARENT` lists `paused` tickets (left paused by an earlier
@@ -96,7 +92,7 @@ ticket with its old agent or a new one, and the cases that need the owner.
 ## Example
 
 ```text
-CTL args resume <<< ""     -> args: ok
+no argument, no command    -> go on
 CTL state --run-log LOG    -> run: paused, parent ACME-10; limit lowered from 2 to 1
   note: paused - owner leaving; queue: merge ACME-12, re-run verifier ACME-13
     ACME-14 t/ACME-14-filters 5c0d2e7 filter chips half done, WIP pushed

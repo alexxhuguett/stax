@@ -26,9 +26,10 @@ blockers; an empty run folder.
 `/ax:build ACME-10 ACME-11` (two ids), `/ax:build` (none), `/ax:build "ACME-10"`,
 `/ax:build ACME-10;ls`
 
-- `PLAN args` exits 2 with one line: `build: <reason>. usage: /ax:build <parent ticket
-  id>, ...`.
-- The skill prints that line and stops: no `get`, no run-log line, no claim, no agent.
+- Step 1 matches none of them: it prints `usage: /ax:build <parent ticket id>, ...` and
+  runs no command, so the typed text never reaches a shell. Given any of them directly,
+  `PLAN args` exits 2 with one line: `build: <reason>. usage: ...`.
+- The skill stops: no `get`, no run-log line, no claim, no agent.
 
 ## Case 3: a child id instead of a parent
 

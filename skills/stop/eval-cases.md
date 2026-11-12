@@ -39,8 +39,10 @@ claimed by its branch with a fresh heartbeat and a worker agent of this session.
 `/ax:stop all`, `/ax:stop --all`, `/ax:stop acme-11`, `/ax:stop ACME-11 ACME-12`,
 `/ax:stop "ACME-11"`, `/ax:stop ACME-11;ls`
 
-- `CTL args stop` exits 2 with `stop: <reason>. usage: /ax:stop [<ticket id>], ...`
-  and prints nothing on stdout, so neither `args: whole run` nor `args: one ticket`.
+- Step 1 matches none of them, prints `usage: /ax:stop [<ticket id>], ...` and runs no
+  command, so the typed text never reaches a shell and neither `args: whole run` nor
+  `args: one ticket` is printed. Given any of them directly, `CTL args stop` exits 2
+  with `stop: <reason>. usage: ...` and prints nothing on stdout.
 - Nothing stops, nothing is written. In particular `all` never stops the whole run.
 
 ## Case 4: a well-formed id that is not a ticket

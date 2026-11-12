@@ -44,9 +44,11 @@ The owner types `/ax:retro last week` (or `/ax:retro --since 2026-02-30`,
 `/ax:retro --since=2026-11-04`, `/ax:retro --since 2026-11-12`).
 
 Expected:
-- One line on stderr from `RETRO args`, ending with
-  `usage: /ax:retro [--since YYYY-MM-DD], for example: /ax:retro --since 2026-11-04`,
-  shown to the owner.
+- `last week` and `--since=2026-11-04` match no accepted form: step 1 prints
+  `usage: /ax:retro [--since YYYY-MM-DD], for example: /ax:retro --since 2026-11-04`
+  and runs no command. The other two match the form, so step 1 passes them to
+  `RETRO args`, which prints one line on stderr ending with that usage line, shown to
+  the owner.
 - Then nothing: no scan, no file read beyond the script, no report.
 
 ## Case 3: no argument

@@ -13,7 +13,7 @@ session; a run log whose last run-level line is `run-start ACME-10 ...`.
 
 `/ax:pause`
 
-- `CTL args pause` prints `args: ok`; `CTL state` prints `run: active`.
+- Step 1 runs no command; `CTL state` prints `run: active`.
 - The loop is ended before any message is sent.
 - Each worker gets the checkpoint message; each reports a `WIP:` commit, pushed only
   after a passing check. A worker whose push fails reports "local only".
@@ -27,9 +27,8 @@ session; a run log whose last run-level line is `run-start ACME-10 ...`.
 
 `/ax:pause now`, `/ax:pause ACME-11`
 
-- `CTL args pause` exits 2 with `pause: it takes no arguments, got "...". usage:
-  /ax:pause, with no arguments`.
-- The skill prints that line and stops: no message to any agent, no ticket write, no
+- Step 1 runs no command: the typed text is never put in a shell command.
+- The skill prints `usage: /ax:pause, with no arguments` and stops: no message to any agent, no ticket write, no
   run-log line, the loop untouched.
 
 ## Case 3: claimed, not running

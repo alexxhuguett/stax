@@ -30,6 +30,8 @@ which command was meant or starts explaining one at length.
 
 1. **Check the arguments.** If there are any, print the usage line first, so that the
    owner sees the argument was not understood instead of thinking it filtered the list.
+   Run no command for this check and never put the typed text in a shell command: the
+   text could close the quotes and run.
 2. **Print the listing** below as written, in one code block, from `stax commands`
    to the last line. Don't reword, reorder, shorten or add commands, so that every
    session shows the same list and nothing invented appears in it.

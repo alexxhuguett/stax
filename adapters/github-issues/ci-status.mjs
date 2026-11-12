@@ -5,9 +5,8 @@
 // Prints { "status": "pending|pass|fail|none", "failing": [check names] } on stdout.
 // Fails loudly (stderr, exit 1) when the host is unreachable; exit 2 on bad usage.
 
-import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const EXIT_PENDING = 8; // `gh pr checks --help`: "Additional exit codes: 8: Checks pending"
@@ -98,4 +97,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Run as a script: compare real paths, so a symlinked plugin folder still runs main()
+// instead of importing the module and printing nothing.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url))) main();

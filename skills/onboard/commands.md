@@ -59,10 +59,12 @@ Parse with the stax YAML reader, never by eye, so a value outside the subset sto
 here instead of being misread as the recommended answer:
 <!-- cc:begin -->
 ```sh
-yaml_json() { node --input-type=module -e 'import fs from "node:fs"; import { pathToFileURL } from "node:url"; const { parseYaml } = await import(pathToFileURL(process.argv[2])); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "$1" "$AX/scripts/lib/yaml.mjs"; }
-yaml_json "$DOMAIN_CFG"
+node --input-type=module -e 'import fs from "node:fs"; import { pathToFileURL } from "node:url"; const { parseYaml } = await import(pathToFileURL(process.argv[2])); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "$DOMAIN_CFG" "$AX/scripts/lib/yaml.mjs"
 ```
 <!-- cc:end -->
+
+For another settings file, put its path (`"$REPO_CFG"`, `"$HOME_CFG"`) in place of
+`"$DOMAIN_CFG"`. No shell function: the command hooks can't read one and block it.
 
 A parse error stops onboarding with the file and line: the owner fixes it first, so a
 broken file is never silently replaced.
@@ -97,23 +99,32 @@ staged file and check again. It checks the stax YAML subset, every key and value
 
 ## Diff
 
+The skill's script walks the staged files, so no shell function, subshell or loop is
+needed (the command hooks block those):
+<!-- cc:begin -->
 ```sh
-show_diff() { (cd "$1" && find . -type f | sort) | while read -r f; do
-  if test -e "$2/$f"; then diff -u "$2/$f" "$1/$f"; else echo "new file: $2/${f#./}"; diff -u /dev/null "$1/$f"; fi
-done; }
-show_diff "$STAGE/repo" "$MAIN"; show_diff "$STAGE/domain" "$CFG/stax"
+node "${CLAUDE_SKILL_DIR}/scripts/stage.mjs" diff "$STAGE/repo" "$MAIN"
+node "${CLAUDE_SKILL_DIR}/scripts/stage.mjs" diff "$STAGE/domain" "$CFG/stax"
 ```
+<!-- cc:end -->
 
+Each existing file gets a `diff -u` against its staged copy; a new one gets
+`new file: <path>` and its whole text. A non-zero exit is a failure: report it and stop.
 No output means nothing to change: say "Settings are up to date" and skip the install.
 
 ## Install
 
 Only after the owner's yes to the diff it installs:
 
+<!-- cc:begin -->
 ```sh
-(cd "$STAGE/repo" && find . -type f) | while read -r f; do mkdir -p "$MAIN/$(dirname "$f")" && cp "$STAGE/repo/$f" "$MAIN/$f"; done
-(cd "$STAGE/domain" && find . -type f) | while read -r f; do mkdir -p "$CFG/stax/$(dirname "$f")" && cp "$STAGE/domain/$f" "$CFG/stax/$f"; done
+node "${CLAUDE_SKILL_DIR}/scripts/stage.mjs" install "$STAGE/repo" "$MAIN"
+node "${CLAUDE_SKILL_DIR}/scripts/stage.mjs" install "$STAGE/domain" "$CFG/stax"
 ```
+<!-- cc:end -->
+
+Each copied file prints `installed <path>`; a non-zero exit is a failure: report it and
+stop.
 
 Then re-run the "Check" block on the installed settings files, so a copy that went wrong
 is caught before anything reads them.

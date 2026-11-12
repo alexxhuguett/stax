@@ -46,15 +46,16 @@ Read when a step says so: [launch.md](launch.md), [follow-ups.md](follow-ups.md)
 
 ## Start (once per /ax:build) <!-- cc -->
 
-1. **Check the argument.** Pass the argument text, unchanged, on stdin:
-<!-- cc:begin -->
+1. **Check the argument, yourself first.** Typed after `/ax:build`: `$ARGUMENTS` <!-- cc -->
+   Trimmed of spaces, it must be one id of at most 100 characters matching
+   `^[A-Za-z0-9_-]+$` (`PARENT`); else print `usage: /ax:build <parent ticket id>, exactly
+   one id of letters, digits, "_" and "-", for example: /ax:build ACME-10` and stop with
+   no command run, so a typo never starts the wrong plan. Never put the typed text in a
+   shell command, even quoted (it could close the quotes and run); pass only the match,
+   which the script checks again (exit 2: print its line and stop):
    ```sh
-   PLAN args <<'STAX_BUILD_ARGS_END'
-   $ARGUMENTS
-   STAX_BUILD_ARGS_END
+   printf '%s\n' 'PARENT' | PLAN args
    ```
-<!-- cc:end -->
-   Exit 2: print its usage line and stop, so a typo never starts a run on the wrong plan.
 2. **Settings and the run folder.** Load the `tickets` skill, run its context steps, read
    the keys above and `RUN` (create it if missing). If the run log exists and `PLAN run
    --run-log RUN/run-log.md` prints `run: paused`, stop: the owner uses `/ax:resume`. <!-- cc -->
