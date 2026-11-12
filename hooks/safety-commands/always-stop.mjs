@@ -9,11 +9,10 @@
 // (branches.integration, branches.production, deploy.commands). Fails closed: a crash or a
 // missing or malformed settings file blocks.
 
-import { pathToFileURL } from 'node:url';
 import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
 import { loadProjectSettings, ConfigError } from './lib/config.mjs';
 import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
-import { allow, ask, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
+import { allow, ask, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
 
 const NAME = 'always-stop';
 
@@ -65,6 +64,6 @@ function summary(asks) {
   return `${NAME}: this is on the always-stop list and needs your OK: ${unique.join('; ')}.`;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   await runCli(NAME, handle);
 }

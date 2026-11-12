@@ -8,11 +8,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../scripts/lib/yaml.mjs';
 import { findCredentialPrint, hasCredentialUrl } from './credential-print.mjs';
 import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
-import { runHook } from './run.mjs';
+import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'never-read';
 
@@ -312,6 +311,6 @@ export const defaultDeps = {
   readFile: (p) => fs.readFileSync(p, 'utf8'),
 };
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   runHook(NAME, handle, defaultDeps);
 }

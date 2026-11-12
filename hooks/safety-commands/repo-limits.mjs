@@ -12,12 +12,11 @@
 // missing or malformed domain.yml blocks.
 
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { analyzeBash, analyzeMcp, parseRemote, scanRawTargets, unparsableTargets, normalizeSegments } from './lib/analyze.mjs';
 import { loadDomainAllowed, ConfigError, DEFAULT_BRANCHES } from './lib/config.mjs';
 import { loadRepoConfig, headBranch } from './lib/gitconfig.mjs';
 import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
-import { allow, block, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
+import { allow, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
 
 const NAME = 'repo-limits';
 const REWRITE = 'run git/gh directly with a literal repository on the allowed list (no eval, variables or pipes into git/gh)';
@@ -245,6 +244,6 @@ function makeResolver(deps) {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   await runCli(NAME, handle);
 }

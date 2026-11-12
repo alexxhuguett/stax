@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
 
 const HELP = `usage: node scripts/budget.mjs <command> [options]
@@ -532,6 +532,22 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, e
 
 readSettings.empty = () => ({ per_ticket_usd: null, per_day_usd: null, per_ticket_tokens: null, per_day_tokens: null, timezone: null, project: null, run_folder: null });
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+/**
+ * True when this file is the script node was asked to run. Both sides are resolved to
+ * real paths: node loads the main module by its real path while process.argv[1] keeps
+ * the path as typed, so through a symlinked plugin root a plain comparison is false and
+ * the script would exit 0 without doing anything.
+ */
+function isEntry() {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(self);
+  } catch {
+    return path.resolve(process.argv[1]) === self;
+  }
+}
+
+if (isEntry()) {
   process.exitCode = main(process.argv.slice(2));
 }
