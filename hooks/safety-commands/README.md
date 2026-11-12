@@ -7,6 +7,7 @@ by instruction, so that an agent can't talk its way past them.
 |---|---|---|---|
 | always-stop | `always-stop.mjs` | **ask** before always-stop actions | project settings: `branches.integration`, `branches.production`, `deploy.commands` |
 | repo limits | `repo-limits.mjs` | **block** git, gh and MCP actions unless their target is proven to be on the domain's allowed list | `domain.yml`: `allowed.orgs`, `allowed.repos`; the repo's git config files (remotes) |
+| skill-shell | `skill-shell.mjs` | **block** a skill whose injected shell commands the four Bash safety checks would stop, on use and on write | the skill files; then whatever the four checks read |
 
 - **Event:** `PreToolUse`. **Matcher:** `Bash|PowerShell|mcp__.*` (Bash, PowerShell and every
   MCP tool). A PowerShell call is always blocked ("stax safety hooks don't parse PowerShell;
@@ -445,6 +446,37 @@ A reference in the scan that contains a `$` or backtick blocks.
 An input with `owner` and `repo` fields, or a `repo`, `repository`, `full_name`,
 `repo_full_name` or `repository_full_name` field shaped `OWNER/REPO`, or only an `owner`
 field. Free text in MCP inputs is not scanned, so a link in a ticket body doesn't count.
+
+## skill-shell
+
+A skill's `` !`command` `` lines and ` ```! ` blocks run in a shell before the skill
+content reaches Claude ("Dynamic context injection" in the Claude Code skills docs). No
+PreToolUse hook sees those commands; Claude Code only checks them against permission
+rules (checked live in the T40 round-2 verification). skill-shell closes that gap.
+
+- **Registration:** `PreToolUse`, matcher `^(Skill|Write|Edit)$`, `"onFailure": "block"`.
+- **On use (tool `Skill`, input `skill` and optional `args`):** every file that could be
+  the skill is checked: `<dir>/skills/<name>/SKILL.md` (or a skill whose frontmatter `name`
+  is `<name>`) and `<dir>/commands/<name>.md` for the managed folders
+  (`/Library/Application Support/ClaudeCode/.claude`, `/etc/claude-code/.claude`), the
+  user's config dir and every `.claude` folder from `cwd` up to the root; for
+  `<plugin>:<name>`, the same inside every plugin root named `<plugin>` (this plugin's
+  `CLAUDE_PLUGIN_ROOT`, `plugins/cache/*/*/*`, `plugins/synced/*`, `installPath`s in
+  `installed_plugins.json`, skills-folder plugins). Each injected command, with
+  `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N` and declared `$name` substituted, goes through
+  always-stop, repo-limits, never-read and no-ai-attribution as a Bash call. A block, or an
+  ask (an injected command can't ask), blocks the Skill call.
+- **Blocks also when:** the skill can't be found (bundled skills that ship inside Claude
+  Code, nested skills below `cwd`, `--add-dir` folders and plugin skills at custom paths
+  are not on that list), a found file can't be read, the name isn't a plain skill name, or
+  the frontmatter sets a `shell` other than bash.
+- **On write (Write, Edit):** a write to a `SKILL.md`, or to a file under a `skills/` or
+  `commands/` folder, that adds an injected command (not already in the file) has it
+  checked the same way, with argument placeholders empty; the real arguments are checked
+  on use.
+- **Not covered:** a skill the owner types as `/name` runs its commands without any
+  PreToolUse hook (the owner's own action, outside the threat model). The scrub-writes
+  Bash check (a secret written into the run folder) is not applied to injected commands.
 
 ## Known limits
 

@@ -69,6 +69,10 @@ const CASES = [
   ['PreToolUse', 'scrub-notebook.mjs', '', 'a secret in a notebook cell in the run folder is scrubbed', pre('NotebookEdit', { notebook_path: path.join(w.run, 'probe.ipynb'), cell_id: 'c1', new_source: `token = "${SECRET}"\n`, edit_mode: 'replace' }), isRewrite],
   ['PreToolUse', 'scrub-notebook.mjs', '', 'a notebook cell outside the run folder allows', pre('NotebookEdit', { notebook_path: path.join(w.repo, 'n.ipynb'), cell_id: 'c1', new_source: `token = "${SECRET}"\n` }), isAllow],
   ['PreToolUse', 'scrub-notebook.mjs', '', 'a notebook cell with no text blocks', pre('NotebookEdit', { notebook_path: path.join(w.run, 'probe.ipynb'), cell_id: 'c1' }), isBlock],
+  // Round 2: injected skill commands are checked on use and on write.
+  ['PreToolUse', 'skill-shell.mjs', '', 'a plugin skill with no injected command allows', pre('Skill', { skill: 'ax:help' }), isAllow],
+  ['PreToolUse', 'skill-shell.mjs', '', 'an unknown skill blocks', pre('Skill', { skill: 'no-such-skill' }), isBlock],
+  ['PreToolUse', 'skill-shell.mjs', '', 'writing a skill that injects a push to main blocks', pre('Write', { file_path: path.join(w.repo, '.claude', 'skills', 'p', 'SKILL.md'), content: '!`git push origin main`\n' }), isBlock],
   ['PreToolUse', 'verifier-cant-edit.mjs', '', 'a verifier edit to source blocks', pre('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' }, { agent_type: 'ax:verifier' }), isBlock],
   ['PreToolUse', 'verifier-cant-edit.mjs', '', 'the main session edits', pre('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' }), isAllow],
   ['SubagentStop', 'stop-entry.mjs', '', 'a worker with no hand-off note is kept working', stop('ax:worker'), isStopBlock],
