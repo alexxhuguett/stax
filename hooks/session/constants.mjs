@@ -20,6 +20,16 @@
 
 export const EXIT_OK = 0;
 
+// The lowest Claude Code version the safety hooks are complete on: "onFailure": "block"
+// needs v2.1.295 (#block-the-action-when-a-hook-fails) and Bash-matched hooks run on
+// Monitor commands from v2.1.314 (#match-monitor-commands). A plugin can't declare a
+// minimum Claude Code version and SessionStart can't block, so session start warns.
+export const MIN_CLAUDE_CODE = [2, 1, 314];
+// Where the running version is read from: Claude Code sets AI_AGENT in the processes it
+// spawns, for example "claude-code_2-1-322_agent". Not in the docs; when it is missing or
+// in another form the version is unknown and nothing is said.
+export const ENV_AGENT = 'AI_AGENT';
+
 export const EVENT_SESSION_START = 'SessionStart';
 export const EVENT_POST_TOOL_USE = 'PostToolUse';
 

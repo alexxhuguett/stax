@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseYaml } from '../../scripts/lib/yaml.mjs';
 import { findCredentialPrint, hasCredentialUrl } from './credential-print.mjs';
-import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, TOOL_FIELDS } from './constants.mjs';
+import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, POWERSHELL_REASON, POWERSHELL_TOOL, TOOL_FIELDS } from './constants.mjs';
 import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'never-read';
@@ -254,6 +254,7 @@ export function handle(payload, deps) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('the payload has no tool_input object');
   }
+  if (tool === POWERSHELL_TOOL) return { decision: 'block', reason: `${POWERSHELL_REASON}.` };
   if (!Object.hasOwn(TOOL_FIELDS, tool)) return { decision: 'allow' };
 
   const home = deps.homedir();
@@ -271,6 +272,16 @@ export function handle(payload, deps) {
     raws = [];
     if (p !== null) raws.push(p);
     if (glob !== null) raws.push(path.posix.join(p !== null ? p : cwd, glob));
+  } else if (tool === 'LSP') {
+    // Every path-like field the call carries is checked; a call with none can't be
+    // checked, so it blocks.
+    raws = f.paths
+      .map((k) => optionalString(input, k, tool))
+      .filter((v) => v !== null)
+      .map((v) => (v.startsWith('file://') ? decodeURIComponent(v.slice('file://'.length)) : v));
+    if (raws.length === 0) {
+      return { decision: 'block', reason: `the LSP call names no file (${f.paths.join(', ')}), so never-read can't check it. Read the file with Read instead.` };
+    }
   } else if (tool === 'Glob') {
     const pattern = requiredString(input, f.pattern, tool);
     const p = optionalString(input, f.path, tool);

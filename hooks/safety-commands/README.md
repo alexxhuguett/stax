@@ -8,7 +8,9 @@ by instruction, so that an agent can't talk its way past them.
 | always-stop | `always-stop.mjs` | **ask** before always-stop actions | project settings: `branches.integration`, `branches.production`, `deploy.commands` |
 | repo limits | `repo-limits.mjs` | **block** git, gh and MCP actions unless their target is proven to be on the domain's allowed list | `domain.yml`: `allowed.orgs`, `allowed.repos`; the repo's git config files (remotes) |
 
-- **Event:** `PreToolUse`. **Matcher:** `Bash|mcp__.*` (Bash and every MCP tool). Each hook
+- **Event:** `PreToolUse`. **Matcher:** `Bash|PowerShell|mcp__.*` (Bash, PowerShell and every
+  MCP tool). A PowerShell call is always blocked ("stax safety hooks don't parse PowerShell;
+  use Bash for this command"): the hooks read only Bash's grammar. Each hook
   allows any other tool without reading anything.
 - **Command:** `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-commands/<hook>.mjs"`; the payload
   arrives as JSON on stdin. Registered in `hooks/hooks.json` (T40) with

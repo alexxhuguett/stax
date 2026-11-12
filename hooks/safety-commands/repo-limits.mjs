@@ -16,7 +16,7 @@ import { analyzeBash, analyzeMcp, parseRemote, scanRawTargets, unparsableTargets
 import { loadDomainAllowed, ConfigError, DEFAULT_BRANCHES } from './lib/config.mjs';
 import { loadRepoConfig, headBranch } from './lib/gitconfig.mjs';
 import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
-import { allow, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
+import { allow, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX, POWERSHELL_REASON, POWERSHELL_TOOL } from './lib/protocol.mjs';
 
 const NAME = 'repo-limits';
 const REWRITE = 'run git/gh directly with a literal repository on the allowed list (no eval, variables or pipes into git/gh)';
@@ -40,6 +40,7 @@ function decide(payload, deps) {
   if (typeof tool !== 'string') throw new Error('the payload has no tool_name');
   const input = payload.tool_input;
 
+  if (tool === POWERSHELL_TOOL) return block(`${NAME}: ${POWERSHELL_REASON}.`);
   let targets;
   let shape = null;
   if (tool.startsWith(MCP_PREFIX)) {
