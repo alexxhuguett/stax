@@ -22,6 +22,11 @@ export const EXIT_BLOCK = 2;
 export const DECISION_ASK = 'ask';
 export const BASH_TOOL = 'Bash';
 export const MCP_PREFIX = 'mcp__';
+// The PowerShell tool runs shell commands (hooks reference: match `Bash|PowerShell` in hooks
+// that inspect shell commands). These hooks don't parse PowerShell, so every PowerShell call
+// is blocked with this reason (closed by construction).
+export const POWERSHELL_TOOL = 'PowerShell';
+export const POWERSHELL_REASON = "stax safety hooks don't parse PowerShell; use Bash for this command";
 
 /** A hook result: allow (no decision), ask, or block. */
 export const allow = () => ({ decision: 'allow', reason: '' });

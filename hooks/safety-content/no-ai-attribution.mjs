@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, MCP_PREFIX, TOOL_FIELDS } from './constants.mjs';
+import { FIELD_CWD, FIELD_TOOL_INPUT, FIELD_TOOL_NAME, MCP_PREFIX, POWERSHELL_REASON, POWERSHELL_TOOL, TOOL_FIELDS } from './constants.mjs';
 import { isEntry, runHook } from './run.mjs';
 
 const NAME = 'no-ai-attribution';
@@ -246,6 +246,8 @@ export function handle(payload, deps) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new Error('the payload has no tool_input object');
   }
+
+  if (tool === POWERSHELL_TOOL) return { decision: 'block', reason: `${POWERSHELL_REASON}.` };
 
   const texts = [];
   if (tool === 'Bash') {

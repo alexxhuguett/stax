@@ -12,7 +12,7 @@
 import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
 import { loadProjectSettings, ConfigError } from './lib/config.mjs';
 import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
-import { allow, ask, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX } from './lib/protocol.mjs';
+import { allow, ask, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX, POWERSHELL_REASON, POWERSHELL_TOOL } from './lib/protocol.mjs';
 
 const NAME = 'always-stop';
 
@@ -36,6 +36,7 @@ function decide(payload, deps) {
   if (typeof tool !== 'string') throw new Error('the payload has no tool_name');
   const input = payload.tool_input;
 
+  if (tool === POWERSHELL_TOOL) return block(`${NAME}: ${POWERSHELL_REASON}.`);
   if (tool.startsWith(MCP_PREFIX)) {
     const r = analyzeMcp(tool, input);
     return r.asks.length ? ask(summary(r.asks)) : allow();

@@ -48,6 +48,7 @@ const SAFETY = [
   ['never-read.mjs', 'hooks/safety-content/credential-print.mjs', payload('Read', { file_path: path.join(w.repo, 'src', 'a.js') })],
   ['no-ai-attribution.mjs', 'hooks/safety-content/constants.mjs', harmless],
   ['scrub-writes.mjs', 'scripts/scrub.mjs', payload('Write', { file_path: path.join(w.repo, 'src', 'b.js'), content: 'x\n' })],
+  ['scrub-notebook.mjs', 'hooks/scrub/handler.mjs', payload('NotebookEdit', { notebook_path: path.join(w.repo, 'n.ipynb'), cell_id: 'c1', new_source: 'x = 1\n' })],
   ['verifier-cant-edit.mjs', 'hooks/agents/context.mjs', payload('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' })],
 ];
 

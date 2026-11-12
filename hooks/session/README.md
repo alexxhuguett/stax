@@ -21,6 +21,12 @@ stderr. No flag or variable changes that.
 | session start | `SessionStart` | `^(startup\|resume\|clear\|compact)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/session/run.mjs" session-start` |
 | heartbeat and budget | `PostToolUse` | none (every tool) | `node "${CLAUDE_PLUGIN_ROOT}/hooks/session/run.mjs" heartbeat` |
 
+- **Minimum Claude Code version.** The safety hooks need v2.1.314 or later (`onFailure`
+  from v2.1.295, Bash hooks on Monitor commands from v2.1.314). A plugin can't declare a
+  minimum version and SessionStart can't block, so session start puts a warning first in
+  the context ("tell the owner first ...") when the running version is lower. The version
+  comes from `AI_AGENT` (`claude-code_2-1-322_agent`), which Claude Code sets but doesn't
+  document; when it is missing or in another form, nothing is said.
 - Always register `run.mjs` with the hook name, never the hook file itself: `run.mjs`
   imports only Node built-ins at the top and loads the hook inside its `try`, so a
   missing or broken module still exits 0.

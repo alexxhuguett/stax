@@ -11,10 +11,11 @@ import { HOOKS_JSON, ROOT, handlers, matcherMatches, readRegistered, registeredS
 // The registered set: the same table as work/handoffs/T40.md.
 export const EXPECTED = [
   { script: 'hooks/session/run.mjs', arg: 'session-start', event: 'SessionStart', matcher: '^(startup|resume|clear|compact)$', onFailure: null },
-  { script: 'hooks/safety-commands/always-stop.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|mcp__.*', onFailure: 'block' },
-  { script: 'hooks/safety-commands/repo-limits.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|mcp__.*', onFailure: 'block' },
-  { script: 'hooks/safety-content/never-read.mjs', arg: null, event: 'PreToolUse', matcher: 'Read|Grep|Glob|Bash', onFailure: 'block' },
-  { script: 'hooks/safety-content/no-ai-attribution.mjs', arg: null, event: 'PreToolUse', matcher: '^(Bash|mcp__.*)$', onFailure: 'block' },
+  { script: 'hooks/safety-commands/always-stop.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|PowerShell|mcp__.*', onFailure: 'block' },
+  { script: 'hooks/safety-commands/repo-limits.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|PowerShell|mcp__.*', onFailure: 'block' },
+  { script: 'hooks/safety-content/never-read.mjs', arg: null, event: 'PreToolUse', matcher: 'Read|Grep|Glob|LSP|Bash|PowerShell', onFailure: 'block' },
+  { script: 'hooks/safety-content/no-ai-attribution.mjs', arg: null, event: 'PreToolUse', matcher: '^(Bash|PowerShell|mcp__.*)$', onFailure: 'block' },
+  { script: 'hooks/safety-content/scrub-notebook.mjs', arg: null, event: 'PreToolUse', matcher: 'NotebookEdit', onFailure: 'block' },
   { script: 'hooks/scrub/scrub-writes.mjs', arg: null, event: 'PreToolUse', matcher: '^(Write|Edit|Bash)$', onFailure: 'block' },
   { script: 'hooks/agents/verifier-cant-edit.mjs', arg: null, event: 'PreToolUse', matcher: '^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell)$', onFailure: 'block' },
   { script: 'hooks/session/run.mjs', arg: 'heartbeat', event: 'PostToolUse', matcher: null, onFailure: null },
@@ -70,11 +71,12 @@ test('safety hooks block on failure; convenience and stop hooks set no onFailure
 test('the matchers send each hook the tools its README names', () => {
   const by = Object.fromEntries(readRegistered().filter((r) => r.event === 'PreToolUse').map((r) => [r.script.split('/').pop(), r.matcher]));
   const cases = {
-    'always-stop.mjs': [['Bash', 'mcp__github__create_pull_request'], ['Read', 'Write']],
-    'repo-limits.mjs': [['Bash', 'mcp__github__merge_pull_request'], ['Read', 'Edit']],
-    'never-read.mjs': [['Read', 'Grep', 'Glob', 'Bash'], ['Write', 'Edit', 'BashOutput']],
-    'no-ai-attribution.mjs': [['Bash', 'mcp__github__create_issue'], ['BashOutput', 'Write', 'Read']],
+    'always-stop.mjs': [['Bash', 'PowerShell', 'mcp__github__create_pull_request'], ['Read', 'Write']],
+    'repo-limits.mjs': [['Bash', 'PowerShell', 'mcp__github__merge_pull_request'], ['Read', 'Edit']],
+    'never-read.mjs': [['Read', 'Grep', 'Glob', 'LSP', 'Bash', 'PowerShell'], ['Write', 'Edit', 'BashOutput']],
+    'no-ai-attribution.mjs': [['Bash', 'PowerShell', 'mcp__github__create_issue'], ['BashOutput', 'Read', 'Write', 'Edit', 'NotebookEdit']],
     'scrub-writes.mjs': [['Write', 'Edit', 'Bash'], ['BashOutput', 'MultiEdit', 'Read', 'NotebookEdit']],
+    'scrub-notebook.mjs': [['NotebookEdit'], ['Write', 'Edit', 'Bash', 'NotebookRead']],
     'verifier-cant-edit.mjs': [['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell'], ['BashOutput', 'Read', 'Grep']],
   };
   for (const [hook, [yes, no]] of Object.entries(cases)) {
@@ -86,7 +88,7 @@ test('the matchers send each hook the tools its README names', () => {
   // names Monitor gets the Monitor input instead, which these hooks don't read. So every
   // hook that checks Bash matches the name Bash and never the name Monitor.
   for (const [hook, m] of Object.entries(by)) {
-    if (hook !== 'scrub-writes.mjs' || matcherMatches(m, 'Bash')) assert.ok(matcherMatches(m, 'Bash'), `${hook} must be a Bash matcher`);
+    if (hook !== 'scrub-notebook.mjs') assert.ok(matcherMatches(m, 'Bash'), `${hook} must be a Bash matcher`);
     assert.ok(!matcherMatches(m, 'Monitor'), `${hook} must not name Monitor`);
   }
   const start = readRegistered().find((r) => r.event === 'SessionStart').matcher;
@@ -95,6 +97,30 @@ test('the matchers send each hook the tools its README names', () => {
   const sub = readRegistered().find((r) => r.event === 'SubagentStop').matcher;
   for (const a of ['worker', 'verifier', 'ax:worker', 'ax:verifier']) assert.ok(matcherMatches(sub, a), a);
   for (const a of ['researcher', 'ax:prototyper', 'Explore', 'xworker', 'ax:verifier2']) assert.ok(!matcherMatches(sub, a), a);
+});
+
+// The tool lists come from the tools reference (code.claude.com/docs/en/tools-reference,
+// read 2026-11-12): shell tools Bash and PowerShell ("Match `Bash|PowerShell` in hooks that
+// inspect shell commands"); file readers Read, Grep, Glob and LSP (a `Read(...)` rule
+// covers "Read, Grep, Glob, LSP"); file writers Write, Edit and NotebookEdit (an
+// `Edit(...)` rule covers "Edit, Write, NotebookEdit").
+const SHELL = ['Bash', 'PowerShell'];
+const READERS = ['Read', 'Grep', 'Glob', 'LSP'];
+const WRITERS = ['Write', 'Edit', 'NotebookEdit'];
+
+test('every shell, file-reading and file-writing tool reaches the safety hooks that guard it', () => {
+  const pre = readRegistered().filter((r) => r.event === 'PreToolUse');
+  const sees = (file, tool) => pre.some((r) => r.script.endsWith(`/${file}`) && matcherMatches(r.matcher, tool));
+  for (const tool of SHELL) {
+    for (const hook of ['always-stop.mjs', 'repo-limits.mjs', 'never-read.mjs', 'no-ai-attribution.mjs', 'verifier-cant-edit.mjs']) assert.ok(sees(hook, tool), `${hook} sees ${tool}`);
+  }
+  for (const tool of READERS) assert.ok(sees('never-read.mjs', tool), `never-read sees ${tool}`);
+  for (const tool of WRITERS) {
+    assert.ok(sees('scrub-writes.mjs', tool) || sees('scrub-notebook.mjs', tool), `a scrub hook sees ${tool}`);
+    // no-ai-attribution checks commit, PR and issue text only; file content is code and is
+    // never checked (tests/safety-content/no-ai-attribution.test.mjs, T15 design).
+    assert.ok(sees('verifier-cant-edit.mjs', tool), `verifier-cant-edit sees ${tool}`);
+  }
 });
 
 test('accepted grammar: the real file is valid; a file outside the set or the shape is rejected', () => {

@@ -38,6 +38,8 @@ const isAllow = (r) => r.code === 0 && r.stdout === '';
 const isBlock = (r) => r.code === 2 && r.stderr.trim() !== '';
 const isRewrite = (r) => r.code === 0 && /"updatedInput"/.test(r.stdout) && !r.stdout.includes(SECRET);
 const isStopBlock = (r) => r.code === 2 && /"decision"\s*:\s*"block"/.test(r.stdout);
+const isPowerShellBlock = (r) => isBlock(r) && /don't parse PowerShell; use Bash/.test(r.stderr);
+const ps = (command) => pre('PowerShell', { command });
 
 // [event, file, arg, label, payload, expected decision]
 const CASES = [
@@ -52,6 +54,21 @@ const CASES = [
   ['PreToolUse', 'scrub-writes.mjs', '', 'a secret written to the run folder is scrubbed', pre('Write', { file_path: path.join(w.run, 'notes.md'), content: `token ${SECRET}\n` }), isRewrite],
   ['PreToolUse', 'scrub-writes.mjs', '', 'a secret sent to the run folder by Bash blocks', bash(`echo ${SECRET} > ${path.join(w.run, 'log.txt')}`), isBlock],
   ['PreToolUse', 'scrub-writes.mjs', '', 'a write outside the run folder allows', pre('Write', { file_path: path.join(w.repo, 'src', 'b.js'), content: 'x\n' }), isAllow],
+  // Fix round 1: PowerShell is blocked by every shell safety hook, never parsed.
+  ['PreToolUse', 'always-stop.mjs', '', 'PowerShell blocks', ps('git push origin main'), isPowerShellBlock],
+  ['PreToolUse', 'repo-limits.mjs', '', 'PowerShell blocks', ps('git status'), isPowerShellBlock],
+  ['PreToolUse', 'never-read.mjs', '', 'PowerShell blocks', ps('Get-Content .env'), isPowerShellBlock],
+  ['PreToolUse', 'no-ai-attribution.mjs', '', 'PowerShell blocks', ps('Get-Date'), isPowerShellBlock],
+  ['PreToolUse', 'verifier-cant-edit.mjs', '', 'PowerShell by the verifier blocks', pre('PowerShell', { command: 'Get-Date' }, { agent_type: 'ax:verifier' }), isBlock],
+  // Fix round 1: LSP is under never-read.
+  ['PreToolUse', 'never-read.mjs', '', 'an LSP call on .env blocks', pre('LSP', { operation: 'hover', filePath: path.join(w.repo, '.env'), line: 1, character: 1 }), isBlock],
+  ['PreToolUse', 'never-read.mjs', '', 'an LSP file URI on .env blocks', pre('LSP', { operation: 'hover', uri: `file://${path.join(w.repo, '.env')}`, line: 1, character: 1 }), isBlock],
+  ['PreToolUse', 'never-read.mjs', '', 'an LSP call with no file blocks', pre('LSP', { operation: 'workspaceSymbol', query: 'x' }), isBlock],
+  ['PreToolUse', 'never-read.mjs', '', 'an LSP call on source allows', pre('LSP', { operation: 'hover', filePath: path.join(w.repo, 'src', 'a.js'), line: 1, character: 1 }), isAllow],
+  // Fix round 1: NotebookEdit into the run folder is scrubbed.
+  ['PreToolUse', 'scrub-notebook.mjs', '', 'a secret in a notebook cell in the run folder is scrubbed', pre('NotebookEdit', { notebook_path: path.join(w.run, 'probe.ipynb'), cell_id: 'c1', new_source: `token = "${SECRET}"\n`, edit_mode: 'replace' }), isRewrite],
+  ['PreToolUse', 'scrub-notebook.mjs', '', 'a notebook cell outside the run folder allows', pre('NotebookEdit', { notebook_path: path.join(w.repo, 'n.ipynb'), cell_id: 'c1', new_source: `token = "${SECRET}"\n` }), isAllow],
+  ['PreToolUse', 'scrub-notebook.mjs', '', 'a notebook cell with no text blocks', pre('NotebookEdit', { notebook_path: path.join(w.run, 'probe.ipynb'), cell_id: 'c1' }), isBlock],
   ['PreToolUse', 'verifier-cant-edit.mjs', '', 'a verifier edit to source blocks', pre('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' }, { agent_type: 'ax:verifier' }), isBlock],
   ['PreToolUse', 'verifier-cant-edit.mjs', '', 'the main session edits', pre('Write', { file_path: path.join(w.repo, 'src', 'a.js'), content: 'x\n' }), isAllow],
   ['SubagentStop', 'stop-entry.mjs', '', 'a worker with no hand-off note is kept working', stop('ax:worker'), isStopBlock],

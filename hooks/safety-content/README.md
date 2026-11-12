@@ -14,10 +14,23 @@ controls such as file permissions or a sandboxed user; these hooks don't provide
 
 | Hook | Event | Matcher | Command |
 |---|---|---|---|
-| never-read | `PreToolUse` | `Read\|Grep\|Glob\|Bash` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/never-read.mjs"` |
-| no-ai-attribution | `PreToolUse` | `^(Bash\|mcp__.*)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/no-ai-attribution.mjs"` |
+| never-read | `PreToolUse` | `Read\|Grep\|Glob\|LSP\|Bash\|PowerShell` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/never-read.mjs"` |
+| no-ai-attribution | `PreToolUse` | `^(Bash\|PowerShell\|mcp__.*)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/no-ai-attribution.mjs"` |
+| scrub-notebook | `PreToolUse` | `NotebookEdit` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-content/scrub-notebook.mjs"` |
 
-The second matcher is a regular expression (Claude Code reads a matcher with characters
+- **Tools, from the Claude Code tools reference:** a `Read(...)` rule covers "Read, Grep,
+  Glob, LSP", so never-read sees all four. Shell commands run through Bash or PowerShell
+  ("Match `Bash|PowerShell` in hooks that inspect shell commands").
+- **PowerShell is blocked, never parsed.** never-read and no-ai-attribution block every
+  PowerShell call ("stax safety hooks don't parse PowerShell; use Bash for this command").
+- **LSP:** never-read checks every path field the call carries (`filePath`, `file_path`,
+  `path`, a `file://` `uri`); the hooks reference doesn't document LSP's input, so a call
+  that names no file is blocked.
+- **scrub-notebook** is the secret scrub for NotebookEdit, which scrub-writes
+  (`hooks/scrub/`) doesn't read: a cell written into the run folder has its `new_source`
+  scrubbed, with the scrub hook's own run-folder rules and output. Any error blocks.
+
+The no-ai-attribution matcher is a regular expression (Claude Code reads a matcher with characters
 other than letters, digits, `_`, `-`, spaces, `,` and `|` as an unanchored regex), so it is
 anchored to keep tools such as `BashOutput` out.
 

@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { FIELD_CWD, LAST_LOG_LINES, LINE_MAX, MAX_LINES } from './constants.mjs';
+import { ENV_AGENT, FIELD_CWD, LAST_LOG_LINES, LINE_MAX, MAX_LINES, MIN_CLAUDE_CODE } from './constants.mjs';
 import { gitContext, loadProject, runFolder } from './project.mjs';
 
 // docs/contracts/run-log.md, "Line format".
@@ -162,8 +162,36 @@ export function contextLines(payload, deps) {
   return lines;
 }
 
-/** SessionStart: plain stdout, at most MAX_LINES lines of at most LINE_MAX characters. */
+/** The running Claude Code version as [major, minor, patch] from AI_AGENT, or null. */
+export function runningVersion(env) {
+  const v = env && typeof env[ENV_AGENT] === 'string' ? env[ENV_AGENT] : '';
+  const m = /^claude-code_(\d+)-(\d+)-(\d+)(?:_|$)/.exec(v);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** The warning line when the running version is known and below MIN_CLAUDE_CODE, else null. */
+export function versionWarning(env) {
+  const v = runningVersion(env);
+  if (v === null) return null;
+  const min = MIN_CLAUDE_CODE;
+  const cmp = v[0] - min[0] || v[1] - min[1] || v[2] - min[2];
+  if (cmp >= 0) return null;
+  return `WARNING, tell the owner first: Claude Code ${v.join('.')} is older than ${min.join('.')}, so stax safety hooks can fail open (crash, Monitor). Update Claude Code before any /ax:build.`;
+}
+
+/**
+ * SessionStart: plain stdout, at most MAX_LINES lines of at most LINE_MAX characters. A
+ * version warning comes first, and is still printed when the rest of the context fails.
+ */
 export function handle(payload, deps) {
-  const lines = contextLines(payload, deps).map(clip).slice(0, MAX_LINES);
-  return { stdout: lines.join('\n') };
+  const warning = versionWarning(deps.env);
+  let lines;
+  try {
+    lines = contextLines(payload, deps);
+  } catch (err) {
+    if (warning === null) throw err;
+    lines = [];
+  }
+  if (warning !== null) lines = [warning, ...lines];
+  return { stdout: lines.map(clip).slice(0, MAX_LINES).join('\n') };
 }
