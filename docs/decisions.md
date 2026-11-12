@@ -802,3 +802,15 @@ validators unless something fails open in live code; finish the remaining ticket
 
 **Why.** The gate and validator tickets kept failing on rarer edge cases while the build
 waited; the remaining risk is narrow and the coordinator writes round numbers on every line.
+
+## 2026-11-12: Skill shell lines: no Skill hook; onboarding offers the setting, recommends off
+
+**Decision (owner).** T40 merges without the `skill-shell` hook. Onboarding offers
+`disableSkillShellExecution` with its trade-off (it closes the skill-shell gap, but disables
+`!` lines in built-in and account skills) and recommends leaving it off for now; the README
+documents the gap. The owner's smoke test checks that the setting blocks a `!` line when on.
+The question is in backlog B10.
+
+**Why.** A hook on `Skill` missed eight mistake-type forms live, cannot see a skill edited
+after session start, and blocked every bundled skill and `/ax:resume`'s `/loop` step. No ax
+skill uses `!` lines.

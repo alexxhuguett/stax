@@ -144,6 +144,12 @@ to each. Many were accepted as a sensible first version, not a final answer.
   the T00 rounds (five verification rounds on the YAML reader during the v1 build).
   Added 2026-11-10.
 
+- Skill shell lines (from T40): should stax recommend `disableSkillShellExecution: true` by
+  default? It closes the gap where a skill's `!` lines run shell commands no safety hook sees
+  (including a skill edited after session start), but disables `!` lines in built-in and
+  account skills. A PreToolUse hook on `Skill` can't close it: it misses eight forms and
+  blocks every bundled skill (T40 round 3).
+
 ## B11. Rehearsal project with planted problems (first to pick up)
 A tiny fixture repo on the plain-files tracker with a few tickets and planted problems: a
 bug the verifier must catch, a worker that weakens a test (the tampering check must catch
