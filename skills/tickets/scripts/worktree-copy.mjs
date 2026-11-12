@@ -13,10 +13,23 @@
 // <config dir>/stax/projects/<folder name of main>.yml (config dir: --config-dir, else
 // $CLAUDE_CONFIG_DIR, else ~/.claude); no setting means an empty list.
 //
+// Symlinks are refused on both sides, by construction (T50 round 3), so a secret is never
+// copied out of the main checkout or written through a link to a path never-read does not
+// guard:
+// - source: every component of <main>/<path> is checked with lstat; none may be a
+//   symlink, the file must be a regular file, and its real path must be inside the real
+//   path of <main>; it is opened with O_NOFOLLOW;
+// - destination: every folder between <to> and the file is checked with lstat and must
+//   be a real folder (missing ones are created one at a time); an existing file must be
+//   a regular file, not a symlink. The bytes go to a new temporary file in the same
+//   folder, opened exclusively ("wx"), which is then renamed over the destination: the
+//   destination itself is never opened for writing.
+//
 // Prints "copied <path>" per file, or "worktree-copy: nothing listed in worktree.copy".
-// Exit 1 with one line on stderr, before copying anything, when a settings file does not
-// parse, the list is not a list of repo-relative paths, a listed file is not a regular
-// file in <main>, or <to> is not a folder. Exit 2 on bad usage.
+// Exit 1 with one line on stderr naming paths only, before copying anything, when a
+// settings file does not parse, the list is not a list of repo-relative paths, a listed
+// file is not a regular file in <main> (or a symlink is on the way), a destination is a
+// symlink or not a regular file, or <to> is not a folder. Exit 2 on bad usage.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,21 +75,99 @@ export function copyFiles({ main, to, configDir }) {
   if (!fs.statSync(mainAbs, { throwIfNoEntry: false })?.isDirectory()) throw new Failure(`--main ${mainAbs} is not a folder`);
   if (!fs.statSync(toAbs, { throwIfNoEntry: false })?.isDirectory()) throw new Failure(`--to ${toAbs} is not a folder`);
   if (fs.realpathSync(mainAbs) === fs.realpathSync(toAbs)) throw new Failure('--to is the main checkout itself; give the worktree');
+  const mainReal = fs.realpathSync(mainAbs);
+  const toReal = fs.realpathSync(toAbs);
   const list = copyList(loadSettings(mainAbs, configDir));
-  // Check every file before copying any, so a bad entry never leaves half a copy.
+  // Check every file on both sides before copying any, so a bad entry never leaves half
+  // a copy; the copy checks again right before it writes.
   for (const rel of list) {
-    if (!fs.statSync(path.join(mainAbs, rel), { throwIfNoEntry: false })?.isFile()) {
-      throw new Failure(`${rel} is listed in worktree.copy but is not a file in ${mainAbs}; nothing copied`);
-    }
+    checkSource(mainReal, rel);
+    checkDestination(toReal, rel, { create: false });
   }
   const done = [];
   for (const rel of list) {
-    const dest = path.join(toAbs, rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(mainAbs, rel), dest);
+    copyOne(mainReal, toReal, rel);
     done.push(rel);
   }
   return done;
+}
+
+/** The source <mainReal>/<rel>: no symlink anywhere on the way, a regular file inside main. */
+export function checkSource(mainReal, rel) {
+  const segs = rel.split('/');
+  let cur = mainReal;
+  for (const [i, seg] of segs.entries()) {
+    cur = path.join(cur, seg);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    const shown = segs.slice(0, i + 1).join('/');
+    if (!st) throw new Failure(`${rel} is listed in worktree.copy but is not a file in ${mainReal}; nothing copied`);
+    if (st.isSymbolicLink()) throw new Failure(`${shown} in ${mainReal} is a symlink; worktree.copy copies only regular files inside the main checkout; nothing copied`);
+    if (i < segs.length - 1 ? !st.isDirectory() : !st.isFile()) {
+      throw new Failure(`${rel} is listed in worktree.copy but is not a file in ${mainReal}; nothing copied`);
+    }
+  }
+  const real = fs.realpathSync(cur);
+  if (!real.startsWith(mainReal + path.sep)) throw new Failure(`${rel} resolves outside ${mainReal}; nothing copied`);
+  return cur;
+}
+
+/**
+ * The destination <toReal>/<rel>: every folder on the way a real folder (never a
+ * symlink), created one at a time when `create` is set; an existing file a regular file.
+ */
+export function checkDestination(toReal, rel, { create }) {
+  const segs = rel.split('/');
+  let cur = toReal;
+  for (const [i, seg] of segs.entries()) {
+    cur = path.join(cur, seg);
+    const shown = segs.slice(0, i + 1).join('/');
+    const last = i === segs.length - 1;
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) throw new Failure(`${shown} in ${toReal} is a symlink; refusing to write through it; nothing copied there`);
+    if (last) {
+      if (st && !st.isFile()) throw new Failure(`${shown} in ${toReal} exists and is not a regular file; nothing copied there`);
+    } else if (st && !st.isDirectory()) {
+      throw new Failure(`${shown} in ${toReal} is not a folder; nothing copied there`);
+    } else if (!st && create) {
+      fs.mkdirSync(cur);
+    }
+  }
+  return cur;
+}
+
+function copyOne(mainReal, toReal, rel) {
+  const src = checkSource(mainReal, rel);
+  const dest = checkDestination(toReal, rel, { create: true });
+  const fd = fs.openSync(src, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let data;
+  let mode;
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new Failure(`${rel} in ${mainReal} is not a regular file; nothing copied`);
+    mode = st.mode & 0o777;
+    data = fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.stax-copy-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  const out = fs.openSync(tmp, 'wx', mode);
+  try {
+    fs.writeFileSync(out, data);
+    fs.fchmodSync(out, mode);
+  } catch (err) {
+    fs.closeSync(out);
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  fs.closeSync(out);
+  // The last check before the rename: the destination name must still be no symlink.
+  try {
+    checkDestination(toReal, rel, { create: false });
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 export function main(argv, { stdout = process.stdout, stderr = process.stderr, env = process.env } = {}) {

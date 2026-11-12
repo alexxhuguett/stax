@@ -184,6 +184,89 @@ describe('tickets worktree-copy.mjs', () => {
     assert.equal(r.status, 1);
   });
 
+  // T50 round 3: symlinks are refused on both sides; each case is one verdict probe.
+  const ENV = 'version: 1\nworktree:\n  copy:\n    - .env.test\n';
+  const refused = (s, r, re) => {
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, re);
+    assert.equal(r.stdout, '');
+    assert.ok(!`${r.stdout}${r.stderr}`.includes(SECRET), 'no contents in any message');
+  };
+  const leftovers = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => String(f).includes('.stax-copy-'));
+
+  test('destination: .env.test is a relative symlink in the worktree -> refused, its target untouched', () => {
+    const s = setup(ENV, { '.env.test': SECRET });
+    fs.mkdirSync(path.join(s.wt, 'docs'));
+    fs.writeFileSync(path.join(s.wt, 'docs/leak.txt'), 'original\n');
+    fs.symlinkSync('docs/leak.txt', path.join(s.wt, '.env.test'));
+    refused(s, s.run(), /\.env\.test in .* is a symlink; refusing to write through it/);
+    assert.equal(fs.readFileSync(path.join(s.wt, 'docs/leak.txt'), 'utf8'), 'original\n');
+    assert.ok(fs.lstatSync(path.join(s.wt, '.env.test')).isSymbolicLink(), 'the link itself is left as it was');
+    assert.deepEqual(leftovers(s.wt), []);
+  });
+
+  test('destination: .env.test is an absolute symlink out of every repo -> refused, its target untouched', () => {
+    const s = setup(ENV, { '.env.test': SECRET });
+    const outside = path.join(s.base, 'outside.txt');
+    fs.writeFileSync(outside, 'original\n');
+    fs.symlinkSync(outside, path.join(s.wt, '.env.test'));
+    refused(s, s.run(), /is a symlink; refusing to write through it/);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'original\n');
+    // A dangling absolute link: nothing is created at its target either.
+    const s2 = setup(ENV, { '.env.test': SECRET });
+    const target = path.join(s2.base, 'created-by-link.txt');
+    fs.symlinkSync(target, path.join(s2.wt, '.env.test'));
+    refused(s2, s2.run(), /is a symlink/);
+    assert.ok(!fs.existsSync(target));
+  });
+
+  test('destination: a parent folder is a symlink -> refused, nothing written through it', () => {
+    const s = setup('version: 1\nworktree:\n  copy:\n    - config/.env.test\n', { 'config/.env.test': SECRET });
+    const elsewhere = path.join(s.base, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(s.wt, 'config'));
+    refused(s, s.run(), /^worktree-copy: config in .* is a symlink/);
+    assert.deepEqual(fs.readdirSync(elsewhere), []);
+  });
+
+  test('destination: an existing folder in its place is refused; an existing regular file is replaced', () => {
+    const s = setup(ENV, { '.env.test': SECRET });
+    fs.mkdirSync(path.join(s.wt, '.env.test'));
+    refused(s, s.run(), /exists and is not a regular file/);
+    const s2 = setup(ENV, { '.env.test': SECRET });
+    fs.writeFileSync(path.join(s2.wt, '.env.test'), 'old\n');
+    assert.equal(s2.run().status, 0);
+    assert.equal(fs.readFileSync(path.join(s2.wt, '.env.test'), 'utf8'), SECRET);
+    assert.deepEqual(leftovers(s2.wt), []);
+  });
+
+  test('source: a symlink out of the main checkout is refused, and so is a file under a linked folder', () => {
+    const s = setup(ENV);
+    const outside = path.join(s.base, 'outside-secret.txt');
+    fs.writeFileSync(outside, SECRET);
+    fs.symlinkSync(outside, path.join(s.main, '.env.test'));
+    refused(s, s.run(), /\.env\.test in .* is a symlink; worktree\.copy copies only regular files inside the main checkout/);
+    assert.ok(!fs.existsSync(path.join(s.wt, '.env.test')));
+    const s2 = setup('version: 1\nworktree:\n  copy:\n    - config/.env.test\n');
+    const dir = path.join(s2.base, 'outside-dir');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, '.env.test'), SECRET);
+    fs.symlinkSync(dir, path.join(s2.main, 'config'));
+    refused(s2, s2.run(), /config in .* is a symlink/);
+    assert.ok(!fs.existsSync(path.join(s2.wt, 'config')));
+    // Even a link that stays inside main is refused: only regular files are copied.
+    const s3 = setup(ENV, { 'real.txt': SECRET });
+    fs.symlinkSync('real.txt', path.join(s3.main, '.env.test'));
+    refused(s3, s3.run(), /is a symlink/);
+  });
+
+  test('a refused entry stops the whole run before anything is copied', () => {
+    const s = setup('version: 1\nworktree:\n  copy:\n    - a.txt\n    - .env.test\n', { 'a.txt': 'a', '.env.test': SECRET });
+    fs.symlinkSync('a.txt', path.join(s.wt, '.env.test'));
+    refused(s, s.run(), /is a symlink/);
+    assert.ok(!fs.existsSync(path.join(s.wt, 'a.txt')));
+  });
+
   test('bad usage exits 2; --to the main checkout itself exits 1', () => {
     for (const args of [[], ['--main', 'x'], ['--to', 'x'], ['--main', 'x', '--to', 'y', '--other', 'z']]) {
       const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
