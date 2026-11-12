@@ -206,6 +206,8 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   `git ls-remote -q` with no repository are blocked in a credential repo though they print no
   URL; two untested system-config paths (another Xcode's gitconfig, `GIT_CONFIG_*` set only in a
   shell profile); a hand-split credential URL (evasion).
+- Status (from T54, fail safe): an unclaimed in-progress child with no parent field shows as
+  "in flight" with no Needs-you line and a "0 of 0 done" parent line.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
