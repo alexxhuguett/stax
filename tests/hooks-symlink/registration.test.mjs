@@ -13,6 +13,7 @@ export const EXPECTED = [
   { script: 'hooks/session/run.mjs', arg: 'session-start', event: 'SessionStart', matcher: '^(startup|resume|clear|compact)$', onFailure: null },
   { script: 'hooks/safety-commands/always-stop.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|PowerShell|mcp__.*', onFailure: 'block' },
   { script: 'hooks/safety-commands/repo-limits.mjs', arg: null, event: 'PreToolUse', matcher: 'Bash|PowerShell|mcp__.*', onFailure: 'block' },
+  { script: 'hooks/safety-commands/skill-shell.mjs', arg: null, event: 'PreToolUse', matcher: '^(Skill|Write|Edit)$', onFailure: 'block' },
   { script: 'hooks/safety-content/never-read.mjs', arg: null, event: 'PreToolUse', matcher: 'Read|Grep|Glob|LSP|Bash|PowerShell', onFailure: 'block' },
   { script: 'hooks/safety-content/no-ai-attribution.mjs', arg: null, event: 'PreToolUse', matcher: '^(Bash|PowerShell|mcp__.*)$', onFailure: 'block' },
   { script: 'hooks/safety-content/scrub-notebook.mjs', arg: null, event: 'PreToolUse', matcher: 'NotebookEdit', onFailure: 'block' },
@@ -77,6 +78,7 @@ test('the matchers send each hook the tools its README names', () => {
     'no-ai-attribution.mjs': [['Bash', 'PowerShell', 'mcp__github__create_issue'], ['BashOutput', 'Read', 'Write', 'Edit', 'NotebookEdit']],
     'scrub-writes.mjs': [['Write', 'Edit', 'Bash'], ['BashOutput', 'MultiEdit', 'Read', 'NotebookEdit']],
     'scrub-notebook.mjs': [['NotebookEdit'], ['Write', 'Edit', 'Bash', 'NotebookRead']],
+    'skill-shell.mjs': [['Skill', 'Write', 'Edit'], ['Bash', 'SkillSearch', 'NotebookEdit', 'Read']],
     'verifier-cant-edit.mjs': [['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell'], ['BashOutput', 'Read', 'Grep']],
   };
   for (const [hook, [yes, no]] of Object.entries(cases)) {
@@ -88,7 +90,7 @@ test('the matchers send each hook the tools its README names', () => {
   // names Monitor gets the Monitor input instead, which these hooks don't read. So every
   // hook that checks Bash matches the name Bash and never the name Monitor.
   for (const [hook, m] of Object.entries(by)) {
-    if (hook !== 'scrub-notebook.mjs') assert.ok(matcherMatches(m, 'Bash'), `${hook} must be a Bash matcher`);
+    if (hook !== 'scrub-notebook.mjs' && hook !== 'skill-shell.mjs') assert.ok(matcherMatches(m, 'Bash'), `${hook} must be a Bash matcher`);
     assert.ok(!matcherMatches(m, 'Monitor'), `${hook} must not name Monitor`);
   }
   const start = readRegistered().find((r) => r.event === 'SessionStart').matcher;
@@ -115,6 +117,8 @@ test('every shell, file-reading and file-writing tool reaches the safety hooks t
     for (const hook of ['always-stop.mjs', 'repo-limits.mjs', 'never-read.mjs', 'no-ai-attribution.mjs', 'verifier-cant-edit.mjs']) assert.ok(sees(hook, tool), `${hook} sees ${tool}`);
   }
   for (const tool of READERS) assert.ok(sees('never-read.mjs', tool), `never-read sees ${tool}`);
+  // Skills run !`command` lines with no PreToolUse hook of their own (T40 round 2).
+  for (const tool of ['Skill', 'Write', 'Edit']) assert.ok(sees('skill-shell.mjs', tool), `skill-shell sees ${tool}`);
   for (const tool of WRITERS) {
     assert.ok(sees('scrub-writes.mjs', tool) || sees('scrub-notebook.mjs', tool), `a scrub hook sees ${tool}`);
     // no-ai-attribution checks commit, PR and issue text only; file content is code and is
