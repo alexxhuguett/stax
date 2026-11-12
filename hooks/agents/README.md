@@ -13,12 +13,12 @@ Every other agent, and the main conversation, is let through without any check.
 
 **These hooks are guardrails, not a sandbox.** See "Limits" below.
 
-## Registration (done in `hooks/hooks.json` by T40)
+## Registration (in `hooks/hooks.json`, T40)
 
 | Hook | Event | Matcher | Command |
 |---|---|---|---|
 | verifier-cant-edit | `PreToolUse` | `^(Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/verifier-cant-edit.mjs"` |
-| no-finish-without-evidence | `SubagentStop` | `^(ax:)?(worker\|verifier)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/no-finish-without-evidence.mjs"` |
+| no-finish-without-evidence | `SubagentStop` | `^(ax:)?(worker\|verifier)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/stop-entry.mjs"` |
 | no-finish-without-evidence | `Stop` | none | same command |
 
 - The `PreToolUse` matcher is anchored so that tools such as `BashOutput` stay out.
@@ -26,6 +26,15 @@ Every other agent, and the main conversation, is let through without any check.
   so a hook that can't start or times out still blocks the call
   ([Block the action when a hook fails](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails)).
   `onFailure` has no effect on `Stop` and `SubagentStop`.
+- The stop hook is registered through `stop-entry.mjs`, a wrapper with no static imports
+  that loads `no-finish-without-evidence.mjs` inside a try/catch. A missing or broken
+  module, a throw or an unexpected exit code then still blocks with exit 2 and the Stop
+  decision JSON, which `onFailure` can't do on stop events.
+- **Symlinked plugin root.** Node loads a script by its real path while
+  `process.argv[1]` keeps the path as typed, so each hook file decides "am I the script
+  being run" with `isEntry()` in `run.mjs`, which compares real paths. Through a
+  symlinked `CLAUDE_PLUGIN_ROOT` the hooks decide exactly as through the real path
+  (`tests/hooks-symlink/`).
 - The `Stop` entry only matters when a whole session runs as the worker or verifier
   (`claude --agent ax:worker`); otherwise there is no `agent_type` and it allows at once.
 - Plugin hooks also fire inside subagents
@@ -174,6 +183,8 @@ validates `verdict.md` in full; the two could share code later.
   wiki), the hook can't read the note and blocks the worker with that reason.
 - **Freshness.** A note or verdict from an earlier session on the same branch or
   commit still counts.
-- **Missing script.** If Claude Code can't start the stop hook (wrong path), it treats
-  that as a non-blocking error and the agent stops; `onFailure` can't change that for
-  stop events.
+- **Missing script.** If Claude Code can't start the stop hook (wrong path, or
+  `stop-entry.mjs` itself deleted), it treats that as a non-blocking error and the agent
+  stops; `onFailure` can't change that for stop events. A test asserts every registered
+  path exists in the plugin, so a release can't ship without it; a file deleted from an
+  installed copy afterwards is not covered.

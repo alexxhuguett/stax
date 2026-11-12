@@ -11,7 +11,13 @@ by instruction, so that an agent can't talk its way past them.
 - **Event:** `PreToolUse`. **Matcher:** `Bash|mcp__.*` (Bash and every MCP tool). Each hook
   allows any other tool without reading anything.
 - **Command:** `node "${CLAUDE_PLUGIN_ROOT}/hooks/safety-commands/<hook>.mjs"`; the payload
-  arrives as JSON on stdin.
+  arrives as JSON on stdin. Registered in `hooks/hooks.json` (T40) with
+  `"onFailure": "block"` (Claude Code v2.1.295 or later), so a hook that can't start,
+  crashes before its own code runs, exits with a code other than 0 or 2, or times out
+  still blocks the call.
+- **Symlinked plugin root:** each hook decides "am I the script being run" with
+  `isEntry()` in `lib/protocol.mjs`, which compares real paths, so a symlinked
+  `CLAUDE_PLUGIN_ROOT` decides exactly as the real path (`tests/hooks-symlink/`).
 - **Output** (Claude Code hooks reference): *allow* = exit 0 with no output, so the normal
   permission flow still applies (the hook never auto-approves); *ask* = exit 0 with
   `hookSpecificOutput.permissionDecision: "ask"` and a reason shown in the prompt;

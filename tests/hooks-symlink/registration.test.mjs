@@ -81,6 +81,14 @@ test('the matchers send each hook the tools its README names', () => {
     for (const t of yes) assert.ok(matcherMatches(by[hook], t), `${hook} should see ${t}`);
     for (const t of no) assert.ok(!matcherMatches(by[hook], t), `${hook} should not see ${t}`);
   }
+  // Monitor runs shell commands. The hooks reference says a PreToolUse hook with a "Bash
+  // matcher" also runs on Monitor commands and gets them as a Bash call; a matcher that
+  // names Monitor gets the Monitor input instead, which these hooks don't read. So every
+  // hook that checks Bash matches the name Bash and never the name Monitor.
+  for (const [hook, m] of Object.entries(by)) {
+    if (hook !== 'scrub-writes.mjs' || matcherMatches(m, 'Bash')) assert.ok(matcherMatches(m, 'Bash'), `${hook} must be a Bash matcher`);
+    assert.ok(!matcherMatches(m, 'Monitor'), `${hook} must not name Monitor`);
+  }
   const start = readRegistered().find((r) => r.event === 'SessionStart').matcher;
   for (const s of ['startup', 'resume', 'clear', 'compact']) assert.ok(matcherMatches(start, s), s);
   assert.ok(!matcherMatches(start, 'fork'), 'fork carries the parent context already');
