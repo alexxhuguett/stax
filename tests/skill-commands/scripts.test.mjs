@@ -124,3 +124,75 @@ describe('onboard stage.mjs', () => {
     assert.match(r.stderr, /is not a folder/);
   });
 });
+
+describe('tickets worktree-copy.mjs', () => {
+  const SCRIPT = path.join(root, 'skills/tickets/scripts/worktree-copy.mjs');
+  const SECRET = 'API_TOKEN=fake-value-for-tests-7f3a';
+  const setup = (settings, files = {}) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-wtcopy-'));
+    const main = path.join(base, 'example-app');
+    const wt = path.join(base, 'wt');
+    const cfg = path.join(base, 'cfg');
+    fs.mkdirSync(path.join(main, '.stax'), { recursive: true });
+    fs.mkdirSync(wt);
+    fs.mkdirSync(cfg);
+    if (settings !== null) fs.writeFileSync(path.join(main, '.stax/config.yml'), settings);
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(main, rel)), { recursive: true });
+      fs.writeFileSync(path.join(main, rel), text);
+    }
+    const run = (...extra) => spawnSync(process.execPath, [SCRIPT, '--main', main, '--to', wt, '--config-dir', cfg, ...extra], { encoding: 'utf8' });
+    return { base, main, wt, cfg, run };
+  };
+
+  test('copies each listed file, prints paths only, never the contents', () => {
+    const s = setup('version: 1\nworktree:\n  copy:\n    - .env.test\n    - config/local.json\n', { '.env.test': `${SECRET}\n`, 'config/local.json': '{"a":1}\n' });
+    const r = s.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'copied .env.test\ncopied config/local.json\n');
+    assert.ok(!`${r.stdout}${r.stderr}`.includes(SECRET), 'the contents never reach the output');
+    assert.equal(fs.readFileSync(path.join(s.wt, '.env.test'), 'utf8'), `${SECRET}\n`);
+    assert.equal(fs.readFileSync(path.join(s.wt, 'config/local.json'), 'utf8'), '{"a":1}\n');
+  });
+
+  test('settings from the config dir when the repo has none; no list prints a line, never nothing', () => {
+    const s = setup(null, { '.env.test': SECRET });
+    fs.mkdirSync(path.join(s.cfg, 'stax/projects'), { recursive: true });
+    fs.writeFileSync(path.join(s.cfg, 'stax/projects/example-app.yml'), 'version: 1\nworktree:\n  copy:\n    - .env.test\n');
+    assert.equal(s.run().stdout, 'copied .env.test\n');
+    const empty = setup('version: 1\n');
+    const r = empty.run();
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, 'worktree-copy: nothing listed in worktree.copy\n');
+  });
+
+  test('a missing file, a path out of the repo or a bad list fails before copying anything', () => {
+    const missing = setup('version: 1\nworktree:\n  copy:\n    - a.txt\n    - .env.test\n', { 'a.txt': 'a' });
+    let r = missing.run();
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /\.env\.test is listed in worktree\.copy but is not a file/);
+    assert.ok(!fs.existsSync(path.join(missing.wt, 'a.txt')), 'nothing copied');
+    for (const entry of ['../outside.txt', '/etc/hosts', 'a/../../b']) {
+      r = setup(`version: 1\nworktree:\n  copy:\n    - "${entry}"\n`).run();
+      assert.equal(r.status, 1, entry);
+      assert.match(r.stderr, /is not a repo-relative path/, entry);
+    }
+    r = setup('version: 1\nworktree:\n  copy: x\n').run();
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /must be a list/);
+    r = setup('version: 1\nworktree: [a\n').run();
+    assert.equal(r.status, 1);
+  });
+
+  test('bad usage exits 2; --to the main checkout itself exits 1', () => {
+    for (const args of [[], ['--main', 'x'], ['--to', 'x'], ['--main', 'x', '--to', 'y', '--other', 'z']]) {
+      const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+      assert.equal(r.status, 2, JSON.stringify(args));
+      assert.match(r.stderr, /usage: worktree-copy\.mjs/);
+    }
+    const s = setup('version: 1\n');
+    const r = spawnSync(process.execPath, [SCRIPT, '--main', s.main, '--to', s.main, '--config-dir', s.cfg], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /main checkout itself/);
+  });
+});

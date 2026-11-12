@@ -60,7 +60,20 @@ date" when `MAIN` holds coordinator commits not pushed yet; they ride along in s
 git -C <MAIN> worktree list --porcelain     # a path with stax-merge- in it is a leftover
 mktemp -d                                   # note it as TMP; S is <TMP>/stax-merge-<ID>
 git -C <MAIN> worktree add --detach <S> <C>
-cp <MAIN>/<each worktree.copy file> <S>/<same path>    # if any are listed
+```
+
+Copy the `worktree.copy` files in with the helper, as its own command. It reads the list
+from the settings and prints paths only, so no command names a file that the never-read
+hook guards (`.env.test`) and its contents never reach the transcript:
+<!-- cc:begin -->
+```sh
+node "${CLAUDE_PLUGIN_ROOT}/skills/tickets/scripts/worktree-copy.mjs" --main <MAIN> --to <S>
+```
+<!-- cc:end -->
+
+A non-zero exit stops the merge with its message. Then:
+
+```sh
 git -C <S> rebase <BASE>
 ```
 
