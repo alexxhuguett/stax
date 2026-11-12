@@ -216,6 +216,9 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   run-log verification lines and the skills together before reviving it.
 - Skill commands (from T50): commands inside inline code in prose are not hook-tested;
   `scripts/*.mjs` may share the symlinked-path empty-output problem.
+- worktree-copy (from T50 round 3): a copy killed in a sub-millisecond window leaves
+  `.<name>.stax-copy-*` holding the secret, unguarded by never-read (use the exact name in a
+  fresh temp folder); never-read ignores case on case-insensitive disks (`cat .ENV.TEST`).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
