@@ -8,9 +8,9 @@ description: 'Lists every stax command with one line each, grouped by mode (setu
 Prints the list of stax commands, one line each. Nothing else: it reads no files, runs
 nothing and changes nothing, so it is safe to use at any time.
 
-The list comes from the command inventory in decision P2 (14 commands). A later
-reconciliation checks it against the skills that actually ship; until then, a command
-listed here may not be installed yet.
+The list is the command inventory in decision P2 (14 commands), and it names exactly the
+user-invocable skills that ship with the plugin: a test compares it with every skill's
+frontmatter, so a command listed here always exists.
 
 ## Accepted input (W9)
 

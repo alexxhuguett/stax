@@ -10,7 +10,7 @@ evade a text match (a path built from variables, a glob that doesn't spell the n
 encoded string, a script that reads the file, a symlink). Real isolation needs OS-level
 controls such as file permissions or a sandboxed user; these hooks don't provide it.
 
-## Registration (done in `hooks/hooks.json` by T40)
+## Registration (in `hooks/hooks.json`, T40)
 
 | Hook | Event | Matcher | Command |
 |---|---|---|---|
@@ -20,6 +20,12 @@ controls such as file permissions or a sandboxed user; these hooks don't provide
 The second matcher is a regular expression (Claude Code reads a matcher with characters
 other than letters, digits, `_`, `-`, spaces, `,` and `|` as an unanchored regex), so it is
 anchored to keep tools such as `BashOutput` out.
+
+Both are registered with `"onFailure": "block"` (Claude Code v2.1.295 or later), so a hook
+that can't start, crashes before `run.mjs` loads, exits with a code other than 0 or 2, or
+times out still blocks the call. Each hook decides "am I the script being run" with
+`isEntry()` in `run.mjs`, which compares real paths, so a symlinked `CLAUDE_PLUGIN_ROOT`
+decides exactly as the real path (`tests/hooks-symlink/`).
 
 ## How they run
 

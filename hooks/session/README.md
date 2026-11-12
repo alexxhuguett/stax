@@ -14,7 +14,7 @@ Two convenience hooks (P4, W3, W6, W10, W12):
 blocks anything: the hook exits 0, prints nothing on stdout and notes the error on
 stderr. No flag or variable changes that.
 
-## Registration (done in `hooks/hooks.json` by T40)
+## Registration (in `hooks/hooks.json`, T40)
 
 | Hook | Event | Matcher | Command |
 |---|---|---|---|
