@@ -208,6 +208,14 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   shell profile); a hand-split credential URL (evasion).
 - Status (from T54, fail safe): an unclaimed in-progress child with no parent field shows as
   "in flight" with no Needs-you line and a "0 of 0 done" parent line.
+- Round counting (T56, dropped by the owner 2026-11-12): three narrow gaps let a round be
+  counted too low after a lost verdict bundle (a closed round reopened by `record`, a
+  verification inside a grant line, pre-cut-over `verdict <T> FAIL round n` lines). The
+  `record` fixed-format idea has a design problem: after its cut-over, 19 of 62 line forms our
+  own skills and the run-log contract write would block their ticket for good. Redesign the
+  run-log verification lines and the skills together before reviving it.
+- Skill commands (from T50): commands inside inline code in prose are not hook-tested;
+  `scripts/*.mjs` may share the symlinked-path empty-output problem.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.

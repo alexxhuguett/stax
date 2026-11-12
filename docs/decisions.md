@@ -792,3 +792,13 @@ checkout. The project-name rule (parent of the git common dir) is unchanged.
 **Why.** The owner approved stating precisely how the main checkout is found, as long as no
 decision and no relied-on behaviour changes. Ten components still derive the project name from
 the common dir; switching them would change behaviour, so it was not done.
+
+## 2026-11-12: Drop T56; no new gate, counter or validator tickets before Ship
+
+**Decision (owner).** T56 is dropped; T52's round counting stays on dev. T56's three gaps and
+the `record` format idea go to the v1.1 list with its design problem (it would block tickets
+on log lines our own skills write). From here to Ship, no new tickets for gates, counters or
+validators unless something fails open in live code; finish the remaining tickets and wave 3.
+
+**Why.** The gate and validator tickets kept failing on rarer edge cases while the build
+waited; the remaining risk is narrow and the coordinator writes round numbers on every line.
