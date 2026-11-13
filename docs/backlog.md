@@ -144,7 +144,8 @@ to each. Many were accepted as a sensible first version, not a final answer.
   the T00 rounds (five verification rounds on the YAML reader during the v1 build).
   Added 2026-11-10.
 
-- Skill shell lines (from T40): should stax recommend `disableSkillShellExecution: true` by
+- Skill shell lines (from T40) — **resolved 2026-11-13: recommend on** (onboarding scans and
+  lists affected skills first). Original question: should stax recommend `disableSkillShellExecution: true` by
   default? It closes the gap where a skill's `!` lines run shell commands no safety hook sees
   (including a skill edited after session start), but disables `!` lines in built-in and
   account skills. A PreToolUse hook on `Skill` can't close it: it misses eight forms and

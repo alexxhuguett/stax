@@ -814,3 +814,14 @@ The question is in backlog B10.
 **Why.** A hook on `Skill` missed eight mistake-type forms live, cannot see a skill edited
 after session start, and blocked every bundled skill and `/ax:resume`'s `/loop` step. No ax
 skill uses `!` lines.
+
+## 2026-11-13: Skill shell lines: onboarding recommends disableSkillShellExecution on
+
+**Decision (owner).** Replaces the recommendation of 2026-11-12. Before asking, onboarding
+scans user, project and installed plugin skills for `!` lines and lists exactly which would
+stop working (or says none), then recommends turning `disableSkillShellExecution` on.
+
+**Why.** The 2026-11-12 trade-off was wrong. The docs say the setting covers user, project,
+plugin and additional-directory skills, "Bundled and managed skills are not affected", and
+claude.ai-synced skills never run these lines locally. No ax skill uses them, so turning it on
+closes the gap at a small, visible cost.
