@@ -230,6 +230,10 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
   the last child brief when the parent comes first; shape misses doc writes by `cp`/`tee`;
   `plan: OK` is checked in the reply, not the tool output; triage misses `sed -i` edits to the
   parent body. Harmless `git status` fails never-triggers cases (expect noise).
+- Onboarding skill scan (from T42 round 3, fail safe): skips skill folders starting with `.`;
+  misses `Skill.md` in a case-insensitive plugin path; drops a bare marketplace `source` under
+  `metadata.pluginRoot`. In each case it reports "none found" when a skill would stop.
+  Its tests (and other skill-folder tests) are not run by `check.mjs`.
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
