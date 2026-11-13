@@ -225,6 +225,10 @@ Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1
 - worktree-copy (from T50 round 3): a copy killed in a sub-millisecond window leaves
   `.<name>.stax-copy-*` holding the secret, unguarded by never-read (use the exact name in a
   fresh temp folder); never-read ignores case on case-insensitive disks (`cat .ENV.TEST`).
+- Eval graders (from T41 round 2; evals are not live code): the shape nine-field regexes skip
+  the last child brief when the parent comes first; shape misses doc writes by `cp`/`tee`;
+  `plan: OK` is checked in the reply, not the tool output; triage misses `sed -i` edits to the
+  parent body. Harmless `git status` fails never-triggers cases (expect noise).
 - Smaller notes collected in hand-off notes and verdicts (timing hooks' fixed timeouts,
   `preflight.test.mjs` not run by the check, adapter `code_host` setting, and others) are
   gathered into this list at the end of v1.
