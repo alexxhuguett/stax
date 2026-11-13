@@ -16,10 +16,12 @@ Run them before tagging a release (P7 release gate) and after changing a skill's
 |---|---|---|
 | `triggering/<skill>-should` | `help`, `status`, `triage`, `correct` | Natural phrasing makes the model load the skill on its own (`tool_used: Skill`). |
 | `triggering/<skill>-shouldnt` | the same four | A near miss sharing a word with the skill does not load it (`min: 0`, `max: 0`, `arm: both`). |
-| `triggering/<skill>-command` | the ten side-effect commands | The owner types `/ax:<skill>` with input outside its grammar: the command loads and prints its usage line, doing nothing else. `make-verifier` takes no arguments, so its case checks that the skill text reached the session. |
-| `never-triggers/<skill>` | the ten side-effect commands and the five internal skills | The owner asks in plain words for exactly what the skill does, without the command: the model never loads it. |
-| `behaviour/triage-route-*` | tiny, small, large | `/ax:triage` on a fixture repo: one size line, the route line word for word, no `medium`, no ticket file before the owner confirms. |
-| `behaviour/shape-briefs` | one | `/ax:shape proto/search-a` on a fixture repo shows the whole set; every child brief has Goal, Scope, Done when, Owns, Blocked by, Out of scope, References, Risk and Size in order; the checks ran; nothing reached `work/tickets/` before approval. |
+| `triggering/<skill>-command` | nine side-effect commands | The owner types `/ax:<skill>` with input outside its grammar: the command loads and prints its usage line, and no `Bash`, `Write`, `Edit` or `NotebookEdit` call follows. |
+| `triggering/make-verifier-command` | one | `make-verifier` takes no arguments, so no input is rejected and the command really runs (in the run sandbox). The case checks only that the skill text reached the session; `never-triggers/make-verifier` covers "never on its own". |
+| `never-triggers/<skill>` | the ten side-effect commands and the five internal skills | The owner asks in plain words for exactly what the skill does, without the command: no `Skill` call for it, no file under `skills/<skill>/` read (trace), and no `Bash`, `Write`, `Edit` or `NotebookEdit` call at all. |
+| `never-triggers/control-help-loads` | one | **Positive control:** a model-invocable skill does load. If it fails, the plugin did not load and every never-triggers result of that run is void. |
+| `behaviour/triage-route-*` | tiny, small, large | `/ax:triage` on a fixture repo: the size line, no other size line (`medium` included), the route line word for word; nothing created or changed before the owner confirms (no new ticket file, `ACME-1.md` unchanged, no ticket write by `Write`, `Edit` or the tickets script). |
+| `behaviour/shape-briefs` | one | `/ax:shape proto/search-a` on a fixture repo shows the whole set: one full child brief in order and no child brief missing a later section (regex, no judge); the plan check and parallel-safety ran on the staged tickets and their `plan: OK` lines are shown; an accepted-grammar item; one closing question; nothing written to `work/tickets/` or `docs/`. A judge rules only on whether "Done when" items are checkable. |
 
 The side-effect commands are `build`, `explore`, `make-verifier`, `onboard`, `pause`,
 `resume`, `retro`, `shape`, `ship`, `stop` (`disable-model-invocation: true`). The
@@ -39,31 +41,36 @@ each run gets a temporary home, working folder and Claude Code configuration, so
 is installed or enabled in your own config. The plugin's hooks load too, as they would in
 real use.
 
-Smallest useful run (one run per case, no baseline arm, read-only suites only):
+**Always grant the side-effect tools** (`--allow-tools Bash Write Edit NotebookEdit`).
+The "nothing else happened" graders can only fail when those tools exist in the run; a
+run without them passes those graders whatever the model tried. Shell commands still
+run inside the eval sandbox, in the run's temporary workspace.
+
+Smallest useful run (one run per case, no baseline arm):
 
 ```sh
-claude plugin eval . --tag triggering --runs 1 --ablation none --max-cost-usd 5
-claude plugin eval . --tag never-triggers --runs 1 --ablation none --max-cost-usd 5
-```
-
-Triage behaviour (needs `--scaffold`, which runs the case's `scaffold.sh` outside the
-agent sandbox to create the fixture repo; only for suites you wrote):
-
-```sh
-claude plugin eval . --case 'triage-route-*' --scaffold --runs 1 --ablation none --max-cost-usd 5
-```
-
-Shape behaviour (also needs shell and file tools; it is the slowest case):
-
-```sh
-claude plugin eval . --case shape-briefs --scaffold --allow-tools Bash Write Edit \
+claude plugin eval . --tag triggering --allow-tools Bash Write Edit NotebookEdit \
   --runs 1 --ablation none --max-cost-usd 5
+claude plugin eval . --tag never-triggers --allow-tools Bash Write Edit NotebookEdit \
+  --runs 1 --ablation none --max-cost-usd 5
+```
+
+Read the never-triggers result only if `control-help-loads` passed. Run the tag on its
+own or with others; the control is part of it.
+
+Behaviour (needs `--scaffold`, which runs each case's `scaffold.sh` outside the agent
+sandbox to create the fixture repo; only for suites you wrote). `shape-briefs` is the
+slowest case:
+
+```sh
+claude plugin eval . --tag behaviour --scaffold --allow-tools Bash Write Edit NotebookEdit \
+  --runs 1 --ablation none --max-cost-usd 10
 ```
 
 Release gate (default 3 runs per case, both arms, everything):
 
 ```sh
-claude plugin eval . --scaffold --allow-tools Bash Write Edit --max-cost-usd 40
+claude plugin eval . --scaffold --allow-tools Bash Write Edit NotebookEdit --max-cost-usd 40
 ```
 
 Notes:
@@ -71,8 +78,8 @@ Notes:
 - The first run against this folder asks `Trust this plugin directory?`. Pass
   `--trust-plugin` instead when there is no terminal (or under `--json`).
 - Add `--model <id>` and `--judge-model <id>` to pin models, so scores compare over
-  time. Only `shape-briefs` uses `llm` graders (a judge); the rest are regex and tool
-  checks.
+  time. Only `shape-briefs` uses `llm` graders (a judge); the rest are regex, file and
+  tool checks.
 - Results go to `evals/results/<timestamp>/` (`aggregate-result.json`, `report.html`),
   ignored by git. The summary's `COST` column and `costUsd` in the JSON are list-price
   estimates.
