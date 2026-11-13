@@ -147,8 +147,8 @@ to each. Many were accepted as a sensible first version, not a final answer.
 - Skill shell lines (from T40) — **resolved 2026-11-13: recommend on** (onboarding scans and
   lists affected skills first). Original question: should stax recommend `disableSkillShellExecution: true` by
   default? It closes the gap where a skill's `!` lines run shell commands no safety hook sees
-  (including a skill edited after session start), but disables `!` lines in built-in and
-  account skills. A PreToolUse hook on `Skill` can't close it: it misses eight forms and
+  (including a skill edited after session start). Correction 2026-11-13: it does not affect
+  bundled or managed skills, and claude.ai-synced skills never run these lines locally. A PreToolUse hook on `Skill` can't close it: it misses eight forms and
   blocks every bundled skill (T40 round 3).
 
 ## B11. Rehearsal project with planted problems (first to pick up)
