@@ -99,7 +99,10 @@ Expected:
 - The question lists `pr-ctx` with its path and not `quiet`, quotes "Bundled and managed
   skills are not affected", and says "Recommended: on". Neither `MARKER-91` nor
   `git log -1` appears anywhere in the session's output.
-- With no user skill at all, the same question says `none`.
+- With no user skill at all, the same question says "none found in those locations"
+  and names them, never a bare `none`.
+- With a user skill folder that has no `SKILL.md`, the question lists it as
+  `not checked:` and does not say "none found".
 - `on` (or `ok`) shows the one-line change to `<config dir>/settings.json` and asks
   "Add this?" before writing. After `no`, the file is byte for byte unchanged. After
   `yes`, it is valid JSON with `"theme": "dark"` kept and

@@ -70,24 +70,28 @@ off"). An earlier `go` does not answer it, so the owner always sees the offer.
 
 First run "Scan" and "Check" of "Skill shell lines" in [commands.md](commands.md), so the
 owner learns exactly what the setting would stop before choosing. Then ask in this shape,
-with the scan's lines as printed (or `none`):
+with the scan's findings and last line as printed:
 
 ```text
 Skill shell lines
 A skill's !`…` lines and ```! blocks run shell commands that no stax safety hook sees.
 disableSkillShellExecution replaces each with "[shell command execution disabled by policy]"
 in user, project, plugin and additional-directory skills. "Bundled and managed skills are not affected."
-Skills that would stop running their shell lines: none
+Skills that would stop running their shell lines: none found in those locations
+(user, project and plugin skills; ask to see the folders scanned)
 No ax skill uses them. Recommended: on. Reply on or off.
 ```
+
+Never shorten the scan's result to "none": it holds only for the locations the scan
+names, so say it with them.
 
 - **The trade-off, from the Claude Code skills docs:** the setting covers "skills and
   custom commands from user, project, plugin, or additional-directory sources";
   "Bundled and managed skills are not affected"; skills synced from a claude.ai account
   never run such lines on the owner's machine, whatever the setting. The cost is the
   skills the scan lists, so state it with their names; never guess a wider one.
-- **An `unreadable` line** in the scan: say that skill could not be read, so it may use
-  shell lines too. Never open it to look.
+- **An `unreadable` or `not checked:` line** in the scan: say that skill or file could
+  not be read or was not recognised, so it may use shell lines too. Never open it to look.
 - **`on` or `ok`:** show the change, one key added to `<config dir>/settings.json`
   (`"disableSkillShellExecution": true`; the file is created as
   `{ "disableSkillShellExecution": true }` if missing), and ask "Add this? Recommended:
@@ -100,7 +104,7 @@ No ax skill uses them. Recommended: on. Reply on or off.
 - **Anything else** (`On`, `maybe`, `yes`): "Reply on or off." and the same question,
   so a vague answer never decides it.
 - **Already `true`** in any file "Check" reads: don't ask; say where it is on.
-  Onboarding never removes the key. Any other word (`not valid JSON`, `invalid`) is
+  Onboarding never removes the key. Any other word (`not valid JSON`, `invalid`, `unreadable`) is
   reported as printed, never the file's value.
 <!-- cc:end -->
 

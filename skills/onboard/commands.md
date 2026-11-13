@@ -144,12 +144,16 @@ node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" scan --config "$CFG" --plugin
 ```
 <!-- cc:end -->
 
-It prints `none`, or one line per finding, `uses <source> <name> <path>` or
-`unreadable <source> <name> <path>`, then a `found:` count. Show those lines as printed.
-An `unreadable` skill may use shell lines, so say so; never open it to look.
+It first names what it covered (`scanned: ...`, `absent: ...`, `not scanned: ...`), then
+one line per finding: `uses <source> <name> <path>`, `unreadable <source> <name> <path>`
+or `not checked: <path> (<why>)` for anything it could not read or does not recognise.
+It ends with `none found in those locations` or a `found:` count. Show the findings and
+the last line as printed, and the coverage lines when asked. An `unreadable` or
+`not checked` entry may use shell lines too, so say so; never open it to look.
 
 **Check** the setting in each settings file. Each prints one word: `true`, `false`,
-`not set`, `no file`, `not valid JSON` or `invalid` (any value that is not a boolean):
+`not set`, `no file`, `not valid JSON`, `invalid` (any value that is not a boolean) or
+`unreadable` (also anything that is not a regular file):
 <!-- cc:begin -->
 ```sh
 node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" get "$CFG/settings.json" "$MAIN/.claude/settings.json" "$MAIN/.claude/settings.local.json"
