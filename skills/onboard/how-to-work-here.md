@@ -26,7 +26,7 @@ line out rather than print a value you don't have.
 - Limits: <N> workers at once; budgets <none | per ticket ..., per day ...>; nothing new after <HH:MM zone | no workday end>.
 - Always asks before: <deploy commands, or "no deploy commands listed">, pushing to `<production>`.
 - Server boundary: <production protected, token scoped (checked <date>) | skipped by the owner; hooks are the only guard | not set up yet>.
-- Skill shell lines: <run, unchecked by the hooks (off, as recommended for now) | blocked: disableSkillShellExecution is on in the settings file named>.
+- Skill shell lines: <blocked: disableSkillShellExecution is on in the settings file named | still run, unchecked by the hooks (setting left off)>.
 - Settings: <path> (<committed | in your domain config>). Re-run `/ax:onboard` to change them.
 
 **To fix first**

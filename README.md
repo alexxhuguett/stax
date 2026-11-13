@@ -106,9 +106,17 @@ and lints every skill, and CI runs the same check. The rules every file follows 
 
 ## Safety hooks
 
-The plugin registers these hooks in [`hooks/hooks.json`](hooks/hooks.json). The safety
-hooks fail closed: if one crashes, can't start or times out, the action is blocked
-(`"onFailure": "block"`). The two convenience hooks fail open.
+The plugin registers these hooks in [`hooks/hooks.json`](hooks/hooks.json). How each
+kind fails:
+
+- **The tool-call safety hooks** (always-stop, repo-limits, never-read,
+  no-ai-attribution, the scrub hooks, verifier-cant-edit) run before a tool call with
+  `"onFailure": "block"`: if one crashes, can't start or times out, the call is blocked.
+- **no-finish-without-evidence** runs when an agent stops, where Claude Code ignores
+  `onFailure`. Its wrapper blocks on its own errors, but if the hook can't start at all
+  (its file missing), the agent stops anyway, and Claude Code stops honouring stop-hook
+  blocks after 8 in a row. Details are in [`hooks/agents/README.md`](hooks/agents/README.md).
+- **The two convenience hooks** fail open: an error never blocks anything.
 
 | Hook | Runs on | What it does |
 |---|---|---|
@@ -144,13 +152,17 @@ skill uses such lines; the gap is about the other skills you install or write.
 
 Claude Code's `disableSkillShellExecution` setting closes the gap: with
 `"disableSkillShellExecution": true` in a settings file, each such command is replaced
-by `[shell command execution disabled by policy]` instead of being run. The trade-off:
-it also stops those lines in your own user and project skills and in every other
-plugin's skills, which then get the placeholder instead of the data they expect. Per
-the [skills docs](https://code.claude.com/docs/en/skills), bundled and managed skills
-are not affected, and skills synced from a claude.ai account never run such lines on
-your machine anyway. `/ax:onboard` offers the setting and recommends leaving it off for
-now, because no `ax` skill needs it and turning it on can break other skills you use.
+by `[shell command execution disabled by policy]` instead of being run. The trade-off,
+per the [skills docs](https://code.claude.com/docs/en/skills): it applies to "skills and
+custom commands from user, project, plugin, or additional-directory sources", so those
+skills get the placeholder instead of the data they expect; "Bundled and managed skills
+are not affected"; and skills synced from a claude.ai account never run such lines on
+your machine, whatever the setting.
+
+`/ax:onboard` recommends turning it **on**. Before asking, it scans your user, project
+and installed plugin skills and lists, by name and path, exactly which ones use such
+lines and would stop working (or says none), so you see the real cost first. It writes
+the setting only after you answer `on` and then `yes`.
 
 ## Evals
 

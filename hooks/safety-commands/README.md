@@ -451,11 +451,17 @@ field. Free text in MCP inputs is not scanned, so a link in a ticket body doesn'
 - A skill's `` !`…` `` lines and ` ```! ` blocks run shell commands before the skill
   content reaches Claude, and no PreToolUse hook sees them, so none of the safety hooks
   checks them.
-- Claude Code's `disableSkillShellExecution` setting closes this. It also disables
-  those lines in built-in skills and in skills synced from the Claude account.
-- stax offers the setting during onboarding and recommends leaving it off for now (owner
-  decision, 2026-11-12).
-- No ax skill uses such lines.
+- Claude Code's `disableSkillShellExecution` setting closes this: each such command is
+  replaced by `[shell command execution disabled by policy]`. Per the
+  [skills docs](https://code.claude.com/docs/en/skills), it applies to "skills and
+  custom commands from user, project, plugin, or additional-directory sources";
+  "Bundled and managed skills are not affected"; and skills synced from a claude.ai
+  account never run such lines on the machine, whatever the setting.
+- Onboarding scans the user, project and installed plugin skills, lists by name and path
+  the ones that use such lines (or says none), and recommends turning the setting on
+  (owner decision, 2026-11-13, replacing the 2026-11-12 "leave it off"). It writes the
+  setting only after `on` and `yes`.
+- No ax skill uses such lines (`skills/onboard/scripts/skill-shell.test.mjs` checks it).
 
 ## Known limits
 

@@ -89,10 +89,10 @@ run no commands, so the tour can never change a file or a tracker.
    asked (W8: permissions always stop); the owner does it. The answer goes on the
    closing page, as no setting holds it yet.
 <!-- cc:begin -->
-10. **Skill shell lines** (owner decision 2026-11-12): run "Skill shell lines" in
-    [commands.md](commands.md), then ask S1 of [questions.md](questions.md), even after
-    `go`, recommending off. Write only after `on` and a `yes`, so a setting that also
-    stops other skills' shell lines is never turned on without the owner choosing it.
+10. **Skill shell lines** (owner decision 2026-11-13): scan first ([commands.md](commands.md)),
+    then ask S1 of [questions.md](questions.md) even after `go`, listing the skills it
+    would stop and recommending on. Write only after `on` and a `yes`, so the owner
+    sees the real cost before any settings file changes.
 <!-- cc:end -->
 11. **Verify skill.** Follow the make-verifier skill's steps; a failed doctor goes into
     the closing page and does not stop onboarding. It asks its own questions and its own

@@ -131,22 +131,38 @@ is caught before anything reads them.
 
 ## Skill shell lines
 
-The check reads only the one key, never the rest of a settings file, because a settings
-file can hold credentials in its `env` block. Each file prints `true`, `false`,
-`not set`, `no file` or `not valid JSON`:
+All three use the skill's script, which prints only fixed words, names and paths: never
+a line of a skill and never a value from a settings file (one can hold credentials in
+its `env` block).
+
+**Scan** the user, project and installed plugin skills (the locations of the Claude Code
+skills docs) for shell lines, so the owner sees exactly which skills the setting would
+stop before choosing:
 <!-- cc:begin -->
 ```sh
-node -e 'const fs = require("node:fs"); for (const f of process.argv.slice(1)) { let v = "no file"; try { const s = JSON.parse(fs.readFileSync(f, "utf8")); v = Object.hasOwn(s, "disableSkillShellExecution") ? JSON.stringify(s.disableSkillShellExecution) : "not set"; } catch (e) { if (e.code !== "ENOENT") v = "not valid JSON"; } console.log(f + ": " + v); }' "$CFG/settings.json" "$MAIN/.claude/settings.json" "$MAIN/.claude/settings.local.json"
+node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" scan --config "$CFG" --plugins "${CLAUDE_CODE_PLUGIN_CACHE_DIR:-$CFG/plugins}" --project "$MAIN"
 ```
 <!-- cc:end -->
 
-Only after the owner's `on` and then `yes`, the set block adds the key to the user
-settings file. It keeps every other key, creates the file if it is missing, and stops
-without writing if the file is not valid JSON, so a hand-edited file is never
-overwritten:
+It prints `none`, or one line per finding, `uses <source> <name> <path>` or
+`unreadable <source> <name> <path>`, then a `found:` count. Show those lines as printed.
+An `unreadable` skill may use shell lines, so say so; never open it to look.
+
+**Check** the setting in each settings file. Each prints one word: `true`, `false`,
+`not set`, `no file`, `not valid JSON` or `invalid` (any value that is not a boolean):
 <!-- cc:begin -->
 ```sh
-node -e 'const fs = require("node:fs"); const path = require("node:path"); const f = process.argv[1]; let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { if (e.code !== "ENOENT") { console.error(f + ": not valid JSON; nothing written"); process.exit(1); } } if (s === null || typeof s !== "object" || Array.isArray(s)) { console.error(f + ": not a JSON object; nothing written"); process.exit(1); } s.disableSkillShellExecution = true; fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n"); console.log("set " + f);' "$CFG/settings.json"
+node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" get "$CFG/settings.json" "$MAIN/.claude/settings.json" "$MAIN/.claude/settings.local.json"
+```
+<!-- cc:end -->
+
+**Set** it, only after the owner's `on` and then `yes`. It keeps every other key
+(rewritten with two-space indents), creates the file if it is missing, and stops without
+writing if the file is not valid JSON or not a JSON object, so a hand-edited file is
+never overwritten:
+<!-- cc:begin -->
+```sh
+node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" set "$CFG/settings.json"
 ```
 <!-- cc:end -->
 
