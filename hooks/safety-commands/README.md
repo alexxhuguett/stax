@@ -458,7 +458,8 @@ field. Free text in MCP inputs is not scanned, so a link in a ticket body doesn'
   "Bundled and managed skills are not affected"; and skills synced from a claude.ai
   account never run such lines on the machine, whatever the setting.
 - Onboarding scans the user, project and installed plugin skills, lists by name and path
-  the ones that use such lines (or says none), and recommends turning the setting on
+  the ones that use such lines and anything it can't read or recognise (it says "none
+  found in those locations" only with the locations named), and recommends turning the setting on
   (owner decision, 2026-11-13, replacing the 2026-11-12 "leave it off"). It writes the
   setting only after `on` and `yes`.
 - No ax skill uses such lines (`skills/onboard/scripts/skill-shell.test.mjs` checks it).

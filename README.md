@@ -161,8 +161,9 @@ your machine, whatever the setting.
 
 `/ax:onboard` recommends turning it **on**. Before asking, it scans your user, project
 and installed plugin skills and lists, by name and path, exactly which ones use such
-lines and would stop working (or says none), so you see the real cost first. It writes
-the setting only after you answer `on` and then `yes`.
+lines and would stop working, plus anything it could not read or recognise, so you see
+the real cost first. It reports none only when nothing turned up, and then names the
+folders it covered. It writes the setting only after you answer `on` and then `yes`.
 
 ## Evals
 
