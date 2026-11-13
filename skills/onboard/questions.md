@@ -61,6 +61,39 @@ keys no question asks about (`project`, `docs.decisions`, `docs.handoffs`,
 whose default is `null` or `[]`, so the built-in defaults of `config.md` apply and a later
 stax release can improve them.
 
+## Skill shell lines (S1, asked after the server-side boundary)
+
+<!-- cc:begin -->
+Not a stax setting: it is Claude Code's `disableSkillShellExecution`, in Claude Code's
+own settings file (owner decision 2026-11-12). An earlier `go` does not answer it, so
+the owner always sees the offer. Ask it in this shape:
+
+```text
+Skill shell lines
+A skill's !`…` lines and ```! blocks run shell commands that no stax safety hook sees.
+disableSkillShellExecution stops them, but also in your own skills and other plugins' skills.
+No ax skill uses them. Recommended: leave it off for now.
+Reply off or on.
+```
+
+- **`off`, `ok` or `go`:** keep it off and write nothing.
+- **`on`:** show the change, one key added to `<config dir>/settings.json`
+  (`"disableSkillShellExecution": true`; the file is created as
+  `{ "disableSkillShellExecution": true }` if missing), and ask "Add this? Recommended:
+  yes." Write only on `yes`, with the set block of "Skill shell lines" in
+  [commands.md](commands.md), which keeps every other key (the file is rewritten with
+  two-space indents; say so); on anything else, write nothing. That file is outside the
+  repo and outside `<config dir>/stax/`, so it is named by path before the yes. Never
+  open the settings file to edit it by hand: it can hold credentials.
+- **Anything else** (`On`, `maybe`, `yes`): "Reply off or on." and the same question,
+  so a vague answer never turns it on.
+- **Already `true`** in any file the "Skill shell lines" check reads: don't ask; say
+  where it is on. Turning it off is the owner's own edit, so onboarding never removes it.
+- Bundled and managed skills are not affected, and skills synced from a claude.ai
+  account never run such lines on the owner's machine anyway (Claude Code skills docs).
+  Say this only if the owner asks what else it touches.
+<!-- cc:end -->
+
 ## What the answers write
 
 - Domain answers: `<config dir>/stax/domain.yml`, shaped like the domain example in
