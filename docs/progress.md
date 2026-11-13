@@ -39,20 +39,48 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
   grammar). All original wave-1 tickets are merged; wave 2 has started. Fail-safe
   follow-ups T28 and T43 moved to the v1.1 backlog. T44 (command-hook gaps) merged, so the
   hooks may now be registered in T40.
-- Wave 2 merged so far: T31 (`/ax:onboard`), T33 (`/ax:explore`) and T30 (`/ax:help`), all **taste
-  pending** (the owner tries them before Ship); T35 (`/ax:build`, follow-up T47 blocks Ship). Follow-ups approved: T03 (YAML reader), T04 (ticket contract gaps).
-- README layout update is left to T42 (it owns `README.md`).
+- Waves 2 and 3 done (2026-11-13). Every V1 ticket is merged except five **taste pending**
+  (T30 `/ax:help`, T31 `/ax:onboard`, T33 `/ax:explore`, T37 and T54 `/ax:status`), which the
+  owner tries before Ship. Dropped: T28, T43 (revived as T52), T56 (owner, 2026-11-12).
+- The safety hooks are registered (T40): shell, content, scrub, agent and session hooks;
+  tool-call safety hooks block if they fail; PowerShell is blocked; skill `!` lines are a
+  documented gap, and onboarding recommends `disableSkillShellExecution` on (owner,
+  2026-11-13). Requires Claude Code 2.1.314 or later.
+- Evals exist (T41) but have not been run: the build session refused `claude plugin eval`.
+  The owner runs them in the smoke test.
+- The pre-push check hook is installed on this repo (2026-11-13).
+- Fail-safe leftovers and v1.1 work are in `backlog.md` ("v1.1: fail-safe follow-ups").
 
 ## Next
 
-Start the build by giving a new session `docs/kickoff-v1.md`.
-
-1. Build the first skill: `make-verifier` (generates a project's verification skill), since
-   every source agrees verification matters most.
-2. Then the rest of the first version (the P2 inventory, agents, hooks, adapters).
+1. Owner smoke test (below), and the taste tries of T30, T31, T33, T37, T54.
+2. Ship: merge `dev` to `main` and tag `v0.1.0`, only with the owner's approval. Set the
+   CHANGELOG date and bump `plugin.json` and `package.json` from `0.1.0-dev`.
 3. Try it on a real project's tickets and measure it (time, tokens, bugs caught by the
    verifier vs found later, interventions); those numbers become the baseline.
-4. After that, the backlog one by one, starting with B11.
+4. After that, the backlog, starting with the v1.1 fail-safe follow-ups and B11.
+
+## Smoke test (owner)
+
+Run from a scratch project, not this repo, unless a step says otherwise.
+
+1. Load: `claude --plugin-dir ~/Projects/stax`, then `/ax:help`: 14 commands listed.
+2. Install path from the README quick start on a scratch config: marketplace add, install,
+   `/ax:onboard` (answer the skill-shell question; check the scan lists what it scanned).
+3. Skill shell: with `"disableSkillShellExecution": true`, a test skill with a `` !`echo hi` ``
+   line shows `[shell command execution disabled by policy]` instead of running.
+4. Safety hooks: ask for `cat .env` (blocked), a commit with an attribution trailer (blocked),
+   `git push --force` to main (blocked), a PowerShell call if enabled (blocked).
+5. `/ax:status` and `/ax:status digest` on this repo's tickets (taste T37/T54; "claimed, not
+   running" shows for a claim with no heartbeat for about 10 minutes).
+6. `/ax:make-verifier` on a small project; agents preload skills (`claude --debug`).
+7. GitHub adapter `check` and one create/get on a scratch repo.
+8. Evals from the repo root (first run asks to trust the folder; costs are capped):
+   `claude plugin eval . --tag triggering --runs 1 --ablation none --max-cost-usd 5`, the same
+   with `--tag never-triggers`, then `--case 'triage-route-*' --scaffold` and
+   `--case shape-briefs --scaffold --allow-tools Bash Write Edit` (see `evals/README.md`;
+   expect `git status` noise in never-triggers).
+9. `/ax:ship` with no argument: it must refuse while anything is taste pending.
 
 ## Open questions
 
