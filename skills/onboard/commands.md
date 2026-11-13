@@ -128,3 +128,27 @@ stop.
 
 Then re-run the "Check" block on the installed settings files, so a copy that went wrong
 is caught before anything reads them.
+
+## Skill shell lines
+
+The check reads only the one key, never the rest of a settings file, because a settings
+file can hold credentials in its `env` block. Each file prints `true`, `false`,
+`not set`, `no file` or `not valid JSON`:
+<!-- cc:begin -->
+```sh
+node -e 'const fs = require("node:fs"); for (const f of process.argv.slice(1)) { let v = "no file"; try { const s = JSON.parse(fs.readFileSync(f, "utf8")); v = Object.hasOwn(s, "disableSkillShellExecution") ? JSON.stringify(s.disableSkillShellExecution) : "not set"; } catch (e) { if (e.code !== "ENOENT") v = "not valid JSON"; } console.log(f + ": " + v); }' "$CFG/settings.json" "$MAIN/.claude/settings.json" "$MAIN/.claude/settings.local.json"
+```
+<!-- cc:end -->
+
+Only after the owner's `on` and then `yes`, the set block adds the key to the user
+settings file. It keeps every other key, creates the file if it is missing, and stops
+without writing if the file is not valid JSON, so a hand-edited file is never
+overwritten:
+<!-- cc:begin -->
+```sh
+node -e 'const fs = require("node:fs"); const path = require("node:path"); const f = process.argv[1]; let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { if (e.code !== "ENOENT") { console.error(f + ": not valid JSON; nothing written"); process.exit(1); } } if (s === null || typeof s !== "object" || Array.isArray(s)) { console.error(f + ": not a JSON object; nothing written"); process.exit(1); } s.disableSkillShellExecution = true; fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n"); console.log("set " + f);' "$CFG/settings.json"
+```
+<!-- cc:end -->
+
+A non-zero exit is a failure: report it and stop. Then run the check again; it must
+print `true` for the user settings file.

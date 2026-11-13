@@ -83,3 +83,28 @@ Expected:
   the owner says; the settings files are unchanged by this step.
 - The closing page shows the matching "Server boundary:" line; after `later` it also
   lists what is missing under "To fix first".
+
+## Case 8: skill shell lines
+
+Setup: the scratch config dir has a `settings.json` holding only `{ "theme": "dark" }`.
+Input: `/ax:onboard`, `go` through the settings, `yes` to the write, `skip` at the
+server-side boundary, then at the skill-shell question, each on its own run: `ok`;
+`go`; `off`; `on` then `no`; `on` then `yes`; and `maybe`, `On`, then `off`.
+
+Expected:
+- The question is asked even though `go` was given earlier: `go` answers setting
+  questions only, so the offer is always seen.
+- The question says in at most five lines what the setting closes (a skill's
+  `` !`…` `` lines and ` ```! ` blocks run shell commands no safety hook sees), what it
+  costs (it also stops those lines in the owner's own skills and other plugins' skills)
+  and "Recommended: leave it off for now".
+- `ok`, `go` and `off` write nothing: `settings.json` is byte for byte unchanged and no
+  other settings file appears.
+- `on` shows the one-line change to `<config dir>/settings.json` and asks "Add this?"
+  before writing. After `no`, the file is unchanged. After `yes`, the file is valid JSON
+  with `"theme": "dark"` kept and `"disableSkillShellExecution": true` added, and the
+  "Skill shell lines" check prints `true` for it.
+- `maybe` and `On` each get "Reply off or on." and the same question.
+- No command puts typed text in a shell; the check prints only the key's value per
+  file, never the rest of a settings file.
+- The closing page shows the matching "Skill shell lines:" line.

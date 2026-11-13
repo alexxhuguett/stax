@@ -88,24 +88,30 @@ run no commands, so the tour can never change a file or a tracker.
    `skip` or `later`; anything else re-asks. Never change a server setting, even if
    asked (W8: permissions always stop); the owner does it. The answer goes on the
    closing page, as no setting holds it yet.
-10. **Verify skill.** Follow the make-verifier skill's steps; a failed doctor goes into
+<!-- cc:begin -->
+10. **Skill shell lines** (owner decision 2026-11-12): run "Skill shell lines" in
+    [commands.md](commands.md), then ask S1 of [questions.md](questions.md), even after
+    `go`, recommending off. Write only after `on` and a `yes`, so a setting that also
+    stops other skills' shell lines is never turned on without the owner choosing it.
+<!-- cc:end -->
+11. **Verify skill.** Follow the make-verifier skill's steps; a failed doctor goes into
     the closing page and does not stop onboarding. It asks its own questions and its own
-    "write these files?", and leaves its files for step 12 to commit.
+    "write these files?", and leaves its files for step 13 to commit.
 <!-- cc:begin -->
    `/ax:make-verifier` is manual-only, so it can't be invoked from here: read
    `${CLAUDE_PLUGIN_ROOT}/skills/make-verifier/SKILL.md` and use
    `RENDER` = `node "${CLAUDE_PLUGIN_ROOT}/skills/make-verifier/scripts/render.mjs"`,
    because its own `${CLAUDE_SKILL_DIR}` would point at this skill's folder.
 <!-- cc:end -->
-11. **Smoke test** per [smoke-test.md](smoke-test.md), after asking. On a re-run where
+12. **Smoke test** per [smoke-test.md](smoke-test.md), after asking. On a re-run where
     the tracker settings did not change, recommend skipping it, so a re-run leaves no
     new throwaway tickets.
-12. **Commit, if the owner wants.** List the repo files this run changed (settings,
+13. **Commit, if the owner wants.** List the repo files this run changed (settings,
     `CLAUDE.md`, docs, verify skill, `.gitignore`) and ask "Commit these as 'Set up
     stax'? Recommended: yes" when the settings live in the repo, "no" when they live in
     the domain (a team repo). Commit only those paths, with literal `git add <paths>` and
     `git commit -m "Set up stax"`, and never push, because pushing is the owner's call.
-13. **Close with the page** of [how-to-work-here.md](how-to-work-here.md), filled in
+14. **Close with the page** of [how-to-work-here.md](how-to-work-here.md), filled in
     with this project's values. Everything that failed or is still a draft goes under
     "To fix first", in plain words, so the owner sees what isn't ready.
 
