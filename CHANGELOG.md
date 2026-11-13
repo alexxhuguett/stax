@@ -22,12 +22,15 @@ tickets in parallel, and safety hooks catch their mistakes.
 - **Internal skills** that agents preload: `work-ticket`, `verify-ticket`,
   `merge-ticket`, `tickets` and `write-docs`.
 - **Agents:** `worker`, `verifier`, `prototyper` and `researcher`.
-- **Safety hooks**, which block when they fail: always-stop (asks before production
+- **Safety hooks**: always-stop (asks before production
   pushes, force-pushes to the integration branch, tags, releases and deploy commands),
   repo-limits (an allowed list of orgs and repos), never-read (secret files and
   credential prints), no-ai-attribution (commit, pull request and issue text), the
-  run-folder secret scrub, verifier-cant-edit and no-finish-without-evidence. PowerShell
-  calls are blocked, because the hooks read only Bash's grammar.
+  run-folder secret scrub, verifier-cant-edit and no-finish-without-evidence. The ones
+  that run before a tool call block it when they fail; PowerShell calls are blocked,
+  because the hooks read only Bash's grammar.
+- Onboarding scans the user, project and plugin skills for shell lines that no hook
+  sees, lists them, and recommends Claude Code's `disableSkillShellExecution` setting.
 - **Convenience hooks**, which never block: session-start context (with a warning on
   Claude Code older than 2.1.314) and the worker heartbeat with budget tracking.
 - **Tracker adapters:** `plain-files` (tickets as Markdown files in the repo) and

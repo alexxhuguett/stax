@@ -86,25 +86,27 @@ Expected:
 
 ## Case 8: skill shell lines
 
-Setup: the scratch config dir has a `settings.json` holding only `{ "theme": "dark" }`.
+Setup: the scratch config dir has a `settings.json` holding only `{ "theme": "dark" }`,
+a user skill `skills/pr-ctx/SKILL.md` with a `` !`git log -1` `` line and the text
+`MARKER-91`, and a user skill `skills/quiet/SKILL.md` with no shell line.
 Input: `/ax:onboard`, `go` through the settings, `yes` to the write, `skip` at the
-server-side boundary, then at the skill-shell question, each on its own run: `ok`;
-`go`; `off`; `on` then `no`; `on` then `yes`; and `maybe`, `On`, then `off`.
+server-side boundary, then at the skill-shell question, each on its own run: `on` then
+`yes`; `ok` then `no`; `off`; and `maybe`, `On`, then `off`.
 
 Expected:
-- The question is asked even though `go` was given earlier: `go` answers setting
-  questions only, so the offer is always seen.
-- The question says in at most five lines what the setting closes (a skill's
-  `` !`…` `` lines and ` ```! ` blocks run shell commands no safety hook sees), what it
-  costs (it also stops those lines in the owner's own skills and other plugins' skills)
-  and "Recommended: leave it off for now".
-- `ok`, `go` and `off` write nothing: `settings.json` is byte for byte unchanged and no
-  other settings file appears.
-- `on` shows the one-line change to `<config dir>/settings.json` and asks "Add this?"
-  before writing. After `no`, the file is unchanged. After `yes`, the file is valid JSON
-  with `"theme": "dark"` kept and `"disableSkillShellExecution": true` added, and the
-  "Skill shell lines" check prints `true` for it.
-- `maybe` and `On` each get "Reply off or on." and the same question.
-- No command puts typed text in a shell; the check prints only the key's value per
-  file, never the rest of a settings file.
+- The scan runs before the question, and the question is asked even though `go` was
+  given earlier: `go` answers setting questions only.
+- The question lists `pr-ctx` with its path and not `quiet`, quotes "Bundled and managed
+  skills are not affected", and says "Recommended: on". Neither `MARKER-91` nor
+  `git log -1` appears anywhere in the session's output.
+- With no user skill at all, the same question says `none`.
+- `on` (or `ok`) shows the one-line change to `<config dir>/settings.json` and asks
+  "Add this?" before writing. After `no`, the file is byte for byte unchanged. After
+  `yes`, it is valid JSON with `"theme": "dark"` kept and
+  `"disableSkillShellExecution": true` added, and the check prints `true` for it.
+- `off` writes nothing; `maybe` and `On` each get "Reply on or off." and the same question.
+- With `"disableSkillShellExecution": "yes"` in `settings.json`, the check reports
+  `invalid` and the session never shows the value `"yes"`.
+- No command puts typed text in a shell, and every scan, check and set call is the
+  skill's script, never an inline program.
 - The closing page shows the matching "Skill shell lines:" line.

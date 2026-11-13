@@ -65,33 +65,43 @@ stax release can improve them.
 
 <!-- cc:begin -->
 Not a stax setting: it is Claude Code's `disableSkillShellExecution`, in Claude Code's
-own settings file (owner decision 2026-11-12). An earlier `go` does not answer it, so
-the owner always sees the offer. Ask it in this shape:
+own settings file (owner decision 2026-11-13, which replaces the 2026-11-12 "leave it
+off"). An earlier `go` does not answer it, so the owner always sees the offer.
+
+First run "Scan" and "Check" of "Skill shell lines" in [commands.md](commands.md), so the
+owner learns exactly what the setting would stop before choosing. Then ask in this shape,
+with the scan's lines as printed (or `none`):
 
 ```text
 Skill shell lines
 A skill's !`…` lines and ```! blocks run shell commands that no stax safety hook sees.
-disableSkillShellExecution stops them, but also in your own skills and other plugins' skills.
-No ax skill uses them. Recommended: leave it off for now.
-Reply off or on.
+disableSkillShellExecution replaces each with "[shell command execution disabled by policy]"
+in user, project, plugin and additional-directory skills. "Bundled and managed skills are not affected."
+Skills that would stop running their shell lines: none
+No ax skill uses them. Recommended: on. Reply on or off.
 ```
 
-- **`off`, `ok` or `go`:** keep it off and write nothing.
-- **`on`:** show the change, one key added to `<config dir>/settings.json`
+- **The trade-off, from the Claude Code skills docs:** the setting covers "skills and
+  custom commands from user, project, plugin, or additional-directory sources";
+  "Bundled and managed skills are not affected"; skills synced from a claude.ai account
+  never run such lines on the owner's machine, whatever the setting. The cost is the
+  skills the scan lists, so state it with their names; never guess a wider one.
+- **An `unreadable` line** in the scan: say that skill could not be read, so it may use
+  shell lines too. Never open it to look.
+- **`on` or `ok`:** show the change, one key added to `<config dir>/settings.json`
   (`"disableSkillShellExecution": true`; the file is created as
   `{ "disableSkillShellExecution": true }` if missing), and ask "Add this? Recommended:
-  yes." Write only on `yes`, with the set block of "Skill shell lines" in
-  [commands.md](commands.md), which keeps every other key (the file is rewritten with
-  two-space indents; say so); on anything else, write nothing. That file is outside the
-  repo and outside `<config dir>/stax/`, so it is named by path before the yes. Never
-  open the settings file to edit it by hand: it can hold credentials.
-- **Anything else** (`On`, `maybe`, `yes`): "Reply off or on." and the same question,
-  so a vague answer never turns it on.
-- **Already `true`** in any file the "Skill shell lines" check reads: don't ask; say
-  where it is on. Turning it off is the owner's own edit, so onboarding never removes it.
-- Bundled and managed skills are not affected, and skills synced from a claude.ai
-  account never run such lines on the owner's machine anyway (Claude Code skills docs).
-  Say this only if the owner asks what else it touches.
+  yes." Write only on `yes`, with "Set" in [commands.md](commands.md), which keeps every
+  other key (the file is rewritten with two-space indents; say so); on anything else,
+  write nothing. That file is outside the repo and outside `<config dir>/stax/`, so it
+  is named by path before the yes. Never open a settings file to edit it by hand: it
+  can hold credentials.
+- **`off`:** write nothing; the closing page says shell lines still run unchecked.
+- **Anything else** (`On`, `maybe`, `yes`): "Reply on or off." and the same question,
+  so a vague answer never decides it.
+- **Already `true`** in any file "Check" reads: don't ask; say where it is on.
+  Onboarding never removes the key. Any other word (`not valid JSON`, `invalid`) is
+  reported as printed, never the file's value.
 <!-- cc:end -->
 
 ## What the answers write
