@@ -51,6 +51,14 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
 - The pre-push check hook is installed on this repo (2026-11-13).
 - Fail-safe leftovers and v1.1 work are in `backlog.md` ("v1.1: fail-safe follow-ups").
 
+## Field report 1 (2026-11-18)
+
+A six-day autonomous client build ran on improvised machinery, not stax (it started before v1
+shipped). Its lessons are in `field-report-1.md` and backlog items B12 to B22, all proposals for
+the owner. The biggest: measure capacity by swap, not "free %" or load; one full-suite test lane
+was the bottleneck (fixed with test tiers and a merge train); spec and design audits found what
+per-ticket verification missed; recovery always came from resuming in the worktree.
+
 ## Next
 
 1. Owner smoke test (below), and the taste tries of T30, T31, T33, T37, T54.

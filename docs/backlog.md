@@ -159,6 +159,70 @@ budget that runs out mid-ticket. A full `/ax:build` run there becomes the end-to
 before real projects see a change to `build`, `verify-ticket` or `merge-ticket`.
 - Added 2026-11-10.
 
+## B12. Measured machine capacity (from field report 1)
+Gate every launch on swap used, free pages and disk free (load only as a secondary signal), with
+per-machine thresholds recorded from an observed limit in the project config: stop launching,
+freeze the newest non-lane jobs and kill their test processes, stop container work. A frozen job
+still holds its memory. See `field-report-1.md`, "What cost time" 2 and 3.
+- Added 2026-11-18.
+
+## B13. Test tiers and a merge train (from field report 1)
+Scoped checks before a push (changed packages and their importers, related frontend tests), CI
+as the full gate, and a merge train that verifies a batch of reviewed PRs once and merges it; no
+re-verify when `dev` moved on files the branch does not touch; red-CI rate watched, scoped set
+widened when it rises; CI and local timeouts kept equal by a check. Revisits the 2026-11-11
+decision "Nobody pushes without a passing check". Needs the owner's decision.
+- Added 2026-11-18.
+
+## B14. A heavy-work lane with owner, lease and queue (from field report 1)
+Lock records owner, start and purpose; expires unless renewed; a holder never waits on anything
+else; waiters are served by age; the coordinator can reserve the lane (for an end-to-end run).
+- Added 2026-11-18.
+
+## B15. Hang, leak and disk watchdogs (from field report 1)
+A single test over a set time is stopped; a lock with no live owner is cleared; build-cache disk
+use is watched and cleaned when no build runs.
+- Added 2026-11-18.
+
+## B16. Account pool with health checks (from field report 1; relates to B9)
+Assign builders to subscriptions by remaining window; detect "Failed to authenticate" and usage
+limits on the first failed call, park the job, notify the owner at once, resume after login.
+- Added 2026-11-18.
+
+## B17. Recovery by resuming from the worktree (from field report 1)
+Every interruption (pause, crash, limit, login, network) is recovered by a fresh session with a
+RESUMING brief pointing at the original brief and the worktree. `/pause` checkpoints and stops
+sessions instead of freezing them. Headless runs set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`.
+- Added 2026-11-18.
+
+## B18. Briefs generated from ticket records and validated (from field report 1)
+Refuse to launch a brief that is empty, has placeholders, names a PR or branch that does not
+match its ticket, or writes into an existing output folder; briefs cite acceptance criteria
+instead of paraphrasing them.
+- Added 2026-11-18.
+
+## B19. Reviewer brief pattern as the verifier default (from field report 1)
+"Only a real problem blocks" with a per-ticket list, "try first to break" with coordinator-chosen
+attacks, a different account or model from the builder, follow-ups instead of extra rounds.
+- Added 2026-11-18.
+
+## B20. Scheduled spec and design audits (from field report 1)
+A spec audit of every acceptance criterion against merged code at milestones and before Ship
+(the run found 53 of 152 criteria partly or not met with nearly all tickets closed); for UI
+projects a design audit with motion (prototype and app side by side, frame captures, timings).
+- Added 2026-11-18.
+
+## B21. Scope freeze and ticket budget (from field report 1)
+A mode where new findings go to a later list unless they block delivery, a cap on open tickets
+per parent, and growth reported in the digest.
+- Added 2026-11-18.
+
+## B22. Status from processes and the code host; mechanical shared-resource safety (from field report 1)
+The status view reads processes, PRs, CI and tickets directly and adds new tickets itself; hooks
+stop agents from killing processes or removing locks they did not start, from bare `git stash`,
+and from touching ports reserved for the owner.
+- Added 2026-11-18.
+
 ## v1.1: fail-safe follow-ups from the v1 build (after Ship)
 Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1.1).
 - **T28:** `work-ticket` and `merge-ticket` run the check before every push (the pre-push
