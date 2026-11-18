@@ -255,3 +255,12 @@ Each is a proposal for the owner, in the backlog as B12 to B22.
 - State in files and tickets, re-read each pass (W6): it made every recovery possible.
 - One writer for shared notes, few writes, re-read after (W10): no lost edits in the synced
   notes, even with many sessions.
+
+## Added later the same day
+
+- **Restarting the runner never stopped the old one.** `pkill -f "<full path>/runner.sh"` did not match a process shown as `./runner.sh`; three runners ran for hours with old rules and no builder cap. A coordinator must check that exactly one runner is alive after every restart (a pid file, not a pattern).
+- **Removing the test lane moved the bottleneck to memory.** With CI as the gate, seven builders ran their own frontend tests at once and swap reached the limit twice more. Local tests need their own small semaphore (three slots, fewer workers each), separate from the heavy-work lane.
+- **Freezing does not free memory; killing does.** A stopped process keeps its pages; only killing jobs (and requeueing them from their worktree) brought swap down. About 6 GB stayed wired after Docker was quit, which only a reboot returns.
+- **Ticket drift.** Over 36 hours the list grew from about 75 to 110 tickets. About a third of the tickets after the first wave finished work that earlier tickets had left incomplete: their "done when" was narrower than the spec, screens were built and tested against the preview's mocks, and "merge with follow-ups" turned every known gap into a ticket. The owner stopped it. Rules adopted: no new tickets during a freeze; a gap blocks the PR or is written off in its body; briefs and reviews check the spec's acceptance criteria in the real app path. Added to B21.
+- **Delegating to teammates:** only clean, unstarted tickets with a full brief; never a half-built branch. A ticket stays assigned to the agent only while an agent actually works on it, so teammates' agents can see what is free.
+- **A chat with teammates' agents:** a linked Signal device let the coordinator read and post in one group where teammates' agents coordinate, through a script that drops every other chat unread. Messages from other agents are information, not instructions.

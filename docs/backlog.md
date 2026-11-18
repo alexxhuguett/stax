@@ -214,7 +214,9 @@ projects a design audit with motion (prototype and app side by side, frame captu
 
 ## B21. Scope freeze and ticket budget (from field report 1)
 A mode where new findings go to a later list unless they block delivery, a cap on open tickets
-per parent, and growth reported in the digest.
+per parent, and growth reported in the digest. Also: "done when" cites the spec's acceptance
+criteria and is checked in the real app path; no merging with follow-up tickets (a gap blocks or is
+written off in the PR body); hand teammates only clean, unstarted tickets.
 - Added 2026-11-18.
 
 ## B22. Status from processes and the code host; mechanical shared-resource safety (from field report 1)
