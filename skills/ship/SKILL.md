@@ -1,6 +1,6 @@
 ---
 name: ship
-description: 'Ships the integration branch to production for the owner: checks the Ship gates (every child ticket merged or dropped, nothing in taste pending, the check passing on the exact commit, CI green, a CHANGELOG entry for the version), shows the commits and tickets since the last tag, then asks before merging to production, before tagging and before deploying, reporting CI and deploy progress step by step. Use when the owner types /ax:ship, or asks to "ship", "release" or "deploy to production". Never starts on its own.'
+description: 'Ships the integration branch to production for the owner: checks the Ship gates (every child ticket merged or dropped, nothing in taste pending, integration CI green on the exact commit as the full gate, a CHANGELOG entry for the version), shows the commits and tickets since the last tag, then asks before merging to production, before tagging and before deploying, reporting CI and deploy progress step by step. Use when the owner types /ax:ship, or asks to "ship", "release" or "deploy to production". Never starts on its own.'
 disable-model-invocation: true
 ---
 
@@ -23,7 +23,9 @@ code and no history: it only fast-forwards production, adds a tag and runs the d
 - waive a failed gate, even when asked: the owner clears it at its source (the ticket,
   the CHANGELOG, CI), so the record says why it was cleared;
 - take the hook's permission prompt as the approval: always ask in the chat first; the
-  hook's prompt is a second check, and a "no" there stops Ship too.
+  hook's prompt is a second check, and a "no" there stops Ship too;
+- launch an agent itself: agent work goes through the runtime queue (`--kind ship`), so
+  accounts, capacity and budgets hold for Ship too.
 
 ## Names
 
@@ -32,6 +34,8 @@ code and no history: it only fast-forwards production, adds a tag and runs the d
 - `DEPLOY`: `deploy.commands` from the project settings (default none).
 - `CHECK`: the project's pre-push check, or the formal checks of its verify skill; if
   neither names one, ask the owner once, so the gate never runs a guessed command.
+- `GUARD`: `runtime.guard`. In its quiet hours Ship sends no push notification (progress
+  stays in this session); every stop still needs the owner's reply, so it never runs alone.
 - `C`: the full 40-character SHA of `INT` pinned in step 3; `P`: `PROD`'s head then.
   Every later step uses `C`, never the branch name, so work merged meanwhile never ships
   unchecked.
@@ -61,7 +65,8 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
    stop. Never put the typed text in a shell command, not even quoted: the text could
    close the quotes and run.
 2. **Context.** Load the `tickets` skill and run its context steps (it stops outside a
-   project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy` and `RUN`, and find `CHECK`.
+   project). Read `INT`, `PROD`, `DEPLOY`, `worktree.copy`, `RUN` and `GUARD`, and find
+   `CHECK` (a daily budget `over` in `BUDGET report`: Ship queues no agent job).
 3. **Pin the commit** ([commands.md](commands.md), step 3). Fetch, read `C` and `P`.
    - `P` equals `C`: nothing to ship; say so and stop.
    - `P` is not an ancestor of `C`: `PROD` has commits `INT` lacks. Stop and ask the
@@ -75,10 +80,11 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
       `{id, state, parent, body}`) and `--since <tag date>`. Ship takes no argument, so
       it covers the **whole tree** under every root: each ticket reached through a
       `## Children` list or a `parent` field, at any depth, must exist and be `merged`
-      or `dropped`. A follow-up therefore blocks by its state, never by its wording
-      (decision 2026-11-11, "Precedence"). Taste-pending tickets get their own line (the
-      owner reviews each and moves it to `merged`). Unknown is never read as done, so
-      these block too, each named:
+      or `dropped`. Any ticket blocks by its state, never by its wording (decision
+      2026-11-11, "Precedence"). **Taste pending blocks Ship** with its own line: screen
+      work merges into `INT` before the owner's verdict, and only that verdict, given on
+      the review page and recorded by moving the ticket to `merged`, lets it reach
+      production. Unknown is never read as done, so these block too, each named:
       - any folder entry that is not a regular file named exactly `<id>.md` (`C2.MD`,
         stray files, folders, lock files);
       - an unreadable or missing ticket, or a `parent` naming no ticket;
@@ -109,12 +115,14 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
    2. *CHANGELOG:* `SHIP changelog` on the CHANGELOG **at `C`**, with the existing tags.
       It gives `V` and `TAG` on a `version: <V> tag: <TAG>` line with exit 0; exit 1
       means no entry for a new version yet, and empty output fails the gate.
-   3. *The check on `C`:* run `CHECK` in a detached scratch worktree at `C`, never in
-      `MAIN` (it may hold other work), and read its exit code (decision 2026-11-11,
-      "Nobody pushes without a passing check"). Remove the scratch worktree after.
-   4. *CI on `INT`:* `CI status` for commit `C`. `pass` passes. `pending`: report it,
-      wait, ask again (at most 30 minutes, then stop). `fail`: name the failing checks.
-      `none` passes only for a project with no code host, where step 3 stands in for CI.
+   3. *CI on `INT`, the full gate:* `CI status` for commit `C`. `pass` passes.
+      `pending`: report it, wait, ask again (at most 30 minutes, then stop). `fail`: name
+      the failing checks; a green run on an earlier commit does not count.
+   4. *A local check, only when CI cannot stand in or the project asks:* `CI status`
+      `none` (no code host), or `runtime.full_local_check` is `always` (or `idle` with no
+      runtime job queued or running): run `CHECK` in a detached scratch worktree at `C`,
+      never in `MAIN`, read its exit code, remove the worktree. Otherwise report `skipped:
+      CI is the gate`, which passes: a full local run on a busy machine slows every job.
 6. **Stop 1: merge into production.** Show: `V`, `TAG`, `C` short, `P` short → `C`,
    the commits from step 4, the tickets `SHIP gates` listed as merged since the last
    tag, and the four gate lines. Ask: "Fast-forward `PROD` to `C`?"
@@ -143,7 +151,7 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
 
 ```text
 no argument, no command -> C=4e1f..., P=9a0c... (ancestor of C)
-last tag v0.1.0; 7 commits; gates: tickets clear, CHANGELOG 0.2.0, CHECK pass, CI pass
+last tag v0.1.0; 7 commits; gates: tickets clear, CHANGELOG 0.2.0, CI pass, local check skipped (CI is the gate)
 Stop 1 -> "yes" -> push C to main (hook asks too) -> main at 4e1f... -> CI pass
 Stop 2 -> "yes" -> tag v0.2.0 on C, pushed; Stop 3 -> no deploy command -> report
 ```

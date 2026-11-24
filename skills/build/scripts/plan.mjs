@@ -18,6 +18,8 @@
 //       With --run-log it also lists "conflict rounds due": verifying children whose
 //       merge hit a conflict (or a failing check on the new base) and whose worker has
 //       not been relaunched yet; each relaunches only through --for like any other.
+//       --batch <id>,<id>[,...]: the same check for a batch (several tickets, one branch,
+//       one worker): "launch: ok|wait <ids>: <why>", exit 0 or 1 (see "Batch check").
 //   node plan.mjs run --run-log <file>
 //       Prints "run: <active|paused|stopped|ended|none>" from the last run-level line.
 //       Exit 0 (any state), 2 when the log is missing or a line is malformed.
@@ -36,8 +38,12 @@
 //     its slot: a quiet worker may still be running, and only the coordinator, after
 //     confirming it is not, releases or restarts the ticket.
 //   - slot holders: every child in "in progress" or "paused" (as in
-//     scripts/parallel-safety.mjs). free slots = limit - slot holders (never below 0).
-//     A missing heartbeat or a merge never frees a slot.
+//     scripts/parallel-safety.mjs). Slots used = their distinct claim holders (a ticket
+//     with no claim counts alone), since a batch's tickets share one branch and one
+//     worker (decision 2026-11-24, batches). free slots = limit - slots used (never
+//     below 0). A missing heartbeat or a merge never frees a slot.
+//   - a ticket in "in progress" counts as running when any ticket held by the same
+//     claim holder has a fresh heartbeat: a batch's worker heartbeats the ticket it is on.
 //   - holders of files and surfaces (as in scripts/parallel-safety.mjs): children in
 //     "in progress", "paused", "verifying", and "blocked" ones that still have a claim,
 //     whatever their parent, so a ticket never starts on files someone else holds.
@@ -57,6 +63,12 @@
 //   - in progress: ok, a restart in the slot it already holds;
 //   - paused: wait, it continues only through /ax:resume;
 //   - anything else, a ticket of another parent, or a run that is not active: wait.
+//
+// Batch check (--batch, two or more ids in build order, always on a fresh recount): ok
+// only when the run is active, every id is an approved child of <parent>, every blocker
+// is merged (or taste pending on another surface) or an earlier ticket of the batch, no
+// ticket overlaps a holder outside the batch in files or surface, and one slot is free.
+// Which tickets are related enough to share a batch is the coordinator's judgment.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -157,10 +169,16 @@ export function slots(tickets, { parent, limit, nowMs }) {
   const children = tickets.filter((t) => !t.isParent);
   const running = [];
   const notRunning = [];
-  for (const t of children.filter((c) => c.state === 'in progress').sort((a, b) => compareIds(a.id, b.id))) {
+  const fresh = (t) => {
     const hb = parseTs(t.heartbeat_at);
     const age = hb === null ? null : nowMs - hb;
-    if (age !== null && age <= FRESH_MIN * 60 * 1000 && age >= -FUTURE_SLACK_MS) running.push(t.id);
+    return age !== null && age <= FRESH_MIN * 60 * 1000 && age >= -FUTURE_SLACK_MS;
+  };
+  const inProgress = children.filter((c) => c.state === 'in progress');
+  for (const t of [...inProgress].sort((a, b) => compareIds(a.id, b.id))) {
+    const hb = parseTs(t.heartbeat_at);
+    const age = hb === null ? null : nowMs - hb;
+    if (fresh(t) || (t.claimed_by !== null && inProgress.some((o) => o.claimed_by === t.claimed_by && fresh(o)))) running.push(t.id);
     else {
       notRunning.push({
         id: t.id,
@@ -170,8 +188,10 @@ export function slots(tickets, { parent, limit, nowMs }) {
       });
     }
   }
-  const slotHolders = children.filter((t) => SLOT_STATES.has(t.state)).map((t) => t.id).sort(compareIds);
-  const free = Math.max(0, limit - slotHolders.length);
+  const slotTickets = children.filter((t) => SLOT_STATES.has(t.state));
+  const slotHolders = slotTickets.map((t) => t.id).sort(compareIds);
+  const slotsUsed = new Set(slotTickets.map((t) => t.claimed_by ?? `#${t.id}`)).size;
+  const free = Math.max(0, limit - slotsUsed);
   const holders = children.filter((t) => HOLD_STATES.has(t.state) || (t.state === 'blocked' && t.claimed_by !== null));
   const mine = children.filter((t) => t.parent === parent).sort((a, b) => a.wave - b.wave || compareIds(a.id, b.id));
   const start = [];
@@ -195,7 +215,7 @@ export function slots(tickets, { parent, limit, nowMs }) {
       continue;
     }
     if (start.length >= free) {
-      skipped.push({ id: t.id, reason: `no free slot (${slotHolders.length + start.length} of ${limit} in use)` });
+      skipped.push({ id: t.id, reason: `no free slot (${slotsUsed + start.length} of ${limit} in use)` });
       continue;
     }
     start.push(t.id);
@@ -209,10 +229,12 @@ export function slots(tickets, { parent, limit, nowMs }) {
     running,
     claimed_not_running: notRunning,
     slot_holders: slotHolders,
+    slots_used: slotsUsed,
     free_slots: free,
     start,
     skipped,
     open_children: open,
+    children_total: mine.length,
   };
 }
 
@@ -261,7 +283,7 @@ export function runState(text) {
 }
 
 /** Applies the pause guard and the launch check to a slot report. */
-export function decide(r, tickets, { run = null, forId = null, runText = null } = {}) {
+export function decide(r, tickets, { run = null, forId = null, runText = null, batch = null } = {}) {
   const out = { ...r, run, paused: tickets.filter((t) => t.parent === r.parent && t.state === 'paused').map((t) => t.id).sort(compareIds) };
   if (runText !== null) {
     const due = new Set(conflictRounds(runText));
@@ -272,6 +294,7 @@ export function decide(r, tickets, { run = null, forId = null, runText = null } 
     out.skipped = [...r.skipped, ...r.start.map((id) => ({ id, reason: `run is ${run.state}` }))];
     out.start = [];
   }
+  if (batch !== null) return batchCheck(out, tickets, batch, hold ? run : null);
   if (forId === null) return out;
   const t = tickets.find((x) => x.id === forId);
   const wait = (why) => ({ ...out, launch: { id: forId, ok: false, why } });
@@ -282,12 +305,12 @@ export function decide(r, tickets, { run = null, forId = null, runText = null } 
   if (t.state === 'paused') return wait('paused; it continues only through /ax:resume');
   if (t.state === 'in progress') return ok('restart in the slot it holds');
   if (t.state === 'approved') {
-    if (out.start.includes(forId)) return ok(`a free slot (${r.slot_holders.length + 1} of ${r.limit} once launched)`);
+    if (out.start.includes(forId)) return ok(`a free slot (${r.slots_used + 1} of ${r.limit} once launched)`);
     const s = r.skipped.find((x) => x.id === forId);
     return wait(s ? s.reason : 'not ready');
   }
   if (t.state === 'verifying' || t.state === 'blocked') {
-    if (r.free_slots < 1) return wait(`no free slot (${r.slot_holders.length} of ${r.limit} in use)`);
+    if (r.free_slots < 1) return wait(`no free slot (${r.slots_used} of ${r.limit} in use)`);
     if (t.claimed_by === null) {
       const others = tickets.filter((h) => h.id !== forId && !h.isParent && (HOLD_STATES.has(h.state) || (h.state === 'blocked' && h.claimed_by !== null)));
       const clash = others.find((h) => ownsOverlaps(t.owns, h.owns).length > 0);
@@ -295,17 +318,45 @@ export function decide(r, tickets, { run = null, forId = null, runText = null } 
       const surf = t.surface !== null && others.find((h) => h.surface === t.surface);
       if (surf) return wait(`surface "${t.surface}" is in use by ${surf.id}`);
     }
-    return ok(`a free slot (${r.slot_holders.length + 1} of ${r.limit} once relaunched)`);
+    return ok(`a free slot (${r.slots_used + 1} of ${r.limit} once relaunched)`);
   }
   return wait(`state "${t.state}" is not launched`);
 }
 
+/** The launch check for a batch: several approved tickets on one branch, one slot. */
+function batchCheck(out, tickets, ids, heldRun) {
+  const label = ids.join(',');
+  const wait = (why) => ({ ...out, launch: { id: label, ok: false, why } });
+  if (heldRun) return wait(`run is ${heldRun.state}; start nothing`);
+  const byId = new Map(tickets.map((t) => [t.id, t]));
+  const members = new Set(ids);
+  for (const [i, id] of ids.entries()) {
+    const t = byId.get(id);
+    if (!t) return wait(`${id} is not a ticket here`);
+    if (t.parent !== out.parent) return wait(`${id} is not a child of ${out.parent}`);
+    if (t.state !== 'approved') return wait(`${id} is ${t.state}, not approved`);
+    const later = t.blocked_by.find((b) => members.has(b) && ids.indexOf(b) > i);
+    if (later) return wait(`${id} is blocked by ${later}, which comes later in the batch`);
+    const outside = { ...t, blocked_by: t.blocked_by.filter((b) => !members.has(b)) };
+    const reason = notReadyReason(outside, byId);
+    if (reason !== null) return wait(`${id}: ${reason}`);
+    const others = tickets.filter((h) => !members.has(h.id) && !h.isParent && (HOLD_STATES.has(h.state) || (h.state === 'blocked' && h.claimed_by !== null)));
+    const clash = others.find((h) => ownsOverlaps(t.owns, h.owns).length > 0);
+    if (clash) return wait(`${id}: owns overlap with ${clash.id}`);
+    const surf = t.surface !== null && others.find((h) => h.surface === t.surface);
+    if (surf) return wait(`${id}: surface "${t.surface}" is in use by ${surf.id}`);
+  }
+  if (out.free_slots < 1) return wait(`no free slot (${out.slots_used} of ${out.limit} in use)`);
+  return { ...out, launch: { id: label, ok: true, why: `one slot for ${ids.length} tickets (${out.slots_used + 1} of ${out.limit} once launched)` } };
+}
+
 export function format(r) {
-  const lines = [`slots: ${r.parent} at ${r.at}, limit ${r.limit}, slots held ${r.slot_holders.length}${r.slot_holders.length ? ` (${r.slot_holders.join(', ')})` : ''}, running ${r.running.length}${r.running.length ? ` (${r.running.join(', ')})` : ''}, free ${r.free_slots}`];
+  const lines = [`slots: ${r.parent} at ${r.at}, limit ${r.limit}, slots held ${r.slots_used}${r.slot_holders.length ? ` (${r.slot_holders.join(', ')})` : ''}, running ${r.running.length}${r.running.length ? ` (${r.running.join(', ')})` : ''}, free ${r.free_slots}`];
   for (const n of r.claimed_not_running) lines.push(`claimed, not running: ${n.id} held by ${n.holder ?? '(no claim)'}: ${n.why}; keeps its slot`);
   lines.push(`start: ${r.start.length ? r.start.join(', ') : 'none'}`);
   for (const s of r.skipped) lines.push(`not now: ${s.id}: ${s.reason}`);
   lines.push(`open children: ${r.open_children.length ? r.open_children.join(', ') : 'none'}`);
+  lines.push(`children: ${r.children_total}`);
   if (r.conflict_rounds && r.conflict_rounds.length) lines.push(`conflict rounds due: ${r.conflict_rounds.join(', ')}`);
   if (r.paused && r.paused.length) lines.push(`paused: ${r.paused.join(', ')} (continue only through /ax:resume)`);
   if (r.run && r.run.state !== 'active') lines.push(`run: ${r.run.state}; start nothing`);
@@ -322,7 +373,7 @@ export function readRunLog(file) {
 class UsageError extends Error {}
 
 function parseSlotArgs(argv) {
-  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false, runLog: null, forId: null };
+  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false, runLog: null, forId: null, batch: null };
   const need = (i, flag) => {
     if (argv[i + 1] === undefined) throw new UsageError(`${flag} needs a value`);
     return argv[i + 1];
@@ -339,6 +390,11 @@ function parseSlotArgs(argv) {
     else if (a === '--for') {
       o.forId = need(i++, a);
       if (!ARG_RE.test(o.forId)) throw new UsageError(`--for needs a ticket id, got "${shown(o.forId)}"`);
+    } else if (a === '--batch') {
+      const ids = need(i++, a).split(',');
+      if (ids.length < 2 || ids.some((x) => !ARG_RE.test(x))) throw new UsageError('--batch needs two or more ticket ids separated by commas, no spaces');
+      if (new Set(ids).size !== ids.length) throw new UsageError('--batch names a ticket twice');
+      o.batch = ids;
     } else if (a === '--limit') {
       const v = need(i++, a);
       if (!/^[1-9][0-9]*$/.test(v)) throw new UsageError(`--limit must be an integer >= 1, got "${v}"`);
@@ -347,6 +403,7 @@ function parseSlotArgs(argv) {
   }
   if (o.parent === null || !ARG_RE.test(o.parent)) throw new UsageError('--parent <id> is required');
   if ((o.tickets === null) === (o.from === null)) throw new UsageError('pass exactly one of --tickets or --from');
+  if (o.forId !== null && o.batch !== null) throw new UsageError('pass --for or --batch, not both');
   if (o.now !== null && parseTs(o.now) === null) throw new UsageError('--now must be a UTC timestamp YYYY-MM-DDTHH:MM[:SS]Z');
   return o;
 }
@@ -382,7 +439,7 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
       const limit = o.limit ?? (o.config ? limitFromConfig(o.config) : null) ?? 4;
       const runText = o.runLog !== null ? readRunLog(o.runLog) : null;
       const run = runText !== null ? runState(runText) : null;
-      const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId, runText });
+      const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId, runText, batch: o.batch });
       stdout.write(o.json ? `${JSON.stringify(r, null, 2)}\n` : `${format(r)}\n`);
       return r.launch && !r.launch.ok ? 1 : 0;
     } catch (e) {
