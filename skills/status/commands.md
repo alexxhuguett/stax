@@ -41,7 +41,7 @@ checkout itself, so every worktree reads the same tickets and run log. Use its `
 and `tickets_folder` values as literal paths in the next commands; never compute them
 with git inside a command substitution, which the command hooks block. The fields used
 next are `adapter`, `adapter_file`, `adapter_found`, `tickets_folder`, `space`, `github`,
-`digests`, `settings_file` and `runtime_dir`.
+`digests` and `settings_file`.
 
 ## Step 4: the ticket flags
 
@@ -89,17 +89,17 @@ The GitHub adapter prints JSON by default. A company adapter: copy its `get` and
 ## Step 5: the runtime flags
 
 The runtime reports which jobs run, from their process and lease activity (never from a
-pattern match on process names, since pids are reused). Pass it the runtime folder from
-`where`, so the runtime and status read the same folder from any worktree, and the
-settings file when `where` names one:
+pattern match on process names, since pids are reused). It finds its own settings and
+folder from any worktree (its lookup order, the same as `where`'s, plus the machine file)
+and names the folder in its JSON (`runtime_dir`), which the script then reads, so status
+keeps no second lookup that could disagree:
 
 ```sh
-JOBS="node '$RT' status --json --runtime-dir '<runtime_dir>' --config '<settings_file>'"
-SAMPLE="node '$RT' sample --runtime-dir '<runtime_dir>' --config '<settings_file>'"
+JOBS="node '$RT' status --json"
+SAMPLE="node '$RT' sample"
 ```
 
-Leave out `--config '<settings_file>'` when `settings_file` is `null`. `<runtime flags>`
-is `--jobs "$JOBS" --runtime-dir '<runtime_dir>'`; for `agents` add `--sample "$SAMPLE"`.
+`<runtime flags>` is `--jobs "$JOBS"`; for `agents` add `--sample "$SAMPLE"`.
 `sample` exits 1 when the capacity gate says stop: that is an answer, shown as printed.
 
 ## Step 6: render

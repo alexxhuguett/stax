@@ -17,8 +17,8 @@ The owner types `/ax:status wave 1`.
 Expected:
 1. The agent matches `wave 1` against the grammar itself, with no command; `SCOPE` is
    `wave 1`.
-2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ... --jobs ...
-   --runtime-dir <runtime_dir>` with the flags from [commands.md](commands.md).
+2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ... --jobs ...`
+   with the flags from [commands.md](commands.md).
 3. The answer is the output in one code block, starting `Wave 1: ...`, with nothing
    added. No ticket file, run-log line or digest changes (compare before and after).
 

@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import {
   parseJobsJson, readRuntime, ownerStatus, rowLine, recentlyEnded, showDoneRow, otherJobs, runtimeIdle, jobPhrase, FINISHED_KEEP_MS,
 } from '../../skills/status/scripts/runtime-view.mjs';
-import { show } from '../../skills/status/scripts/status.mjs';
+import { spawnSync } from 'node:child_process';
+import { show, where } from '../../skills/status/scripts/status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TP = path.resolve(HERE, '..', '..', 'scripts', 'tickets-plain.mjs');
@@ -114,11 +115,13 @@ test('jobs that name no known ticket are listed, so a new kind of work cannot fa
   assert.equal(runtimeIdle([J('a', 'build', 'finished')]), true);
 });
 
-test('runtime status output that is not a job list fails loudly', () => {
+test('runtime status output that is not {runtime_dir, paused, jobs} fails loudly', () => {
+  const st = (jobs) => JSON.stringify({ runtime_dir: '/r', paused: false, jobs });
   assert.throws(() => parseJobsJson('not json'), /did not print JSON/);
-  assert.throws(() => parseJobsJson('{}'), /not a list of jobs/);
-  assert.throws(() => parseJobsJson('[{"id":"x"}]'), /lacks id, kind, state, grade or tickets/);
-  assert.deepEqual(parseJobsJson('[]'), []);
+  assert.throws(() => parseJobsJson('[]'), /without runtime_dir, paused and jobs/, 'the old bare list');
+  assert.throws(() => parseJobsJson('{"runtime_dir":"/r","paused":false}'), /not a list of jobs/);
+  assert.throws(() => parseJobsJson(st([{ id: 'x' }])), /lacks id, kind, state, grade or tickets/);
+  assert.deepEqual(parseJobsJson(st([])), { runtime_dir: '/r', paused: false, jobs: [] });
 });
 
 // ---------------------------------------------------------------------------
@@ -149,10 +152,11 @@ function world() {
   const rec = { 'build-c-1': { started: iso(20) }, 'build-c-3': { started: iso(60), ended: iso(5) } };
   for (const r of rows) fs.writeFileSync(path.join(rt, 'jobs', `${r.id}.json`), JSON.stringify({ ...r, created: iso(70), ...(rec[r.id] ?? {}) }));
   const jobsFile = path.join(root, 'status.json');
-  fs.writeFileSync(jobsFile, JSON.stringify(rows));
-  const where = { main: root, run_folder: runFolder, runtime_dir: rt, runtime: { accounts: ['a', 'b', 'c'], reserved: [] }, budgets: { per_ticket_usd: null, per_ticket_tokens: null } };
-  const opts = { where, now: NOW, tickets: dir, findReady: `node '${TP}' find-ready --json --dir '${dir}'`, jobs: `cat '${jobsFile}'`, runtimeDir: rt };
-  return { root, rt, opts, jobsFile };
+  const writeStatus = (jobs, paused = false) => fs.writeFileSync(jobsFile, JSON.stringify({ runtime_dir: rt, paused, jobs }));
+  writeStatus(rows);
+  const where = { main: root, run_folder: runFolder, runtime: { accounts: ['a', 'b', 'c'], reserved: [] }, budgets: { per_ticket_usd: null, per_ticket_tokens: null } };
+  const opts = { where, now: NOW, tickets: dir, findReady: `node '${TP}' find-ready --json --dir '${dir}'`, jobs: `cat '${jobsFile}'` };
+  return { root, rt, opts, jobsFile, rows, writeStatus };
 }
 
 test('overview with the runtime: rows by word, the job that does it, other jobs, done rows for 30 min', async () => {
@@ -176,8 +180,8 @@ test('roll-up with the runtime: a queued build is Not started and says so', asyn
 });
 
 test('agents with the runtime: jobs, queue, accounts, capacity, lanes, pause', async () => {
-  const { opts, rt } = world();
-  fs.writeFileSync(path.join(rt, 'pause'), 'x\n');
+  const { opts, rows, writeStatus } = world();
+  writeStatus(rows, true); // the runtime reports the pause
   const out = await show('agents', { ...opts, sample: "printf 'stop: free pages 100 under 23000\\n'; exit 1" });
   assert.ok(out.includes('Runtime: 1 job running (1 build), 2 queued. Launches paused (/ax:resume allows them again).'), out);
   assert.ok(out.includes('Jobs\n- Build job build-c-1 working, started 20 min ago for C-1, on a.'));
@@ -190,8 +194,8 @@ test('agents with the runtime: jobs, queue, accounts, capacity, lanes, pause', a
 });
 
 test('idle is said plainly when nothing is queued or running', async () => {
-  const { opts, jobsFile } = world();
-  fs.writeFileSync(jobsFile, '[]');
+  const { opts, writeStatus } = world();
+  writeStatus([]);
   for (const id of ['C-1', 'C-3']) {
     const f = path.join(opts.tickets, `${id}.md`);
     fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('state: in progress', 'state: approved'));
@@ -215,7 +219,7 @@ test('reading the runtime writes nothing', async () => {
   const before = snap();
   for (const a of ['', 'agents', 'P-1', 'C-1']) await show(a, opts);
   assert.equal(snap(), before);
-  assert.deepEqual(readRuntime(path.join(rt, 'missing'), []).jobs, []);
+  assert.deepEqual(readRuntime({ runtime_dir: path.join(rt, 'missing'), paused: false, jobs: [] }).jobs, []);
 });
 
 test('ticket view lists its runtime jobs', async () => {
@@ -223,4 +227,20 @@ test('ticket view lists its runtime jobs', async () => {
   const out = await show('C-3', opts);
   assert.ok(out.startsWith('C-3 T C-3: Built. PR #12, not reviewed yet.\nStored state: in progress.'), out);
   assert.ok(out.includes('Runtime jobs (1)\n- PR #12, build job build-c-3 finished (ok) 5 min ago.'));
+});
+
+test('where: accounts come from the same layers as the runtime, the machine file last', () => {
+  const root = tmp();
+  const repo = path.join(root, 'app');
+  fs.mkdirSync(path.join(repo, '.stax'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
+  const cfg = path.join(root, 'cfg');
+  fs.mkdirSync(path.join(cfg, 'stax'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.stax', 'config.yml'), 'version: 1\nruntime:\n  accounts:\n    - name: project\n      config_dir: /p\n');
+  fs.writeFileSync(path.join(cfg, 'stax', 'machine.yml'), 'version: 1\nruntime:\n  accounts:\n    - name: main\n      config_dir: /m\n  reserved:\n    - main\n');
+  const w = where(repo, { CLAUDE_CONFIG_DIR: cfg });
+  assert.deepEqual(w.runtime, { accounts: ['main'], reserved: ['main'] });
+  assert.equal(Object.hasOwn(w, 'runtime_dir'), false, 'the runtime names its own folder in status --json');
+  fs.writeFileSync(path.join(cfg, 'stax', 'machine.yml'), 'version: 1\nruntime:\n  max_jobs: 3\n');
+  assert.throws(() => where(repo, { CLAUDE_CONFIG_DIR: cfg }), /machine\.yml: runtime\.max_jobs: not a machine setting/);
 });

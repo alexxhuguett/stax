@@ -53,8 +53,8 @@ What `JC clean` prints and the ticket transitions: [reference.md](reference.md).
 6. **Remove only what was confirmed:** `git -C <MAIN> worktree remove --force <path>`
    for each, then `git -C <MAIN> worktree prune`. Branches and PRs stay; the runtime's
    cleanup frees merged ones later.
-7. **Close the run.** `RT unpause` (with `--runtime-dir` and `--config` as `/ax:status`
-   passes them), since nothing is queued now and the next build must be able to launch;
+7. **Close the run.** `RT unpause` (the runtime finds its own folder from the repo),
+   since nothing is queued now and the next build must be able to launch;
    then `CTL log --run-log LOG run-end PARENT "owner clean"`.
 8. **Report**, outcome first, at most 8 lines: jobs cancelled, tickets back to ready,
    worktrees removed and kept (and which kept ones hold uncommitted work), and that

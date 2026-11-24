@@ -13,16 +13,16 @@
 //       Prints JSON: main checkout, project, settings files, tracker adapter and its file,
 //       tickets folder, run folder, digests folder, budgets. Exit 1 on unreadable settings.
 //   node status.mjs show '<argument>' [--tickets <folder> | --get '<command with {id}>'] [--find-ready '<command>']
-//                   [--jobs '<runtime status --json command>' [--runtime-dir <dir>] [--sample '<runtime sample command>']]
+//                   [--jobs '<runtime status --json command>' [--sample '<runtime sample command>']]
 //                   [--run-folder <dir>] [--digests <dir>] [--now <UTC timestamp>]
 //       Checks the grammar first (usage and exit 2, nothing read), then reads and prints the
 //       scope. Plain files: --tickets is the tickets folder, every entry of which is read
 //       (as /ax:ship reads it). Other trackers: --get and --find-ready are the adapter's
 //       rows for those verbs, with --json. Every scope but `digest` needs one of the two.
 //       --jobs is the runtime's `status --json` (liveness: process check plus grade); with it,
-//       every row shows the owner's five words (runtime-view.mjs), and --runtime-dir is read
-//       for job times, accounts, lanes and the pause file. --sample (agents only) is the
-//       runtime's capacity sample, shown as printed.
+//       every row shows the owner's five words (runtime-view.mjs), and the folder it names
+//       (`runtime_dir`) is read for job records, accounts and lanes. --sample (agents only)
+//       is the runtime's capacity sample, shown as printed.
 //
 // Accepted grammar (the whole argument, after trimming spaces at both ends):
 //   (empty)      /^$/                          overview
@@ -43,7 +43,7 @@ import {
   ID_RE, WAVE_LINE_RE, LIST_LINE_RE, TreeInputError, shown, naturalCompare, expandRange, childIds, parseBody, otherEol,
   readTicketsFolder, walkTree, descendantsOf,
 } from '../../../scripts/lib/tree.mjs';
-import { runtimeSettings } from '../../../scripts/lib/runtime/config.mjs';
+import { runtimeSettings, mergeSettings, machineProblems } from '../../../scripts/lib/runtime/config.mjs';
 import {
   parseJobsJson, readRuntime, jobsOf, ownerStatus, rowLine, otherJobs, runtimeIdle, runtimeSections, showDoneRow, jobPhrase, hasLiveJob, RuntimeError,
 } from './runtime-view.mjs';
@@ -340,6 +340,8 @@ function git(args, cwd) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+const isMapping = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 /** Where everything is, for the project the current directory belongs to. */
 export function where(cwd = process.cwd(), env = process.env) {
   const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
@@ -380,11 +382,20 @@ export function where(cwd = process.cwd(), env = process.env) {
     if (v !== null && typeof v !== 'number') throw new Fail(`${settingsFile}: ${what} must be a number or null`);
     return v;
   };
+  // The accounts the runtime uses: the same layers as the runtime (runtime.md, "Settings"):
+  // domain defaults, the project file, then the machine file, which is where accounts live.
+  const machineFile = path.join(cfg, 'stax', 'machine.yml');
+  const machine = fs.existsSync(machineFile) ? readYamlFile(machineFile) : null;
+  const mp = machineProblems(machine);
+  if (mp.length) throw new Fail(`${machineFile}: ${mp.join('; ')}`);
+  const layered = mergeSettings(isMapping(dig(d, 'defaults')) ? dig(d, 'defaults') : {}, p ?? {});
+  let section = Object.hasOwn(layered, 'runtime') ? layered.runtime : null;
+  if (isMapping(machine?.runtime)) section = mergeSettings(isMapping(section) ? section : {}, machine.runtime);
   let rs;
   try {
-    rs = runtimeSettings(Object.hasOwn(p, 'runtime') ? p.runtime : null);
+    rs = runtimeSettings(section);
   } catch (err) {
-    throw new Fail(`${settingsFile}: runtime: ${err.message}`);
+    throw new Fail(`${settingsFile ?? domainFile}${machine?.runtime ? ` (with ${machineFile})` : ''}: runtime: ${err.message}`);
   }
   return {
     main,
@@ -399,9 +410,6 @@ export function where(cwd = process.cwd(), env = process.env) {
     space: str(dig(p, 'tracker', 'space'), 'tracker.space'),
     github: dig(d, 'identity', 'github'),
     run_folder: runFolder,
-    // The runtime's state folder (runtime.md, "Where state lives"). Pass it to runtime.mjs as
-    // --runtime-dir so that the runtime and status read the same folder from any worktree.
-    runtime_dir: path.join(runFolder, 'runtime'),
     runtime: { accounts: rs.accounts.map((a) => a.name), reserved: rs.reserved },
     docs_location: docsLocation,
     digests: docsLocation === 'repo' ? path.join(main, digestsRel) : null,
@@ -1163,7 +1171,7 @@ export async function show(arg, opts = {}) {
     const r = await run(opts.jobs);
     if (r.status !== 0) throw new Fail(`status: the runtime status failed: ${(r.stderr || '').split('\n')[0] || `exit ${r.status}`}`);
     try {
-      rt = readRuntime(opts.runtimeDir ?? w.runtime_dir ?? null, parseJobsJson(r.stdout));
+      rt = readRuntime(parseJobsJson(r.stdout));
     } catch (err) {
       if (err instanceof RuntimeError) throw new Fail(err.message);
       throw err;
@@ -1222,7 +1230,7 @@ async function main(argv) {
     const opts = {};
     const names = {
       '--tickets': 'tickets', '--get': 'get', '--find-ready': 'findReady', '--run-folder': 'runFolder', '--digests': 'digests', '--now': 'now',
-      '--jobs': 'jobs', '--runtime-dir': 'runtimeDir', '--sample': 'sample',
+      '--jobs': 'jobs', '--sample': 'sample',
     };
     for (let i = 0; i < flags.length; i += 2) {
       const key = names[flags[i]];

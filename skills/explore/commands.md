@@ -47,19 +47,11 @@ because the command hooks block git in a substitution.
 
 ## The runtime
 
-Jobs go through the runtime CLI, `RT` below. Find its folder once, as `/ax:status` does,
-and pass it to every call, so this session and the runner use the same queue:
-
-<!-- cc:begin -->
-```sh
-node "${CLAUDE_PLUGIN_ROOT}/skills/status/scripts/status.mjs" where
-```
-<!-- cc:end -->
-
-Take `runtime_dir` and `settings_file` from its JSON. `RT` is `node
-"<plugin root>/scripts/runtime.mjs"` followed by the command, then `--runtime-dir
-'<runtime_dir>'` and, when `settings_file` is not `null`, `--config '<settings_file>'`.
-Write briefs to files in a new temporary folder `<briefs>` (`mktemp -d`, outside the
+Jobs go through the runtime CLI, `RT` below: `node "<plugin root>/scripts/runtime.mjs"`
+followed by the command, run from the project's repo or one of its worktrees. The runtime
+finds the project's settings and its folder itself (the same lookup from any worktree), so
+this session, `/ax:status` and the runner use the same queue; `RT status` names the folder
+on its first line. Write briefs to files in a new temporary folder `<briefs>` (`mktemp -d`, outside the
 repo), one per job, so no brief lands in a commit.
 
 ## Research job
@@ -72,12 +64,11 @@ you could not find". Queue it with an id `research-<slug>[-<n>]`, profile `light
 RT queue --kind research --id research-order-search --brief <briefs>/research.md --profile light
 ```
 
-The runtime launches it with the researcher's definition (read-only tools) when it
-supports that; until then the brief starts with the researcher's rules: "Edit nothing,
-run nothing that changes files, start no other agents." Wait until `RT status --json`
-shows it `finished` with outcome `ok`, then read its answer with `RT result
-research-order-search`; with a runtime that has no `result` command, it is the `result`
-field of `<runtime_dir>/out/research-order-search.json`. A job that failed is reported
+The runtime launches it with the researcher's agent definition (`ax:researcher`, read-only
+tools), and the brief still starts with the researcher's rules: "Edit nothing, run nothing
+that changes files, start no other agents." Wait until `RT status --json` lists it in
+`jobs` as `finished` with outcome `ok`, then read its answer with `RT result
+research-order-search` (refused for any other end). A job that failed is reported
 as "research failed: <outcome>"; never answer it yourself in its place.
 
 ## Queue the prototypes

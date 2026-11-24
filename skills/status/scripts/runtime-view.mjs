@@ -48,16 +48,21 @@ export function agoText(diff) {
 }
 
 /**
- * The rows `runtime.mjs status --json` printed, checked. Anything else fails loudly, so a
- * broken runtime is never shown as "nothing running".
+ * What `runtime.mjs status --json` printed, checked: `{runtime_dir, paused, jobs}`. Anything
+ * else fails loudly, so a broken runtime is never shown as "nothing running". The runtime
+ * names its own folder, so status keeps no second lookup that could disagree with it.
  */
 export function parseJobsJson(text) {
-  let rows;
+  let st;
   try {
-    rows = JSON.parse(text);
+    st = JSON.parse(text);
   } catch {
     throw new RuntimeError('status: the runtime status did not print JSON; run it by hand to see why');
   }
+  if (!isObj(st) || typeof st.runtime_dir !== 'string' || typeof st.paused !== 'boolean') {
+    throw new RuntimeError('status: the runtime status printed JSON without runtime_dir, paused and jobs');
+  }
+  const rows = st.jobs;
   if (!Array.isArray(rows)) throw new RuntimeError('status: the runtime status printed JSON that is not a list of jobs');
   rows.forEach((r, i) => {
     if (!isObj(r) || typeof r.id !== 'string' || typeof r.kind !== 'string' || typeof r.state !== 'string'
@@ -65,7 +70,7 @@ export function parseJobsJson(text) {
       throw new RuntimeError(`status: runtime job ${i + 1} lacks id, kind, state, grade or tickets`);
     }
   });
-  return rows;
+  return { runtime_dir: st.runtime_dir, paused: st.paused, jobs: rows };
 }
 
 function readJson(file) {
@@ -78,18 +83,19 @@ function readJson(file) {
 }
 
 /**
- * The runtime's state for the views: each status row merged with its job record (times,
- * branch, resume_of, park_until), whether launches are paused, the accounts file and the
- * held lanes. Reads only; a missing folder reads as an empty runtime.
+ * The runtime's state for the views, from its parsed `status --json` (parseJobsJson): each
+ * job row merged with its job record (branch and the rest), whether launches are paused, the
+ * accounts file and the held lanes, read from the folder the runtime named. Reads only; a
+ * missing folder reads as an empty runtime.
  */
-export function readRuntime(dir, rows) {
-  const jobs = rows.map((r) => {
+export function readRuntime(status) {
+  const dir = status.runtime_dir;
+  const jobs = status.jobs.map((r) => {
     const rec = dir ? readJson(path.join(dir, 'jobs', `${r.id}.json`)) : null;
     return { ...(isObj(rec) ? rec : {}), ...r, tickets: r.tickets.map(String) };
   });
-  const out = { jobs, paused: false, accounts: { reserved: [], unhealthy: {} }, lanes: [] };
+  const out = { jobs, paused: status.paused === true, accounts: { reserved: [], unhealthy: {} }, lanes: [] };
   if (!dir || !fs.existsSync(dir)) return out;
-  out.paused = fs.existsSync(path.join(dir, 'pause'));
   const acc = readJson(path.join(dir, 'accounts.json'));
   if (isObj(acc)) out.accounts = { reserved: Array.isArray(acc.reserved) ? acc.reserved : [], unhealthy: isObj(acc.unhealthy) ? acc.unhealthy : {} };
   const lanes = path.join(dir, 'lanes');

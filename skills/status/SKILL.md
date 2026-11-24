@@ -62,7 +62,7 @@ prints the usage and reads nothing.
    command. Otherwise the trimmed text is `SCOPE`. Never put `ARG` itself in a shell
    command, not even quoted: the text could close the quotes and run.
 2. **Find the project.** Run `ST where`. It prints JSON: main checkout, settings file,
-   tracker adapter, tickets folder, run folder, runtime folder, digests folder, budgets.
+   tracker adapter, tickets folder, run folder, digests folder, budgets.
    Stop and show the message when:
    - it exits non-zero (not a repo, settings that don't parse): settings read wrongly
      would point at another project's run log;
@@ -77,9 +77,8 @@ prints the usage and reads nothing.
    - **any other tracker:** `--get` (its `get` row with `--json` and `{id}`) and
      `--find-ready`. A missing row stops with `status: no mapping for "<verb>" in <adapter file>`.
 5. **Build the runtime flags** ([commands.md](commands.md), "Step 5"): `--jobs` (the
-   runtime's `status --json` with `--runtime-dir <runtime_dir>`, plus `--config
-   <settings_file>` when that is not null) and `--runtime-dir <runtime_dir>`; for
-   `agents` also `--sample` (the runtime's `sample` with the same options).
+   runtime's `status --json`, which finds its own settings and folder and names the
+   folder in its output); for `agents` also `--sample` (the runtime's `sample`).
 6. **Render.** Run `ST show 'SCOPE'` (the matched value, never `ARG`) with the flags of
    steps 4 and 5. A non-zero exit is a failure: show its message and stop, never an
    empty or partial view, so that "tracker unreachable" or "runtime unreadable" is never
