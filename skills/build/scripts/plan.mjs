@@ -342,15 +342,21 @@ export function conflictRounds(text) {
   return [...due].sort(compareIds);
 }
 
-/** The run state from a run log's text: { state, line } of the last run-level line. */
+/**
+ * The run state from a run log's text: { state, line, resumed } of the last run-level line;
+ * `resumed` lists the tickets resumed alone (`resumed <ID>`) after it, which run while the
+ * rest stays paused, so a pass must not pause the run again over them.
+ */
 export function runState(text) {
   let last = null;
+  let resumed = [];
   for (const { event, ticket, line } of logEvents(text)) {
-    if (RUN_EVENTS.has(event) && (event.startsWith('run-') || ticket === '-')) last = { event, line };
+    if (RUN_EVENTS.has(event) && (event.startsWith('run-') || ticket === '-')) { last = { event, line }; resumed = []; }
+    else if (event === 'resumed' && !resumed.includes(ticket)) resumed.push(ticket);
   }
-  if (!last) return { state: 'none', line: null };
+  if (!last) return { state: 'none', line: null, resumed: [] };
   const state = last.event === 'run-start' || last.event === 'resumed' ? 'active' : last.event === 'run-end' ? 'ended' : last.event;
-  return { state, line: last.line };
+  return { state, line: last.line, resumed: ['paused', 'stopped'].includes(state) ? resumed : [] };
 }
 
 /** Applies the pause guard and the launch check to a slot report. */
@@ -527,7 +533,8 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
       return 2;
     }
     try {
-      stdout.write(`run: ${runState(readRunLog(rest[1])).state}\n`);
+      const st = runState(readRunLog(rest[1]));
+      stdout.write(`run: ${st.state}\n${st.resumed.length ? `resumed tickets: ${st.resumed.join(' ')}\n` : ''}`);
       return 0;
     } catch (e) {
       if (!(e instanceof InputError)) throw e;

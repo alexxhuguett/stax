@@ -90,8 +90,9 @@ guard mode, idle, digest).
 ## Each pass
 
 1. **Pause guard, then reread.** `PLAN run --run-log RUN/run-log.md` not `run: active`:
-   queue, claim and close nothing, run `RTM pause` (the autopilot then only alerts) so
-   nothing merges or launches behind a pause, say so and end the loop (step 9). Otherwise read the
+   queue, claim and close nothing; run `RTM pause` (the autopilot then only alerts) only
+   when `RTM status --json` says `"paused": false` and there is no `resumed tickets:` line,
+   since a pause on a paused run, or on tickets the owner resumed alone, would undo that, say so and end the loop (step 9). Otherwise read the
    run log since `run-start`, `get PARENT` and every child, `RTM status`, `LOOPS status`,
    `BUDGET report --config SETTINGS`, then `SLOTS`: slots come only from it, never memory.
 2. **Loops alive.** First pass after a pause (the file `RUN/runtime/pause` exists): `RTM

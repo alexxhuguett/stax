@@ -101,7 +101,7 @@ test('budgets: an ended job with no known cost is warned about once; bad values 
   assert.throws(() => bad.cli('tick'), /budgets\.per_day_usd/);
 });
 
-test('resume --ticket with only an open PR releases the ticket; the paused line names it; pause clears it', () => {
+test('resume --ticket with only an open PR releases the ticket; the paused line names it; a new pause or a stop clears it', () => {
   const m = fakeMachine({ prs: [ghPr] });
   m.cli('pause');
   m.cli('resume', '--ticket', 'ACME-7');
@@ -109,7 +109,10 @@ test('resume --ticket with only an open PR releases the ticket; the paused line 
   const out = m.cli('autopilot').out;
   assert.match(out, /^paused: alerts only, except released tickets ACME-7$/m);
   assert.match(out, /review 31/);
-  m.cli('pause');
+  m.cli('pause'); // already paused: nothing changes (round 4)
+  assert.ok(fs.existsSync(path.join(m.rt, 'released.txt')));
+  m.cli('unpause');
+  m.cli('pause'); // a pause from unpaused clears the releases
   assert.ok(!fs.existsSync(path.join(m.rt, 'released.txt')));
   m.cli('resume', '--ticket', 'ACME-7');
   m.cli('stop');

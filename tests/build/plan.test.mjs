@@ -389,3 +389,14 @@ test('the slot limit from settings is runtime.max_jobs, never parallel_limit', (
   fs.writeFileSync(cfg, 'version: 1\nparallel_limit: 9\n');
   assert.equal(maxJobsFromConfig(cfg), 4, 'the runtime default');
 });
+
+test('a ticket resumed alone is reported, so the pass does not pause the run again', () => {
+  const log = (...lines) => lines.map((l) => `${l}\n`).join('');
+  const text = log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z stopped - stop', '2026-11-11T11:05Z resumed A continues from none');
+  assert.deepEqual(runState(text), { state: 'stopped', line: 2, resumed: ['A'] });
+  assert.deepEqual(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z paused - x', '2026-11-11T11:05Z resumed A go', '2026-11-11T11:06Z stopped - again')).resumed, []);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-plan-'));
+  fs.writeFileSync(path.join(dir, 'run-log.md'), text);
+  const r = run(['run', '--run-log', path.join(dir, 'run-log.md')]);
+  assert.equal(r.stdout, 'run: stopped\nresumed tickets: A\n');
+});

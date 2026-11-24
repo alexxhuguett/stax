@@ -37,7 +37,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { main as runtimeMain, realDeps } from '../../../scripts/runtime.mjs';
+import { main as runtimeMain, realDeps, loadContextLoose } from '../../../scripts/runtime.mjs';
 import { readJobs } from '../../../scripts/lib/runtime/jobs.mjs';
 
 export const STOP_ID_RE = /^(?=[A-Z0-9_-]*[0-9])[A-Z0-9][A-Z0-9_-]*$/;
@@ -90,7 +90,13 @@ export async function run(argv, deps) {
   const extra = [...(o.config ? ['--config', o.config] : []), ...(o.now ? ['--now', o.now] : [])];
   // The runtime's own folder lookup, read back from `status --json`, so this file never keeps
   // a second lookup that could disagree with the runtime's.
-  if (!o.runtimeDir) o.runtimeDir = JSON.parse(runtimeMain(['status', '--json', ...extra], deps.runtime).out).runtime_dir;
+  if (!o.runtimeDir) {
+    // The emergency stop must work even when the settings cannot be read: then the runtime
+    // folder is found without them (a warning says so).
+    o.runtimeDir = ['stop-all', 'stop-ticket'].includes(cmd)
+      ? loadContextLoose({ config: o.config }, deps.runtime).rt
+      : JSON.parse(runtimeMain(['status', '--json', ...extra], deps.runtime).out).runtime_dir;
+  }
   const dir = o.runtimeDir;
   const call = (...a) => runtimeMain([...a, '--runtime-dir', dir, ...extra], deps.runtime).out;
   const paused = () => fs.existsSync(path.join(dir, 'pause'));

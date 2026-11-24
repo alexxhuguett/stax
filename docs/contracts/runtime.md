@@ -70,7 +70,7 @@ on it. Lines are only appended; cleanup may truncate the file.
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
 | `outcome` | `ok`, `auth`, `limit`, `network`, `error`, `empty`, or `null` |
 | `verdict` | a finished review's `merge` or `fix`, else `null` |
-| `left_head` | a `fix` or `catchup` job that ended ok: the head its report's last line names (`Pushed: <full SHA>`), when that is still the branch head on origin (`git ls-remote`); with `Pushed: none`, the head it was queued against when origin is still there; else `null` (a push that landed while it ran is never credited to it) |
+| `left_head` | a `fix` or `catchup` job that ended ok: the head its report's last line names (`Pushed: <full SHA>`; backticks, bold, any case and a trailing period are accepted, a short SHA or text after it is not), when that is still the branch head on origin (`git ls-remote`); with `Pushed: none`, the head it was queued against when origin is still there; else `null` (a push that landed while it ran is never credited to it) |
 
 **Priority** when several jobs fit: `fix` > `catchup` > `review` > `build`/`batch`/`audit` >
 `prototype`/`research`/`ship`; then oldest first. Open PRs finish before new work starts.
@@ -135,12 +135,19 @@ continue, do not redo committed work".
   are enforced at launch from the `cost_usd` of ended jobs: when today's total (in the
   project's `timezone`) reaches the day cap, nothing new launches until tomorrow; when a
   ticket's total reaches its cap, that ticket's queued and parked jobs wait. One alert each,
-  and one per ended job whose report gave no cost, since the caps cannot count it. The caps
+  and one per job that ended with a report (ok, or failed with one) that gave no cost, since
+  the caps cannot count it; stopped, killed, cancelled and dead jobs have no report. The caps
   are numbers above 0 (a decimal quoted, `"2.5"`); any other value is refused as bad settings.
 
 ## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
 - `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
   (`hold: false`) and running jobs go on to a checkpoint.
+- `pause` on a run that is already paused changes nothing (released jobs and `released.txt`
+  stay), so a coordinator pass never undoes a ticket the owner resumed alone.
+- **The emergency stop never depends on the settings:** `stop`, `stop --ticket` and `kill`
+  (and `/ax:stop`) still work when the settings cannot be read, from `--runtime-dir` or the
+  default folder found without them (`<config dir>/stax/runs/<main checkout's name>/runtime`),
+  with a warning.
 - `stop`: writes the pause file and ends every running job's process group at once: `SIGTERM`,
   then `SIGKILL` if it has not ended after 10 s. Only a pid from `run/<id>.pid` whose command
   line is the agent is signalled (never a pattern; pids are reused); a job whose process already
@@ -225,7 +232,7 @@ command line is this script's autopilot loop (the runner's `runner.pid` works th
 **While the pause file exists the autopilot only alerts**: no reviews, fix rounds, catch-ups
 or merges, except for PRs naming a ticket the owner resumed alone (`resume --ticket`: its jobs
 are released, `hold: false`, and the ticket is listed in `<runtime>/released.txt`, even with
-no job, only an open PR; `pause` and `stop` clear the list): those go on as usual, the pass
+no job, only an open PR; a pause from unpaused and `stop` clear the list): those go on as usual, the pass
 prints `paused: alerts only, except released tickets <ids>`, and the jobs queued for them are
 released too, so a ticket resumed alone can still be reviewed and merged.
 

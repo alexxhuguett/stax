@@ -118,6 +118,25 @@ export function budgetProblems(b) {
   return out;
 }
 
+/**
+ * loadContext, or, when the settings cannot be read, the runtime folder alone: `--runtime-dir`,
+ * else `<config dir>/stax/runs/<main checkout's folder name>/runtime`, with default settings
+ * and a warning. Only for commands that end work (stop, kill), never for ones that start it.
+ */
+export function loadContextLoose(opts, deps) {
+  try {
+    return loadContext(opts, deps);
+  } catch (e) {
+    deps.warn?.(`settings: could not be read (${e.message}); stopping from the runtime folder alone`);
+    let main = null;
+    const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], deps.cwd, deps);
+    if (common.status === 0 && common.stdout.trim()) main = path.dirname(common.stdout.trim());
+    const rt = opts.runtimeDir ?? (main ? path.join(configDirOf(deps), 'stax', 'runs', path.basename(main), 'runtime') : null);
+    if (!rt || !deps.exists(rt)) throw new Usage(`settings could not be read (${e.message}) and no runtime folder was found; pass --runtime-dir`);
+    return { s: runtimeSettings(null), rt, main, integration: 'dev', warnings: [], timezone: null, identity: null, budgets: { per_ticket_usd: null, per_day_usd: null } };
+  }
+}
+
 export function loadContext(opts, deps) {
   const warnings = [];
   const configDir = configDirOf(deps);
@@ -242,12 +261,14 @@ function pidAlive(pid, deps) {
 
 /**
  * The last line of a fix round's or catch-up's report, `Pushed: <full SHA>` or `Pushed: none`:
- * the SHA, `none`, or null when the last line is not that.
+ * the SHA (lowercase), `none`, or null when the last line is not that. Markdown a model adds
+ * is accepted: the word or value in backticks or bold, any case, a trailing period. A short
+ * SHA or anything after the line is not.
  */
 export function pushedLine(result) {
   const last = String(result ?? '').trim().split('\n').pop().trim();
-  const m = /^Pushed:\s*([0-9a-f]{40}|none)$/.exec(last);
-  return m ? m[1] : null;
+  const m = /^\**pushed:\**\s*(`|\*\*)?([0-9a-f]{40}|none)\1?\.?$/i.exec(last);
+  return m ? m[2].toLowerCase() : null;
 }
 
 /**
@@ -580,7 +601,10 @@ function budgetHold(ctx, jobs, now) {
   const once = (key, text) => { if (!alerted.has(key)) { alerted.add(key); alertOwner(ctx, text, now); } };
   const costed = jobs.filter((j) => typeof j.cost_usd === 'number' && j.ended);
   // A job that ended with no cost in its report is spend the caps cannot see: say so once each.
-  for (const j of jobs.filter((x) => x.ended && x.started && typeof x.cost_usd !== 'number')) {
+  // Only jobs that ended with a report (ok, or failed with one): a stopped, killed, cancelled or
+  // dead job has no report, so no cost is expected from it.
+  const reported = (x) => ['finished', 'failed', 'superseded'].includes(x.state) && ['ok', 'error', 'network', 'auth', 'limit'].includes(x.outcome);
+  for (const j of jobs.filter((x) => x.ended && x.started && reported(x) && typeof x.cost_usd !== 'number')) {
     once(`unknown-${j.id}`, `${j.id}: its cost is unknown (no cost in its report); the budget caps do not count it`);
   }
   const today = localDay(now, ctx.timezone);
@@ -869,7 +893,9 @@ export function main(argv, deps) {
   const cmd = o._[0];
   if (!cmd || cmd === 'help' || o.help) return { code: cmd ? 0 : 2, out: HELP };
   const now = o.now ? new Date(o.now) : new Date();
-  const ctx = loadContext(o, deps);
+  // The owner's emergency stop must always work: stop, stop --ticket and kill fall back to the
+  // runtime folder alone when the settings cannot be read, with a warning.
+  const ctx = ['stop', 'kill'].includes(cmd) ? loadContextLoose(o, deps) : loadContext(o, deps);
   for (const w of ctx.warnings) deps.warn?.(`settings: ${w}`);
   switch (cmd) {
     case 'queue': {
@@ -915,6 +941,9 @@ export function main(argv, deps) {
       return { code: g.ok ? 0 : 1, out: `${g.ok ? 'ok' : 'stop'}${g.reasons.length ? ': ' + g.reasons.join('; ') : ''}${g.warnings.length ? '\nwarning: ' + g.warnings.join('; ') : ''}\n` };
     }
     case 'pause': {
+      // Already paused: change nothing, so a coordinator pass never undoes a ticket the owner
+      // resumed alone (its release, hold: false, and released.txt stay).
+      if (deps.exists(PAUSE(ctx))) return { code: 0, out: 'already paused; nothing changed\n' };
       fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
       clearReleased(ctx);
       for (const j of readJobs(ctx.rt).filter((x) => x.hold === false)) writeJob(ctx.rt, { ...j, hold: true }); // a pause holds everything
