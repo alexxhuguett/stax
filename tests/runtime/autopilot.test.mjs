@@ -65,8 +65,8 @@ test('bug 4: an API-error fix round does not count as finished', () => {
   assert.deepEqual(run([pr(1)], jobs).map((x) => x.type), ['fix']);
 });
 
-test('a fix round that ended ok lets the PR merge', () => {
-  const jobs = [job('review-1', 'review', { verdict: 'fix' }), job('fix-1', 'fix', { created: '2026-11-20T10:20:00Z', ended: '2026-11-20T10:30:00Z' })];
+test('a fix round that ended ok and moved the head lets the PR merge', () => {
+  const jobs = [job('review-1', 'review', { verdict: 'fix', head: 'h0' }), job('fix-1', 'fix', { head: 'h0', created: '2026-11-20T10:20:00Z', ended: '2026-11-20T10:30:00Z' })];
   assert.deepEqual(run([pr(1)], jobs).map((x) => x.type), ['merge']);
 });
 

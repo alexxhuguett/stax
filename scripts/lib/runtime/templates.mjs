@@ -4,8 +4,8 @@
 const COMMON = `Rules: no AI or agent attribution anywhere. Never merge a PR, never force-push, never use
 \`--no-verify\` or a bare \`git stash\`, never remove a lane or lock you did not take, never kill a
 process you did not start. Test locally only what you changed, inside a test slot (\`node
-"\${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" lane take <slot> --job <this job id>\`, release it
-after, pass or fail); CI is the full gate.`;
+"\${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" lane take <slot>\`; it is held by this job, from
+\`STAX_JOB\`; \`lane release <slot>\` after, pass or fail); CI is the full gate.`;
 
 export function reviewBrief(job, pr) {
   return `You are the independent verifier of PR #${job.pr} (${job.tickets.join(', ') || 'no ticket'}, "${pr.title}"),
@@ -26,8 +26,9 @@ block. You decide "merge" or "fix first"; you do not merge, push or edit the bra
 
 ${COMMON}
 
-Your final message starts with the verdict ("merge" or "fix first"), then findings with file:line
-and their evidence, blocking first.
+The first line of your final message is the verdict alone, exactly \`merge\` or \`fix first\`
+(anything else counts as no verdict); then findings with file:line and their evidence, blocking
+first.
 `;
 }
 

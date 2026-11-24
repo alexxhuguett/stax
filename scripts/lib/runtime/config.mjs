@@ -10,7 +10,7 @@ export const DEFAULTS = Object.freeze({
   lane_lease_s: 2400,
   slots: { cpu: 2, memory: 2 },
   capacity: {
-    min_free_pages: 20000,
+    min_free_pages: 32000,
     max_swapout_per_min: 5000,
     max_compressor_growth_mb_per_min: 300,
     max_load5: 40,
@@ -76,7 +76,7 @@ const SCHEMA = obj({
     margin_pct: pct,
     swap_warn_mb: nonNegInt,
   }),
-  accounts: list(obj({ name: (v) => (typeof v === 'string' && NAME_RE.test(v) ? null : 'expected a name of letters, digits, . _ -'), config_dir: str })),
+  accounts: list(obj({ name: (v) => (typeof v !== 'string' || !NAME_RE.test(v) ? 'expected a name of letters, digits, . _ -' : v === 'session' ? '"session" is reserved for the session\'s own config' : null), config_dir: str })),
   reserved: list(str),
   guard: obj({
     mode: (v) => (v === 'notify' || v === 'quiet' ? null : 'expected notify or quiet'),

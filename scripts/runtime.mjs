@@ -19,7 +19,7 @@ import { classifyReport, reviewVerdict } from './lib/runtime/report.mjs';
 import { briefProblems, resumingBrief } from './lib/runtime/brief.mjs';
 import { sample, gate } from './lib/runtime/capacity.mjs';
 import { isAgentCommand, grade, slept } from './lib/runtime/liveness.mjs';
-import { mayNotify, isIdle } from './lib/runtime/schedule.mjs';
+import { mayNotify, isIdle, resetDate } from './lib/runtime/schedule.mjs';
 import { decide, ciState, ticketsOf } from './lib/runtime/autopilot.mjs';
 import { worktreeCandidates, parseWorktreeList, staleOutputs } from './lib/runtime/cleanup.mjs';
 import { acquire, renew, release, isStale, readOwner } from './lib/runtime/lanes.mjs';
@@ -41,10 +41,14 @@ Commands:
   sample             one capacity sample and the gate's answer
   pause | unpause    stop or allow new launches (running jobs go on)
   cancel <id>        cancel a queued or parked job
+  unpark <id>        put a parked job back in the queue now
   account reserve|release|clear <name>
-                     take an account out of the pool, give it back, or clear its health mark
-  lane take|renew|release <name> --job <id> [--purpose <text>]
-  lane reap          remove lanes whose owner is gone or whose lease ran out
+                     take an account out of the pool, give it back, or clear its health mark;
+                     clear also puts the jobs parked on that account back in the queue
+                     (with no accounts configured, the name "session" is the session's own)
+  lane take|renew|release <name> [--job <id>] [--pid <n>] [--purpose <text>]
+                     --job defaults to $STAX_JOB (set for every launched job)
+  lane reap          remove lanes whose job is not running or whose lease ran out
   cleanup [--apply]  list (or remove) merged worktrees, old outputs and oversized caches
 
 Options:
@@ -99,6 +103,9 @@ export function loadContext(opts, deps) {
 }
 
 // ---------- accounts ----------
+
+/** The reserved account name for the session's own config (no `runtime.accounts`). */
+const SESSION = 'session';
 
 function readAccounts(rt) {
   const f = path.join(rt, 'accounts.json');
@@ -167,7 +174,9 @@ export function reap(ctx, now, deps) {
     } else if (r.outcome === 'empty' && !deps.exists(outFile)) {
       j.state = 'dead';
     } else {
-      j.state = r.outcome === 'auth' || r.outcome === 'limit' ? 'parked' : 'failed';
+      // The parked work continues in the RESUMING job queued below; the original is final, so it
+      // never blocks a later job (a parked original once blocked every later catch-up).
+      j.state = r.outcome === 'auth' || r.outcome === 'limit' ? 'superseded' : 'failed';
     }
     writeJob(ctx.rt, j);
     if (deps.exists(pidFile)) fs.rmSync(pidFile);
@@ -180,26 +189,39 @@ export function reap(ctx, now, deps) {
 
 function requeue(ctx, j, r, now, deps) {
   let parkUntil = null;
+  let parkAccount = null;
   if (r.outcome === 'auth' || r.outcome === 'limit') {
     const a = readAccounts(ctx.rt);
-    // A usage limit resets on its own; an expired login waits for the owner (no `until`).
-    parkUntil = r.outcome === 'limit' ? new Date(now.getTime() + 60 * 60000).toISOString() : null;
+    parkAccount = j.account ?? SESSION;
+    // A usage limit resets on its own, at the time the report gives (else in an hour); an expired
+    // login waits for the owner (no `until`) until `account clear` or `resume`.
+    if (r.outcome === 'limit') parkUntil = (resetDate(r.resetsAt, now, r.resetsTz ?? ctx.timezone) ?? new Date(now.getTime() + 60 * 60000)).toISOString();
     if (j.account) a.unhealthy[j.account] = { reason: r.outcome, since: now.toISOString(), until: parkUntil };
     writeAccounts(ctx.rt, a);
-    alertOwner(ctx, `account ${j.account ?? '(session)'}: ${r.outcome === 'auth' ? 'login expired, log in again' : 'usage limit reached'}; ${j.id} parked`, now);
+    const how = r.outcome === 'auth' ? `login expired: log in again, then \`account clear ${parkAccount}\`` : `usage limit reached, resumes ${parkUntil}`;
+    alertOwner(ctx, `account ${parkAccount}: ${how}; ${j.id} parked`, now);
   }
   const jobs = readJobs(ctx.rt);
   const base = (j.resume_of ?? j.id).replace(/-r\d+$/, '');
   const id = freeId(jobs, `${base}-r${(j.attempts ?? 1)}`.slice(0, 80));
   const orig = path.join(ctx.rt, 'briefs', `${j.resume_of ?? j.id}.md`);
   const text = resumingBrief(j, orig, r.outcome);
-  const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, profile: j.profile, account: j.account, resume_of: j.resume_of ?? j.id, park_until: parkUntil };
+  // Only an account named at queue time carries over; otherwise any healthy account may resume it.
+  const pinned = j.pinned_account ?? null;
+  const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, profile: j.profile, account: pinned, pinned_account: pinned, head: j.head ?? null, resume_of: j.resume_of ?? j.id, park_until: parkUntil, park_account: parkAccount };
   const rj = newJob(fields, now);
   rj.attempts = j.attempts ?? 1;
   if (parkUntil || r.outcome === 'auth') rj.state = 'parked';
   fs.writeFileSync(path.join(ctx.rt, 'briefs', `${rj.id}.md`), text);
   writeJob(ctx.rt, rj);
   appendEvent(ctx.rt, 'resume', `${rj.id} resumes ${j.id} after ${r.outcome}`, { job: rj.id }, now);
+}
+
+/** Put a parked job back in the queue now. */
+function unpark(ctx, j, now, why) {
+  Object.assign(j, { state: 'queued', park_until: null });
+  writeJob(ctx.rt, j);
+  appendEvent(ctx.rt, 'resume', `${j.id} queued again (${why})`, { job: j.id }, now);
 }
 
 // ---------- launch ----------
@@ -259,10 +281,11 @@ function reapLanes(ctx, now, deps) {
   const dir = path.join(ctx.rt, 'lanes');
   if (!deps.exists(dir)) return [];
   const gone = [];
+  const states = new Map(readJobs(ctx.rt).map((j) => [j.id, j.state]));
   for (const name of fs.readdirSync(dir)) {
     if (name === 'demo' || name === 'reserved') continue; // released only by their owner
     const d = path.join(dir, name);
-    if (isStale(d, { alive: (pid) => deps.exec('kill', ['-0', String(pid)], {}).status === 0, leaseS: ctx.s.lane_lease_s, now: now.getTime() })) {
+    if (isStale(d, { alive: (pid) => deps.exec('kill', ['-0', String(pid)], {}).status === 0, jobState: (id) => states.get(id) ?? null, leaseS: ctx.s.lane_lease_s, now: now.getTime() })) {
       fs.rmSync(d, { recursive: true, force: true });
       appendEvent(ctx.rt, 'capacity', `lane ${name} was stale; removed`, {}, now);
       gone.push(name);
@@ -314,18 +337,18 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
     const all = readJobs(ctx.rt);
     if (a.type === 'review') {
       const id = freeId(all, `review-${a.pr}`);
-      queueJob(ctx, { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile }, reviewBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch }, pr), now, deps);
+      queueJob(ctx, { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile, head: a.head ?? null }, reviewBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch }, pr), now, deps);
       appendEvent(ctx.rt, 'review', `queued verification of #${a.pr}`, { pr: a.pr }, now);
     } else if (a.type === 'fix') {
       const id = freeId(all, `fix-${a.pr}`);
       const out = path.join(ctx.rt, 'out', `${a.review}.json`);
       const reviewPath = path.join(ctx.rt, 'out', `${a.review}.txt`);
       fs.writeFileSync(reviewPath, classifyReport(fs.readFileSync(out, 'utf8')).result);
-      queueJob(ctx, { id, kind: 'fix', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile }, fixBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, reviewPath), now, deps);
+      queueJob(ctx, { id, kind: 'fix', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null }, fixBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, reviewPath), now, deps);
       appendEvent(ctx.rt, 'fix', `queued a fix round for #${a.pr}`, { pr: a.pr }, now);
     } else if (a.type === 'catchup') {
       const id = freeId(all, `catchup-${a.pr}`);
-      queueJob(ctx, { id, kind: 'catchup', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile }, catchupBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, ctx.integration), now, deps);
+      queueJob(ctx, { id, kind: 'catchup', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null }, catchupBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, ctx.integration), now, deps);
       appendEvent(ctx.rt, 'catchup', `queued a catch-up for #${a.pr}`, { pr: a.pr }, now);
     }
   }
@@ -493,31 +516,57 @@ export function main(argv, deps) {
       appendEvent(ctx.rt, 'decision', `cancelled ${j.id}`, { job: j.id }, now);
       return { code: 0, out: `cancelled ${j.id}\n` };
     }
+    case 'unpark': {
+      if (!o._[1]) throw new Usage('unpark <job id>');
+      const j = readJob(ctx.rt, o._[1]);
+      if (j.state !== 'parked') throw new Refused(`${j.id} is ${j.state}; only a parked job can be unparked`);
+      unpark(ctx, j, now, 'by hand');
+      return { code: 0, out: `queued ${j.id}\n` };
+    }
     case 'account': {
       const [, verb, name] = o._;
-      if (!name || !ctx.s.accounts.some((a) => a.name === name)) throw new Usage(`unknown account ${name ?? ''}`);
+      if (!['reserve', 'release', 'clear'].includes(verb)) throw new Usage('account reserve|release|clear <name>');
+      const session = name === SESSION && ctx.s.accounts.length === 0 && verb === 'clear';
+      if (!name || (!session && !ctx.s.accounts.some((a) => a.name === name))) {
+        throw new Usage(`unknown account ${name ?? ''}${ctx.s.accounts.length === 0 ? ` (no accounts configured: use "${SESSION}" with clear)` : ''}`);
+      }
       const a = readAccounts(ctx.rt);
       if (verb === 'reserve') a.reserved = [...new Set([...a.reserved, name])];
       else if (verb === 'release') a.reserved = a.reserved.filter((x) => x !== name);
-      else if (verb === 'clear') delete a.unhealthy[name];
-      else throw new Usage('account reserve|release|clear <name>');
+      else delete a.unhealthy[name];
       writeAccounts(ctx.rt, a);
       appendEvent(ctx.rt, 'account', `${verb} ${name}`, {}, now);
-      return { code: 0, out: `${verb} ${name}\n` };
+      let out = `${verb} ${name}\n`;
+      if (verb === 'clear') {
+        const back = readJobs(ctx.rt).filter((j) => j.state === 'parked' && j.park_account === name);
+        for (const j of back) unpark(ctx, j, now, `account ${name} cleared`);
+        if (back.length) out += `queued again: ${back.map((j) => j.id).join(', ')}\n`;
+      }
+      return { code: 0, out };
     }
     case 'lane': {
       const [, verb, name] = o._;
       if (verb === 'reap') return { code: 0, out: `removed: ${reapLanes(ctx, now, deps).join(', ') || 'none'}\n` };
-      if (!name || !/^[a-z0-9-]+$/.test(name) || !o.job) throw new Usage('lane take|renew|release <name> --job <id>');
+      // The owner is a job, not a process: the caller's parent pid is often a short-lived shell
+      // (an agent's Bash tool), so a lane taken that way was reaped at the next tick.
+      const owner = o.job ?? deps.env.STAX_JOB ?? null;
+      if (!['take', 'renew', 'release'].includes(verb)) throw new Usage('lane take|renew|release|reap');
+      if (!name || !/^[a-z0-9-]+$/.test(name)) throw new Usage('lane take|renew|release <name> [--job <id>]');
+      if (!owner) throw new Usage('lane: pass --job <id> (or run inside a launched job, which sets STAX_JOB)');
+      if (o.pid !== undefined && !/^[1-9]\d*$/.test(o.pid)) throw new Usage('--pid must be a process id');
       const d = path.join(ctx.rt, 'lanes', name);
       fs.mkdirSync(path.dirname(d), { recursive: true });
       if (verb === 'take') {
-        if (!acquire(d, { job: o.job, pid: o.pid ? Number(o.pid) : process.ppid, purpose: o.purpose ?? '' }, now)) throw new Refused(`lane ${name} is held by ${readOwner(d)?.job ?? 'unknown'}`);
+        if (!acquire(d, { job: owner, pid: o.pid ? Number(o.pid) : null, purpose: o.purpose ?? '' }, now)) throw new Refused(`lane ${name} is held by ${readOwner(d)?.job ?? 'unknown'}`);
         return { code: 0, out: `took ${name}\n` };
       }
-      if (verb === 'renew') { renew(d, o.job, now); return { code: 0, out: `renewed ${name}\n` }; }
-      if (verb === 'release') { release(d, o.job); return { code: 0, out: `released ${name}\n` }; }
-      throw new Usage('lane take|renew|release|reap');
+      try {
+        if (verb === 'renew') renew(d, owner, now);
+        else release(d, owner);
+      } catch (e) {
+        throw new Refused(e.message); // only the owner may renew or release
+      }
+      return { code: 0, out: `${verb === 'renew' ? 'renewed' : 'released'} ${name}\n` };
     }
     case 'cleanup': {
       const r = cleanup(ctx, now, deps, { apply: !!o.apply });

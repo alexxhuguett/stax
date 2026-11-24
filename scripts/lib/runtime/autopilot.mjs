@@ -48,31 +48,50 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
     if (pr.ci === 'red') { alert(`ci-red-${pr.number}-${pr.head}`, `PR #${pr.number} CI is red`); continue; }
 
     const reviews = mine.filter((j) => j.kind === 'review');
-    const done = reviews.filter((j) => okEnded(j) && j.verdict).sort((a, b) => a.ended.localeCompare(b.ended));
-    if (done.length === 0) {
-      if (pr.ci === 'green' && !reviews.some((j) => ACTIVE.has(j.state))) actions.push({ type: 'review', pr: pr.number, branch: pr.branch, tickets: pr.tickets });
+    const finished = reviews.filter(okEnded).sort((a, b) => a.ended.localeCompare(b.ended));
+    const latest = finished[finished.length - 1];
+    const sameHead = (h) => !h || !pr.head || h === pr.head; // an unknown head counts as the same
+    if (!latest || (!latest.verdict && !sameHead(latest.head))) {
+      if (pr.ci === 'green' && !reviews.some((j) => ACTIVE.has(j.state))) actions.push({ type: 'review', pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
       continue;
     }
-    const latest = done[done.length - 1];
+    if (!latest.verdict) {
+      // A finished review without a verdict is not a merge and not a reason to review the same
+      // head again (that would loop); the coordinator reads it.
+      alert(`no-verdict-${pr.number}-${latest.head ?? pr.head}`, `review of #${pr.number} gave no verdict`);
+      continue;
+    }
     if (latest.verdict === 'fix') {
-      // Only a fix job for this PR that ended ok after the review counts. A resumed builder once
-      // counted as the fix round and a PR merged with its finding open; an API-error report once
-      // counted as a finished fix round.
+      // Only a fix job for this PR that ended ok after the review AND moved the PR head counts.
+      // A resumed builder once counted as the fix round, an API-error report once counted as a
+      // finished one, and a fix round that pushed nothing let the rejected head merge.
+      const reviewed = latest.head ?? null;
       const fixes = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && j.created > latest.ended);
-      if (!fixes.some(okEnded)) {
+      const okFixes = fixes.filter(okEnded);
+      const moved = Boolean(reviewed && pr.head && pr.head !== reviewed);
+      if (!(okFixes.length && moved)) {
         if (fixes.some((j) => ACTIVE.has(j.state))) continue; // fix round under way
         // A fix round on a branch where another job still works would collide with it.
-        if (mine.some((j) => j.state === 'running')) continue;
-        actions.push({ type: 'fix', pr: pr.number, branch: pr.branch, tickets: pr.tickets, review: latest.id });
+        if (mine.some((j) => ACTIVE.has(j.state))) continue;
+        if (okFixes.length >= 2) {
+          alert(`fix-stuck-${pr.number}-${reviewed}`, `PR #${pr.number}: ${okFixes.length} fix rounds ended without moving the reviewed head ${reviewed ?? '(unknown)'}; no merge, waiting for the coordinator`);
+          continue;
+        }
+        if (okFixes.length === 1) alert(`fix-nopush-${pr.number}-${reviewed}`, `PR #${pr.number}: the fix round ended without moving the reviewed head ${reviewed ?? '(unknown)'}; one more fix round, no merge`);
+        actions.push({ type: 'fix', pr: pr.number, branch: pr.branch, tickets: pr.tickets, review: latest.id, head: reviewed ?? pr.head ?? null });
         continue;
       }
     }
     if (merged || pr.ci !== 'green' || devCi !== 'green') continue;
-    if (mine.some((j) => j.state === 'running')) continue; // never merge under a live writer
+    if (mine.some((j) => ACTIVE.has(j.state))) continue; // never merge with work queued, running or parked on the branch
     if (pr.mergeable === 'CONFLICTING' || !mayMergeAsIs(branchInfo(pr), riskyPaths)) {
-      if (!mine.some((j) => j.kind === 'catchup' && ACTIVE.has(j.state))) {
-        actions.push({ type: 'catchup', pr: pr.number, branch: pr.branch, tickets: pr.tickets });
+      // At most two catch-ups per PR head (a resume is the same round); then the coordinator.
+      const rounds = mine.filter((j) => j.kind === 'catchup' && !j.resume_of && j.head && j.head === pr.head);
+      if (rounds.length >= 2) {
+        alert(`catchup-stuck-${pr.number}-${pr.head}`, `PR #${pr.number}: two catch-ups left head ${pr.head} behind; waiting for the coordinator`);
+        continue;
       }
+      actions.push({ type: 'catchup', pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
       continue;
     }
     if (pr.mergeable !== 'MERGEABLE') continue; // still computing

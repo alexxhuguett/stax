@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const KINDS = ['fix', 'catchup', 'review', 'build', 'batch', 'audit', 'prototype', 'research', 'ship'];
-export const STATES = ['queued', 'running', 'finished', 'failed', 'parked', 'dead', 'cancelled'];
+export const STATES = ['queued', 'running', 'finished', 'failed', 'parked', 'dead', 'cancelled', 'superseded'];
 export const PROFILES = ['cpu', 'memory', 'light'];
 const RANK = { fix: 0, catchup: 1, review: 2, build: 3, batch: 3, audit: 3, prototype: 4, research: 4, ship: 4 };
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
@@ -21,9 +21,16 @@ export function newJob(fields, now = new Date()) {
     worktree: fields.worktree ?? null,
     profile: fields.profile ?? 'cpu',
     account: fields.account ?? null,
+    // The account named when the job was queued; a resume keeps only this one (a resume once
+    // stayed on the account that had just hit its usage limit).
+    pinned_account: fields.pinned_account !== undefined ? fields.pinned_account : (fields.account ?? null),
+    // The PR head the job was queued against: the reviewed head for a review and a fix round.
+    head: fields.head ?? null,
     state: 'queued',
     resume_of: fields.resume_of ?? null,
     park_until: fields.park_until ?? null,
+    // The account whose health parked the job ("session" with no pool); clearing it requeues the job.
+    park_account: fields.park_account ?? null,
     attempts: 0,
     created: now.toISOString(),
     started: null,
@@ -47,6 +54,7 @@ export function jobProblems(j) {
   if (!PROFILES.includes(j.profile)) p.push(`profile must be one of ${PROFILES.join(', ')}`);
   if (!Array.isArray(j.tickets) || j.tickets.some((t) => typeof t !== 'string')) p.push('tickets must be a list of ids');
   if (j.pr !== null && !Number.isInteger(j.pr)) p.push('pr must be a number or null');
+  if (j.head !== undefined && j.head !== null && typeof j.head !== 'string') p.push('head must be a commit id or null');
   if (j.kind === 'fix' && !j.pr) p.push('a fix job needs its pr');
   if (j.kind === 'catchup' && !j.pr) p.push('a catchup job needs its pr');
   return p;

@@ -43,10 +43,13 @@ files; the coordinator uses the CLI.
 | `pr` | PR number or `null` |
 | `branch`, `worktree` | the branch and worktree the job uses, or `null` |
 | `profile` | `cpu`, `memory` or `light` (scheduling; unknown = `cpu`) |
-| `account` | account name from the pool, or `null` = any |
-| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled` |
+| `account` | account name from the pool, or `null` = any; once launched, the account it ran on |
+| `pinned_account` | the account named when the job was queued (`--account`), or `null`; a resume keeps only this one |
+| `head` | the PR head the job was queued against (reviews, fix rounds and catch-ups), or `null` |
+| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled`, `superseded` |
 | `resume_of` | id of the job this one resumes, or `null` |
-| `park_until` | ISO time a parked job may run again, or `null` |
+| `park_until` | ISO time a parked job may run again, or `null` (waits for the owner) |
+| `park_account` | the account whose health parked it (`session` with no pool), or `null` |
 | `attempts` | launches so far |
 | `created`, `started`, `ended` | ISO times or `null` |
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
@@ -65,8 +68,18 @@ record, or when they would write into an existing output folder.
 `result` is non-empty and does not start with an API, authentication, usage-limit or network
 error. Anything else is not a finished job (not a finished fix round, review or build):
 - `auth` (login expired) and `limit` (usage limit, with its reset time when given): the job
-  is `parked`, the account is marked unhealthy, a `RESUMING` job is queued with `park_until`,
-  and the owner is told (respecting quiet hours).
+  ends `superseded` (its `outcome` kept), the account is marked unhealthy, a `RESUMING` job is
+  queued `parked`, and the owner is told (respecting quiet hours). The original is final so it
+  never blocks a later job or idleness; only the resume is parked.
+  - `limit`: `park_until` (and the account's mark) is the report's reset time ("resets 3pm",
+    "15:40", or an ISO time) in the zone the report names, else the project's `timezone`, else
+    the system's; tomorrow when that time has passed today; one hour when there is no readable
+    reset time.
+  - `auth`: no `park_until`; the job waits for the owner. `account clear <name>` (after logging
+    in again) puts every job parked on that account back in the queue; `unpark <id>` does it for
+    one parked job. With no pool (`accounts: []`) the account name is `session`.
+  - The resume is not tied to the account that failed: its `account` is `pinned_account`
+    (normally `null` = any healthy account).
 - `network`, `error`, `empty`: a `RESUMING` job is queued for the same worktree.
 - A process that ended with no report is `dead`; it gets a `RESUMING` job too. Dead jobs never
   pin a worktree.
@@ -92,19 +105,32 @@ continue, do not redo committed work".
   warning (macOS grows swap and returns it slowly).
 - Limits come from `runtime.capacity` (per machine, from observation). The gate stops launches
   `margin_pct` below each limit; the limits are the point where the machine starts to lag.
+- Memory is read as **available pages**: on macOS `free + inactive + speculative` from
+  `vm_stat` (macOS keeps free pages low on purpose; a busy 16 GB Mac showed ~3,900 free pages
+  next to ~110,000 reclaimable ones), on Linux `MemAvailable`. `capacity.min_free_pages` is the
+  floor for that number.
+- Disk free comes from `df -Pk` (one line per file system). An unreadable value is a gate
+  reason ("disk free unknown"), never a silent pass; the same for memory.
 - A running demo or reserved lane pauses new launches.
 
 ## Lanes and slots
 A lane is a folder made atomically (`mkdir`) holding `owner.json` (`job`, `pid`, `purpose`,
-`started`, `renewed`). It expires when its owner's process is gone or it was not renewed
-within `runtime.lane_lease_s`. A holder never waits on anything else while holding it. Only the
-owner or the runtime's reaper removes it. Test slots are lanes per profile (`runtime.slots`).
+`started`, `renewed`). Its owner is a **job**, not a process: `lane take <name>` records
+`--job`, which defaults to `STAX_JOB` (set in every launched job's environment); `--pid` is
+optional. A lane expires when it was not renewed within `runtime.lane_lease_s`, when its job's
+record exists and is not `running`, or when a recorded pid is gone. A job id with no record (a
+coordinator's own id) is held by the lease alone. The caller's parent pid is never used: from
+an agent's Bash tool it is a short-lived shell. A holder never waits on anything else while
+holding it. Only the owner or the runtime's reaper removes it; `renew` or `release` by anyone
+else is refused (exit 1). Test slots are lanes per profile (`runtime.slots`).
 
 ## Accounts
 `runtime.accounts` lists the pool (`name`, `config_dir`). The owner can take an account out
 with `runtime.reserved` (or `runtime.mjs account reserve <name>`), which the runtime never
 uses. An account marked unhealthy (`auth` or `limit`) gets no launches until its `park_until`
-passes or the owner clears it.
+passes or the owner clears it (`account clear <name>`, which also requeues the jobs parked on
+it). The name `session` is reserved for the session's own config when `accounts` is empty; no
+pool account may use it. `unpark <id>` puts one parked job back in the queue.
 
 ## Liveness and status
 - A job is alive only if its pid exists **and** its command line is the agent (`claude ...`);
@@ -129,16 +155,28 @@ passes or the owner clears it.
 One pass per minute, for each open PR into the integration branch by the build's identity:
 1. Draft: skip (a batch PR stays a draft until its builder marks it ready).
 2. PR CI red: alert once.
-3. CI green, no review queued or finished: queue a `review` job.
-4. Latest review says "fix first" and no `fix` job for this PR ended **ok** after it: queue a
-   `fix` job, unless any job on the same branch is still alive (wait for it). Only jobs of kind
-   `fix` for this PR count as the fix round; a resumed builder never does.
-5. Ready to merge when: the review says merge (or its fix round ended ok after it), PR CI green,
+3. CI green, no review queued or finished: queue a `review` job, recording the PR head.
+   The verdict is the **first non-empty line** of the review's report, matched exactly
+   (case-insensitive, trimmed, trailing punctuation and markdown emphasis allowed): `merge`, or
+   `fix first` / `fix-first`. Anything else is no verdict, never a merge. A review that finished
+   ok with no verdict: alert once ("review of #N gave no verdict"); no new review for that head
+   (a new head may be reviewed).
+4. Latest review says "fix first": a fix round counts only if a `fix` job for this PR ended
+   **ok** after the review **and** the PR head now differs from the reviewed head. Until then
+   queue a `fix` job (recording the reviewed head), unless any job on the same branch is
+   queued, running or parked (wait for it). Only jobs of kind `fix` for this PR count; a resumed
+   builder never does. A fix round that ended ok with the head unchanged: alert once, no merge,
+   at most one more fix round for that reviewed head; after two, alert and wait for the
+   coordinator.
+5. Ready to merge when: the review says merge (or its fix round counted as above), no job on
+   the branch is queued, running or parked, PR CI green,
    integration CI green and finished, and the branch **contains the integration branch or
    shares no files with what is new there**, unless either side touches `runtime.risky_paths`
    (then it must contain it). At most one merge per pass.
 6. Ready but behind with overlap or a conflict: queue a `catchup` job (merge the integration
-   branch in, never rebase; targeted tests; push).
+   branch in, never rebase; targeted tests; push), recording the PR head. At most two catch-ups
+   per PR head (a resume is part of the same one); then alert once and wait for the
+   coordinator.
 7. Integration CI red: no merges; alert. The coordinator decides revert or fix forward
    (decisions 2026-11-24).
 Every action is an event. After a merge, every ticket the PR names is closed (a batch closes
@@ -173,7 +211,7 @@ Under `runtime:` in project settings (`config.md`). All optional; defaults in pa
 | `launch_gap_s` | seconds between launches (`60`) |
 | `lane_lease_s` | lane lease before it expires (`2400`) |
 | `slots.cpu`, `.memory` | local test slots per profile (`2`, `2`) |
-| `capacity.min_free_pages` | (`20000`) |
+| `capacity.min_free_pages` | available pages, see "Capacity gate" (`32000`, about 500 MB at 16 KB pages) |
 | `capacity.max_swapout_per_min` | pages swapped out per minute (`5000`) |
 | `capacity.max_compressor_growth_mb_per_min` | (`300`) |
 | `capacity.max_load5` | (`40`) |

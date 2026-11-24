@@ -111,6 +111,8 @@ test('job records: validation, storage and free ids', () => {
 // ---- capacity ----
 const VM = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                               30000.
+Pages inactive:                           40000.
+Pages speculative:                         5000.
 Pages occupied by compressor:            100000.
 Swapins:                                   500.
 Swapouts:                                 1000.
@@ -118,11 +120,12 @@ Swapouts:                                 1000.
 test('capacity parsers', () => {
   const v = parseVmStat(VM);
   assert.equal(v.freePages, 30000);
+  assert.equal(v.availablePages, 75000);
   assert.equal(v.pageSize, 16384);
   assert.equal(parseSwapUsage('total = 12288.00M  used = 11766.12M  free = 521.88M  (encrypted)'), 11766.12);
   assert.deepEqual(parseLoadAvg('{ 1.85 2.31 2.40 }'), [1.85, 2.31, 2.4]);
-  assert.ok(Math.abs(parseDfFreeGb('Filesystem 1024-blocks Used Available Capacity\n/dev/x 482344960 377487360 57671680 87% /') - 55) < 0.1);
-  assert.equal(parseLinux('MemAvailable: 409600 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n', 'pswpin 1\npswpout 2\n').freePages, 102400);
+  assert.ok(Math.abs(parseDfFreeGb('Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 482344960 377487360 57671680 87% /') - 55) < 0.1);
+  assert.equal(parseLinux('MemAvailable: 409600 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n', 'pswpin 1\npswpout 2\n').availablePages, 102400);
   assert.throws(() => parseVmStat('nothing'), /Pages free/);
 });
 
@@ -135,7 +138,7 @@ test('the gate reads current pressure; high swap alone is only a warning', () =>
   const prev = { ...idle, t: 0 };
   const swapping = { ...idle, t: 60000, swapouts: 1000 + 10000 };
   assert.match(gate(prev, swapping, L).reasons.join(), /swapping out/);
-  assert.match(gate(null, { ...idle, freePages: 1000 }, L).reasons.join(), /free pages/);
+  assert.match(gate(null, { ...idle, availablePages: 1000 }, L).reasons.join(), /available pages/);
   assert.match(gate(null, { ...idle, diskFreeGb: 10 }, L).reasons.join(), /disk free/);
   assert.match(gate(null, { ...idle, load5: 39 }, L).reasons.join(), /load5/); // margin: 39 >= 40 * 0.85
   assert.match(gate(null, idle, L, { demo: true }).reasons.join(), /demo/);
@@ -214,6 +217,10 @@ test('lanes: one holder, owner-only release, stale when the owner is gone or the
   assert.equal(isStale(dir, { alive: () => true, leaseS: 600, now: t.getTime() + 700000 }), true);
   renew(dir, 'a', new Date(t.getTime() + 650000));
   assert.equal(isStale(dir, { alive: () => true, leaseS: 600, now: t.getTime() + 700000 }), false);
+  // the owner is the job: a lane is stale once its job record is not running
+  assert.equal(isStale(dir, { alive: () => true, jobState: () => 'running', leaseS: 600, now: t.getTime() + 660000 }), false);
+  assert.equal(isStale(dir, { alive: () => true, jobState: () => 'finished', leaseS: 600, now: t.getTime() + 660000 }), true);
+  assert.equal(isStale(dir, { alive: () => true, jobState: () => null, leaseS: 600, now: t.getTime() + 660000 }), false);
   release(dir, 'a');
   assert.equal(fs.existsSync(dir), false);
 });

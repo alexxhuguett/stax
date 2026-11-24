@@ -110,15 +110,17 @@ test('a usage limit parks the job, marks the account and queues a RESUMING job',
   fs.writeFileSync(m.spawned[0].o.stdout, JSON.stringify({ result: "You've hit your 5-hour limit · resets 3pm", is_error: true }));
   m.cli('tick', '--now', '2026-11-24T10:01:00Z');
   const jobs = readJobs(m.rt);
-  assert.equal(jobs.find((x) => x.id === 'build-acme-7').state, 'parked');
+  assert.equal(jobs.find((x) => x.id === 'build-acme-7').state, 'superseded');
   const resume = jobs.find((x) => x.resume_of === 'build-acme-7');
   assert.equal(resume.state, 'parked');
   assert.ok(resume.park_until);
   assert.match(fs.readFileSync(path.join(m.rt, 'briefs', `${resume.id}.md`), 'utf8'), /^RESUMING build-acme-7/);
   assert.ok(JSON.parse(fs.readFileSync(path.join(m.rt, 'accounts.json'), 'utf8')).unhealthy.main);
-  // after the park time it launches again, on the other account while main is unhealthy
-  const r = m.cli('tick', '--now', '2026-11-24T11:05:00Z');
-  assert.match(r.out, /launched/);
+  assert.equal(resume.account, null); // not pinned to the account that hit its limit
+  // until the reset nothing launches; at the reset it launches on a healthy account
+  assert.match(m.cli('tick', '--now', '2026-11-24T10:30:00Z').out, /nothing launched/);
+  const r = m.cli('tick', '--now', '2026-11-25T04:00:00Z'); // past 3pm in any zone
+  assert.match(r.out, /launched build-acme-7-r1/);
   const alerts = fs.readFileSync(path.join(m.rt, 'alerts.jsonl'), 'utf8');
   assert.match(alerts, /usage limit/);
 });

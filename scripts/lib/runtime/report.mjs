@@ -10,10 +10,10 @@ const API_ERROR_RE = /^(api error|error:|request failed|overloaded)/i;
 /**
  * Classify a headless session's report.
  * @param {string|null} text the raw contents of out/<id>.json, or null when missing
- * @returns {{outcome: 'ok'|'auth'|'limit'|'network'|'error'|'empty', result: string, resetsAt: string|null, cost_usd: number|null, turns: number|null, duration_ms: number|null}}
+ * @returns {{outcome: 'ok'|'auth'|'limit'|'network'|'error'|'empty', result: string, resetsAt: string|null, resetsTz: string|null, cost_usd: number|null, turns: number|null, duration_ms: number|null}}
  */
 export function classifyReport(text) {
-  const none = { result: '', resetsAt: null, cost_usd: null, turns: null, duration_ms: null };
+  const none = { result: '', resetsAt: null, resetsTz: null, cost_usd: null, turns: null, duration_ms: null };
   if (text === null || text === undefined || text.trim() === '') return { outcome: 'empty', ...none };
   let d;
   try {
@@ -27,6 +27,7 @@ export function classifyReport(text) {
   const base = {
     result,
     resetsAt: resetTime(result),
+    resetsTz: resetZone(result),
     cost_usd: typeof d.total_cost_usd === 'number' ? d.total_cost_usd : null,
     turns: Number.isInteger(d.num_turns) ? d.num_turns : null,
     duration_ms: Number.isInteger(d.duration_ms) ? d.duration_ms : null,
@@ -53,10 +54,28 @@ function resetTime(result) {
   return m ? m[1] : null;
 }
 
-/** First line of the report, the verdict for a review ("merge" or "fix first"), or null. */
+/** "resets 3pm (Europe/Amsterdam)" -> the time zone named after the reset time, or null. */
+function resetZone(result) {
+  const m = /resets?\s+(?:at\s+)?[0-9][^()\n]{0,20}\(([A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+|UTC)\)/i.exec(result.slice(0, 400));
+  return m ? m[1] : null;
+}
+
+/**
+ * The verdict of a review: its first non-empty line, matched exactly (case-insensitive, trimmed,
+ * markdown emphasis and trailing punctuation allowed): "merge" -> 'merge', "fix first" or
+ * "fix-first" -> 'fix'. Anything else is no verdict (null), never a merge: a review that said
+ * "Not ready to merge" was once read as merge.
+ */
 export function reviewVerdict(result) {
-  const head = result.slice(0, 400).toLowerCase();
-  if (head.includes('fix first')) return 'fix';
-  if (/\bmerge\b/.test(head)) return 'merge';
+  const first = String(result ?? '').split('\n').map((l) => l.trim()).find((l) => l !== '');
+  if (!first) return null;
+  const word = first.toLowerCase()
+    .replace(/^#+\s*/, '')
+    .replace(/^[*_`]+|[*_`]+$/g, '')
+    .replace(/[.!:;,]+$/, '')
+    .replace(/^[*_`]+|[*_`]+$/g, '')
+    .trim();
+  if (word === 'merge') return 'merge';
+  if (word === 'fix first' || word === 'fix-first') return 'fix';
   return null;
 }
