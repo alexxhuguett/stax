@@ -43,7 +43,7 @@ the note, and the cases that need the owner.
    `RUN`. Run `CTL state --run-log LOG`. Only `run: active` goes on; `paused`: say it is
    already paused and that `/ax:resume` continues it; anything else: say there is no <!-- cc -->
    build run to pause and stop. `PARENT` is the `parent:` it prints.
-3. **Start nothing new.** Run `JC pause`: the runtime launches nothing from now on, and
+3. **Start nothing new.** Run `JC pause` (it pauses with `--all`, so tickets resumed alone halt too): the runtime launches nothing from now on, and
    the output lists the jobs still `running` and those `queued`. While paused the
    runtime's autopilot only alerts (no reviews, fix rounds or merges). Then end this
    session's coordinator pass loop, so no pass queues or unpauses anything while paused:

@@ -37,7 +37,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { main as runtimeMain, realDeps, loadContextLoose } from '../../../scripts/runtime.mjs';
+import { main as runtimeMain, realDeps, loadContextLoose, stopAll, stopTicket } from '../../../scripts/runtime.mjs';
 import { readJobs } from '../../../scripts/lib/runtime/jobs.mjs';
 
 export const STOP_ID_RE = /^(?=[A-Z0-9_-]*[0-9])[A-Z0-9][A-Z0-9_-]*$/;
@@ -90,20 +90,25 @@ export async function run(argv, deps) {
   const extra = [...(o.config ? ['--config', o.config] : []), ...(o.now ? ['--now', o.now] : [])];
   // The runtime's own folder lookup, read back from `status --json`, so this file never keeps
   // a second lookup that could disagree with the runtime's.
-  if (!o.runtimeDir) {
+  if (!o.runtimeDir && ['stop-all', 'stop-ticket'].includes(cmd)) {
     // The emergency stop must work even when the settings cannot be read: then the runtime
-    // folder is found without them (a warning says so).
-    o.runtimeDir = ['stop-all', 'stop-ticket'].includes(cmd)
-      ? loadContextLoose({ config: o.config }, deps.runtime).rt
-      : JSON.parse(runtimeMain(['status', '--json', ...extra], deps.runtime).out).runtime_dir;
+    // finds the folders without them (it warns once; later calls are told not to repeat it).
+    const lc = loadContextLoose({ config: o.config }, deps.runtime);
+    if (lc.loose) {
+      deps.runtime = { ...deps.runtime, env: { ...deps.runtime.env, STAX_SETTINGS_WARNED: '1' } };
+      return looseStop(cmd, o, lc, deps);
+    }
+    o.runtimeDir = lc.rt;
   }
+  if (!o.runtimeDir) o.runtimeDir = JSON.parse(runtimeMain(['status', '--json', ...extra], deps.runtime).out).runtime_dir;
   const dir = o.runtimeDir;
   const call = (...a) => runtimeMain([...a, '--runtime-dir', dir, ...extra], deps.runtime).out;
   const paused = () => fs.existsSync(path.join(dir, 'pause'));
 
   if (cmd === 'pause') {
-    // The slow clean exit: nothing new starts; running jobs go on to their own end.
-    call('pause');
+    // The slow clean exit: nothing new starts; running jobs go on to their own end. `--all`:
+    // tickets the owner resumed alone halt too, even when the run was already paused.
+    call('pause', '--all');
     const jobs = readJobs(dir);
     return { paused: true, running: jobs.filter((j) => j.state === 'running').map(summary), queued: jobs.filter((j) => ['queued', 'parked'].includes(j.state)).map(summary) };
   }
@@ -189,6 +194,31 @@ export async function run(argv, deps) {
   }
   const tickets = [...new Set(before.filter((j) => j.state !== 'finished').flatMap((j) => j.tickets))].sort();
   return { cancelled: rep.cancelled, tickets, worktrees: [...worktrees.values()].map((w) => ({ ...w, tickets: [...w.tickets] })) };
+}
+
+/** stop-all and stop-ticket with unreadable settings, over every folder the runtime found. */
+function looseStop(cmd, o, lc, deps) {
+  const now = o.now ? new Date(o.now) : new Date();
+  if (cmd === 'stop-all') {
+    const stopped = [];
+    for (const f of lc.folders) {
+      const ctx = { ...lc, rt: f.rt };
+      const before = new Map(readJobs(f.rt).map((j) => [j.id, { ...summary(j), pid: pidOf(f.rt, j.id) }]));
+      for (const id of stopAll(ctx, now, deps.runtime, f.filter)) stopped.push({ ...before.get(id), state: 'stopped', runtime_dir: f.rt });
+    }
+    return { paused: true, settings_unreadable: true, stopped, not_stopped: [] };
+  }
+  const id = o._[0];
+  const out = { ticket: id, settings_unreadable: true, kills: [], cancelled: [], batch: [], branches: [], worktrees: [], prs: [], shared_prs: [] };
+  for (const f of lc.folders) {
+    const running = new Set(readJobs(f.rt).filter((j) => j.state === 'running').map((j) => j.id));
+    const rep = stopTicket({ ...lc, rt: f.rt }, id, now, deps.runtime);
+    for (const j of rep.cancelled) (running.has(j) ? out.kills : out.cancelled).push(j);
+    out.branches.push(...rep.branches);
+    out.worktrees.push(...rep.worktrees);
+    out.prs.push(...rep.prs);
+  }
+  return out;
 }
 
 export function defaultDeps() {

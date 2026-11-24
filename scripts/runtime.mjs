@@ -43,7 +43,9 @@ Commands:
                      log a coordinator event (types as in events.jsonl)
   result <id>        print a job's result text (a job that finished ok)
   sample             one capacity sample and the gate's answer
-  pause | unpause    stop or allow new launches (running jobs go on)
+  pause [--all] | unpause
+                     stop or allow new launches (running jobs go on); a pause on a paused run
+                     changes nothing unless --all, which also holds tickets resumed alone
   stop [--ticket <id>]
                      no ticket: pause and end every running job (state stopped, resumable);
                      a ticket: end and cancel that ticket's jobs (final), print its
@@ -127,14 +129,90 @@ export function loadContextLoose(opts, deps) {
   try {
     return loadContext(opts, deps);
   } catch (e) {
-    deps.warn?.(`settings: could not be read (${e.message}); stopping from the runtime folder alone`);
+    // One warning per command: jobctl warns itself and sets STAX_SETTINGS_WARNED for its calls.
+    if (!deps.env.STAX_SETTINGS_WARNED) deps.warn?.(`settings: could not be read (${e.message}); stopping from the runtime folder alone`);
     let main = null;
     const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], deps.cwd, deps);
     if (common.status === 0 && common.stdout.trim()) main = path.dirname(common.stdout.trim());
-    const rt = opts.runtimeDir ?? (main ? path.join(configDirOf(deps), 'stax', 'runs', path.basename(main), 'runtime') : null);
-    if (!rt || !deps.exists(rt)) throw new Usage(`settings could not be read (${e.message}) and no runtime folder was found; pass --runtime-dir`);
-    return { s: runtimeSettings(null), rt, main, integration: 'dev', warnings: [], timezone: null, identity: null, budgets: { per_ticket_usd: null, per_day_usd: null } };
+    const { folders, tried } = looseFolders(opts, deps, main);
+    if (!folders.length) throw new Refused(`settings unreadable; no running jobs found in ${tried.join(', ') || 'any runtime folder'}; pass --runtime-dir`);
+    return { s: runtimeSettings(null), rt: folders[0].rt, folders, loose: true, main, integration: 'dev', warnings: [], timezone: null, identity: null, budgets: { per_ticket_usd: null, per_day_usd: null } };
   }
+}
+
+/** `<config dir>/stax/runtimes.json`: main checkout's absolute path -> its runtime folder. */
+function registryFile(deps) {
+  return path.join(configDirOf(deps), 'stax', 'runtimes.json');
+}
+function readRegistry(deps) {
+  try {
+    const r = JSON.parse(fs.readFileSync(registryFile(deps), 'utf8'));
+    return r && typeof r === 'object' && !Array.isArray(r) ? r : {};
+  } catch {
+    return {};
+  }
+}
+/** Record where this checkout's runtime folder is, so a stop finds it without the settings. */
+function register(main, rt, deps) {
+  if (!main) return;
+  const reg = readRegistry(deps);
+  const abs = path.resolve(rt);
+  if (reg[main] === abs) return;
+  reg[main] = abs;
+  const f = registryFile(deps);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(reg, null, 1) + '\n');
+  fs.renameSync(tmp, f); // atomic: a reader never sees half a file
+}
+
+/** A top-level `run_folder:` value from a settings file that does not parse (no YAML parser). */
+function scanRunFolder(file) {
+  try {
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = /^run_folder:\s*(?:"([^"]*)"|'([^']*)'|([^#\s][^#]*?))\s*(?:#.*)?$/.exec(line);
+      if (m) return (m[1] ?? m[2] ?? m[3]).replace(/^~(?=\/|$)/, os.homedir());
+    }
+  } catch {
+    // unreadable file: nothing found
+  }
+  return null;
+}
+
+/**
+ * Runtime folders holding running jobs of this repo, when the settings cannot be read: with
+ * `--runtime-dir` only that one; else the registered folder for this checkout, the
+ * `run_folder` scanned from the project file, and the default folder; then any other
+ * registered folder, but only for running jobs whose worktree is one of this repo's.
+ * Returns { folders: [{rt, filter}], tried }.
+ */
+function looseFolders(opts, deps, main) {
+  const running = (rt, filter) => {
+    try {
+      return readJobs(rt).some((j) => j.state === 'running' && (!filter || filter(j)));
+    } catch {
+      return false;
+    }
+  };
+  if (opts.runtimeDir) return { folders: running(opts.runtimeDir) ? [{ rt: opts.runtimeDir, filter: null }] : [], tried: [opts.runtimeDir] };
+  const reg = readRegistry(deps);
+  const configDir = configDirOf(deps);
+  const files = [opts.config, main && path.join(main, '.stax', 'config.yml'), main && path.join(configDir, 'stax', 'projects', `${path.basename(main)}.yml`)].filter(Boolean);
+  const scanned = files.map(scanRunFolder).find(Boolean);
+  const own = [main && reg[main], scanned && path.join(scanned, 'runtime'), main && path.join(configDir, 'stax', 'runs', path.basename(main), 'runtime')].filter(Boolean);
+  const tried = [...new Set(own.map((p) => path.resolve(p)))];
+  const folders = tried.filter((rt) => running(rt)).map((rt) => ({ rt, filter: null }));
+  if (main) {
+    const wl = git(['worktree', 'list', '--porcelain'], main, deps);
+    const mine = new Set([main, ...(wl.status === 0 ? parseWorktreeList(wl.stdout).map((w) => w.path) : [])].map((p) => path.resolve(p)));
+    const filter = (j) => Boolean(j.worktree) && (mine.has(path.resolve(j.worktree)) || path.resolve(j.worktree).startsWith(`${main}-wt${path.sep}`));
+    for (const rt of Object.values(reg).map((p) => path.resolve(p))) {
+      if (tried.includes(rt)) continue;
+      tried.push(rt);
+      if (running(rt, filter)) folders.push({ rt, filter });
+    }
+  }
+  return { folders, tried };
 }
 
 export function loadContext(opts, deps) {
@@ -180,6 +258,7 @@ export function loadContext(opts, deps) {
     rt = path.join(runFolder, 'runtime');
   }
   fs.mkdirSync(rt, { recursive: true });
+  register(main, rt, deps);
   const identity = project?.identity?.github ?? domain?.identity?.github ?? deps.env.STAX_IDENTITY ?? null;
   const b = data.budgets && typeof data.budgets === 'object' ? data.budgets : {};
   const bp = budgetProblems(b);
@@ -267,7 +346,8 @@ function pidAlive(pid, deps) {
  */
 export function pushedLine(result) {
   const last = String(result ?? '').trim().split('\n').pop().trim();
-  const m = /^\**pushed:\**\s*(`|\*\*)?([0-9a-f]{40}|none)\1?\.?$/i.exec(last);
+  const line = /^\*\*(.*)\*\*$/.exec(last)?.[1] ?? last; // a whole line in bold
+  const m = /^\**pushed:\**\s*(`|\*\*)?([0-9a-f]{40}|none)\1?\.?$/i.exec(line.trim());
   return m ? m[2].toLowerCase() : null;
 }
 
@@ -400,11 +480,16 @@ const hasTicket = (j, t) => !t || (j.tickets ?? []).includes(t);
 const PAUSE = (ctx) => path.join(ctx.rt, 'pause');
 
 /** `stop`: pause, end every running agent, mark those jobs stopped (resumable). */
-export function stopAll(ctx, now, deps) {
-  fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
-  clearReleased(ctx);
+export function stopAll(ctx, now, deps, filter = null) {
+  // With a filter (another checkout's folder found without settings), only those jobs stop and
+  // the folder is not paused: its other work is not this repo's.
+  if (!filter) {
+    fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
+    clearReleased(ctx);
+  }
   const stopped = [];
   for (const j of readJobs(ctx.rt)) {
+    if (filter && !filter(j)) continue;
     if (j.state === 'running') {
       if (!stopProcess(ctx, j, deps)) continue; // already ended: the reaper reads its report
       Object.assign(j, { state: 'stopped', ended: now.toISOString(), hold: true });
@@ -841,7 +926,7 @@ function parseArgs(argv) {
   const o = { _: [], ticket: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dry-run' || a === '--apply' || a === '--json' || a === '--loop') { o[a.slice(2).replace('-', '_')] = true; continue; }
+    if (a === '--dry-run' || a === '--apply' || a === '--json' || a === '--loop' || a === '--all') { o[a.slice(2).replace('-', '_')] = true; continue; }
     if (a.startsWith('--')) {
       const v = argv[i + 1];
       if (v === undefined) throw new Usage(`${a} needs a value`);
@@ -943,7 +1028,8 @@ export function main(argv, deps) {
     case 'pause': {
       // Already paused: change nothing, so a coordinator pass never undoes a ticket the owner
       // resumed alone (its release, hold: false, and released.txt stay).
-      if (deps.exists(PAUSE(ctx))) return { code: 0, out: 'already paused; nothing changed\n' };
+      // `--all` (/ax:pause): also halt the tickets the owner resumed alone, even when paused.
+      if (deps.exists(PAUSE(ctx)) && !o.all) return { code: 0, out: 'already paused; nothing changed\n' };
       fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
       clearReleased(ctx);
       for (const j of readJobs(ctx.rt).filter((x) => x.hold === false)) writeJob(ctx.rt, { ...j, hold: true }); // a pause holds everything
@@ -962,7 +1048,16 @@ export function main(argv, deps) {
     }
     case 'stop': {
       if (o.ticket.length > 1) throw new Usage('stop [--ticket <id>]');
+      if (o.ticket.length && ctx.loose) {
+        const rep = { cancelled: [], worktrees: [], branches: [], prs: [] };
+        for (const f of ctx.folders) for (const [k, v] of Object.entries(stopTicket({ ...ctx, rt: f.rt }, o.ticket[0], now, deps))) rep[k].push(...v);
+        return { code: 0, out: JSON.stringify(rep, null, 1) + '\n' };
+      }
       if (o.ticket.length) return { code: 0, out: JSON.stringify(stopTicket(ctx, o.ticket[0], now, deps), null, 1) + '\n' };
+      if (ctx.loose) {
+        const lines = ctx.folders.map((f) => `${f.rt}: ${f.filter ? 'stopped this repo\'s' : 'paused; stopped'} ${stopAll({ ...ctx, rt: f.rt }, now, deps, f.filter).join(', ') || 'nothing'}`);
+        return { code: 0, out: `${lines.join('\n')}\n` };
+      }
       const ids = stopAll(ctx, now, deps);
       return { code: 0, out: `paused; stopped ${ids.join(', ') || 'nothing'}\n` };
     }
@@ -974,6 +1069,12 @@ export function main(argv, deps) {
     case 'clean': return { code: 0, out: JSON.stringify(cleanRun(ctx, now, deps), null, 1) + '\n' };
     case 'kill': {
       if (!o._[1]) throw new Usage('kill <job id>');
+      if (ctx.loose) {
+        // Settings unreadable: the folder that holds this job running.
+        const f = ctx.folders.find((x) => readJobs(x.rt).some((j) => j.id === o._[1] && j.state === 'running'));
+        if (!f) throw new Refused(`settings unreadable; no running job ${o._[1]} found in ${ctx.folders.map((x) => x.rt).join(', ')}; pass --runtime-dir`);
+        ctx.rt = f.rt;
+      }
       const j = readJob(ctx.rt, o._[1]);
       if (j.state !== 'running') throw new Refused(`${j.id} is ${j.state}; only a running job can be killed`);
       stopProcess(ctx, j, deps);
