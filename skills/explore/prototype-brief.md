@@ -2,11 +2,16 @@
 
 ## The brief
 
-Each prototyper gets this brief, filled in, and nothing else from this chat, so that it
-builds its own approach and not a blend of the others. Text in `<angle brackets>` is
-replaced; the rest is sent as written.
+Each prototype job gets this brief, filled in, and nothing else from this chat, so that
+it builds its own approach and not a blend of the others. Text in `<angle brackets>` is
+replaced; the rest is sent as written. The runtime refuses a brief that still holds a
+placeholder, or names a branch other than the job's.
 
 ```markdown
+You are a prototyper: you build one rival approach, quickly and honestly, so a choice can
+be made from working code. Work only in this worktree, on branch proto/<slug>-<letter>.
+Never merge, never push, never touch another worktree, start no other agents.
+
 You are building prototype <letter> for this question:
 <the question, as typed>
 
@@ -17,10 +22,9 @@ What the owner told us (assumed = the owner typed "go" before this was asked):
 Your approach, <letter>. <name>: <one-line description>
 The others, which you must not build: <letter>. <name>: <one line>; <letter>. <name>: <one line>
 
-Branch and base:
-1. Run `git switch -c proto/<slug>-<letter> <integration branch>` in your worktree first.
-   Commit only to that branch. Never push, merge, rebase another branch or open a PR.
-2. Run `git rev-parse <integration branch>` and note the base commit.
+Branch and base: your worktree is already on branch proto/<slug>-<letter>, made from
+<integration branch> at <base commit>. Commit only to that branch. Never push, merge,
+rebase another branch or open a PR.
 
 Build the smallest version the owner can try as <how the owner will try it>:
 - hard-code, stub and skip what the question doesn't need (auth, error pages, settings);
@@ -29,22 +33,20 @@ Build the smallest version the owner can try as <how the owner will try it>:
 - for anything with a screen, save 1 to 3 screenshots as PNG in `proto-shots/`.
 Stop at about <time box, default 45 minutes> of work and report what you have.
 
-Commit everything, screenshots included, before you report: an uncommitted file is lost
-when the worktree is removed.
+Write the note, in the template below, to `proto-note.md` at the worktree root. Commit
+everything, the note and screenshots included, before you end: an uncommitted file is
+lost when the worktree is removed, and Explore reads the note from the branch.
 
-Report back only in your final message to this chat: no other messages, tickets, PRs or
-comments. Your final message is:
-1. `branch: proto/<slug>-<letter>`, `commit: <full SHA of your last commit>`,
-   `base: <full SHA>`, `worktree: <absolute path>`;
-2. the note, in the template below, between lines `--- note ---` and `--- end note ---`;
-3. if you could not build it: what failed and why, and no note.
+Send no messages, tickets, PRs or comments. Your final message is one line: `done` with
+your last commit's short SHA, or `failed: <what failed and why>` (then write no note).
 ```
 
 ## What comes back
 
-The report is complete when it has the four lines of item 1 and a note with every
-section of the template, or a plain failure. Anything else is a failed prototype for
-the comparison, so that a half report is never shown as a result.
+A prototype is complete when its job finished with outcome `ok`, its branch has a commit
+on the current integration branch, and `proto-note.md` on the branch has every section of
+the template (commands.md, "Check a prototype"). Anything else is a failed prototype for
+the comparison, so that a half result is never shown as one.
 
 ## The note template
 
