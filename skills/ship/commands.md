@@ -73,8 +73,8 @@ call that has git in it):
 SHIP changelog --file <SCR>/CHANGELOG.md --tags <SCR>/tags.txt
 ```
 
-The check on `C`, in a scratch worktree (copy each `worktree.copy` file in first, or the
-check runs without the settings it needs):
+Only when gate 4 runs the local check: the check on `C`, in a scratch worktree (copy
+each `worktree.copy` file in first, or the check runs without the settings it needs):
 
 ```sh
 git -C <MAIN> worktree add --detach <SCR>/stax-ship <C>
