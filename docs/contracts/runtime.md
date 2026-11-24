@@ -112,7 +112,8 @@ continue, do not redo committed work".
   says yes.
 - The launch is a headless session (`claude -p`) with the brief on stdin, the account's config
   directory, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (so waiting on a lane is never cut off),
-  `STAX_JOB=<id>`, JSON output to `out/<id>.json`, in its own process group (so a stop kills
+  `STAX_JOB=<id>` and `STAX_RUNTIME_DIR=<absolute runtime folder>` (so the job's hooks can
+  read its record), JSON output to `out/<id>.json`, in its own process group (so a stop kills
   the whole tree), and **the job's agent definition** (`--agent <agent>`). By kind: `review` ->
   `ax:backend-verifier` or `ax:frontend-verifier` (the autopilot chooses), `research` ->
   `ax:researcher`, `prototype` -> `ax:prototyper`, `build`/`batch`/`fix`/`catchup` ->
@@ -240,7 +241,11 @@ Each pass, for each open PR into the integration branch by the build's identity:
    the branch is queued, running or parked, PR CI green,
    integration CI green and finished, and the branch **contains the integration branch or
    shares no files with what is new there**, unless either side touches `runtime.risky_paths`
-   (then it must contain it). At most one merge per pass.
+   (then it must contain it). A merge verdict holds for the head it reviewed: when the head
+   moved since and no fix round or catch-up of the PR ended ok after that review, the PR is
+   reviewed again. The merge is the code host's merge commit with `--match-head-commit` set
+   to the head this pass checked, so a push in between makes it fail (an alert), never merge
+   unchecked code. At most one merge per pass.
 6. Ready but behind with overlap or a conflict: queue a `catchup` job (merge the integration
    branch in, never rebase; targeted tests; push), recording the PR head. At most two catch-ups
    per PR head (a resume is part of the same one); then alert once and wait for the

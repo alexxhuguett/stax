@@ -79,6 +79,10 @@ test('queue, launch, finish: the whole path through the runner', () => {
   assert.equal(s.cmd, 'claude');
   assert.equal(s.o.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, '0');
   assert.equal(s.o.env.CLAUDE_CONFIG_DIR, path.join(m.dir, 'acct-main'));
+  // The job's hooks find its own record: STAX_JOB names it, STAX_RUNTIME_DIR is its folder.
+  assert.equal(s.o.env.STAX_JOB, 'build-acme-7');
+  assert.equal(s.o.env.STAX_RUNTIME_DIR, path.resolve(m.rt));
+  assert.ok(fs.existsSync(path.join(s.o.env.STAX_RUNTIME_DIR, 'jobs', 'build-acme-7.json')));
   assert.equal(readJobs(m.rt)[0].state, 'running');
   // the job ends with a normal report
   m.alive.clear();

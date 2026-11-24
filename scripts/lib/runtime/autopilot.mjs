@@ -113,6 +113,13 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
     const devOk = devCi === 'green' || (devCi === 'red' && fixForward === pr.number);
     const missing = needed.find((k) => !finished.some((r) => reviewerOf(r) === k && r.verdict));
     if (missing) { review(missing); continue; }
+    // A merge verdict holds for the head it reviewed. A head that moved since, with no fix round
+    // or catch-up of this PR ending ok after that review, is an unreviewed push: review it again.
+    if (latest.verdict === 'merge' && latest.head && pr.head && latest.head !== pr.head
+      && !mine.some((j) => (j.kind === 'fix' || j.kind === 'catchup') && okEnded(j) && j.ended > latest.ended)) {
+      review(reviewerOf(latest));
+      continue;
+    }
     if (merged || pr.ci !== 'green' || !devOk) continue;
     if (mine.some((j) => ACTIVE.has(j.state))) continue; // never merge with work queued, running or parked on the branch
     if (pr.mergeable === 'CONFLICTING' || !mayMergeAsIs(branchInfo(pr), riskyPaths)) {
@@ -126,7 +133,8 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
       continue;
     }
     if (pr.mergeable !== 'MERGEABLE') continue; // still computing
-    actions.push({ type: 'merge', pr: pr.number, branch: pr.branch, tickets: pr.tickets });
+    // `head` is the head this pass checked (CI, review, overlap); the merge is refused if it moved.
+    actions.push({ type: 'merge', pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
     merged = true;
   }
   return actions;

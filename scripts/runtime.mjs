@@ -399,7 +399,8 @@ function launch(ctx, job, account, now, deps) {
   const brief = path.join(ctx.rt, 'briefs', `${job.id}.md`);
   fs.mkdirSync(path.join(ctx.rt, 'out'), { recursive: true });
   fs.mkdirSync(path.join(ctx.rt, 'run'), { recursive: true });
-  const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id };
+  // STAX_RUNTIME_DIR: where the job's own record is, for the always-stop hook (its own branch and PR).
+  const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id, STAX_RUNTIME_DIR: path.resolve(ctx.rt) };
   if (account) env.CLAUDE_CONFIG_DIR = ctx.s.accounts.find((a) => a.name === account).config_dir.replace(/^~(?=\/|$)/, os.homedir());
   const args = ['-p', '--output-format', 'json', '-n', job.id];
   if (job.agent) args.push('--agent', job.agent);
@@ -527,7 +528,8 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
     const worktree = jobs.find((j) => j.branch === a.branch && j.worktree && !j.own_worktree)?.worktree ?? null; // never a review's own
     if (a.type === 'alert') { alertOwner(ctx, a.text, now); alerted.add(a.key); continue; }
     if (a.type === 'merge') {
-      const r = deps.exec('gh', ['pr', 'merge', String(a.pr), '--merge', '--delete-branch'], { cwd: deps.cwd });
+      // The code host's merge commit, refused when the head moved after this pass checked it.
+      const r = deps.exec('gh', ['pr', 'merge', String(a.pr), '--merge', ...(a.head ? ['--match-head-commit', a.head] : []), '--delete-branch'], { cwd: deps.cwd });
       if (r.status !== 0) { alertOwner(ctx, `merge of #${a.pr} failed: ${r.stderr.trim().slice(0, 200)}`, now); continue; }
       appendEvent(ctx.rt, 'merge', `merged #${a.pr} (${a.tickets.join(', ')})`, { pr: a.pr, tickets: a.tickets }, now);
       fs.appendFileSync(path.join(ctx.rt, 'to-close.txt'), `${a.tickets.join(' ')} #${a.pr} ${now.toISOString()}\n`);

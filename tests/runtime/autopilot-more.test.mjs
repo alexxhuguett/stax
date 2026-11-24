@@ -109,3 +109,27 @@ test('the CLI reads ticket ids with runtime.ticket_id_pattern', () => {
   m.cli('autopilot');
   assert.deepEqual(readJobs(m.rt).find((j) => j.kind === 'review').tickets, ['GH-5']);
 });
+
+test('a merge verdict holds for its head: a later push is reviewed again; the merge matches the head', () => {
+  const merged = job('review-31', 'review', { verdict: 'merge', head: 'abc', tickets: ['ACME-7'] });
+  const ok = run([pr()], [merged]);
+  assert.deepEqual(ok.map((a) => [a.type, a.head]), [['merge', 'abc']]);
+  // A push after the review, with no fix round or catch-up behind it: review the new head.
+  const moved = run([pr({ head: 'def' })], [merged]);
+  assert.deepEqual(moved.map((a) => [a.type, a.head]), [['review', 'def']]);
+  // A catch-up that ended ok after the review moved the head on purpose: merge the new head.
+  const caught = run([pr({ head: 'def' })], [merged, job('catchup-31', 'catchup', { head: 'abc', created: T('10:30'), ended: T('10:40') })]);
+  assert.deepEqual(caught.map((a) => [a.type, a.head]), [['merge', 'def']]);
+});
+
+test('the autopilot merges with --match-head-commit set to the head it checked', () => {
+  const m = fakeMachine({ prs: [ghPr], gitResults: { 'merge-base --is-ancestor': { status: 0, stdout: '', stderr: '' } } });
+  m.cli('autopilot');
+  const review = readJobs(m.rt).find((x) => x.kind === 'review');
+  m.cli('tick');
+  m.alive.clear();
+  fs.writeFileSync(path.join(m.rt, 'out', `${review.id}.json`), JSON.stringify({ result: 'merge\nNothing blocks.', is_error: false }));
+  m.cli('tick');
+  m.cli('autopilot');
+  assert.ok(m.calls.includes('gh pr merge 31 --merge --match-head-commit abc --delete-branch'), m.calls.filter((c) => c.startsWith('gh pr merge')).join('\n'));
+});
