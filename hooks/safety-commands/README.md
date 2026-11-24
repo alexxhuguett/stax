@@ -5,7 +5,7 @@ by instruction, so that an agent can't talk its way past them.
 
 | Hook | File | Decision | Settings read |
 |---|---|---|---|
-| always-stop | `always-stop.mjs` | **ask** before always-stop actions | project settings: `branches.integration`, `branches.production`, `deploy.commands` |
+| always-stop | `always-stop.mjs` | **ask** before always-stop actions | project settings: `branches.integration`, `branches.production`, `deploy.commands`, `project`, `run_folder`; the runtime's job record named by `$STAX_JOB` (see "Branch terms") |
 | repo limits | `repo-limits.mjs` | **block** git, gh and MCP actions unless their target is proven to be on the domain's allowed list | `domain.yml`: `allowed.orgs`, `allowed.repos`; the repo's git config files (remotes) |
 
 - **Event:** `PreToolUse`. **Matcher:** `Bash|PowerShell|mcp__.*` (Bash, PowerShell and every
@@ -151,6 +151,10 @@ allow | allow | git push origin --delete t/ACME-12-search
 allow | allow | gh pr view 12 -R example-org/app
 allow | allow | cd /work/app/.claude/worktrees/t14 && git push origin t/ACME-12-search
 allow | allow | git -C /work/app/.claude/worktrees/t14 fetch origin
+allow | allow | gh pr create -R example-org/app --draft --base dev --title "ACME-12: Search" --body "Adds the search box."
+allow | allow | gh pr ready -R example-org/app
+ask | allow | gh pr create -R example-org/app --fill
+ask | allow | gh pr merge 12 -R example-org/app --merge
 ask | allow | git push origin main
 ask | allow | git push --force origin dev
 ask | allow | git tag v1.0.0
@@ -260,9 +264,24 @@ limits grammar").
 
 - **production** = `branches.production` (default `main`); **integration** =
   `branches.integration` (default `dev`).
-- **own** = the branch checked out in the session's folder (the payload `cwd`), and only
-  when it starts with `t/`. A `t/` branch checked out anywhere else is **another agent's
-  branch**. A session on `dev` or `main` has no own branch.
+- **own** = the branch checked out in the session's folder (the payload `cwd`), when it
+  is a ticket branch and neither the integration nor the production branch. A ticket
+  branch is:
+  - in a runtime job (`$STAX_JOB` set, by the runtime's launcher) whose job record names
+    a `branch`: exactly that branch, whatever its name, so a batch branch counts. The
+    record is `<runtime dir>/jobs/<STAX_JOB>.json`, where the runtime dir is
+    `$STAX_RUNTIME_DIR`, else `<run_folder>/runtime` from the project settings, else
+    `<config dir>/stax/runs/<project>/runtime` for both `$CLAUDE_CONFIG_DIR` and
+    `~/.claude` (a job on a pool account has that account's config dir). Its `id` must
+    equal `$STAX_JOB`.
+  - otherwise (no `$STAX_JOB`, no record, or a record with `branch: null`): a branch that
+    starts with `t/`.
+
+  A job record that can't be trusted (a `$STAX_JOB` outside `[a-z0-9-]`, a read error,
+  not JSON, another job's id, a `branch` that is not a branch name, a relative
+  `$STAX_RUNTIME_DIR` or `run_folder`) means **no own branch**: everything that needs
+  one asks, and nothing else is blocked. A ticket branch checked out anywhere else is
+  **another agent's branch**. A session on `dev` or `main` has no own branch.
 - `refs/heads/X` means `X`. `HEAD` and `@` mean the branch checked out in the folder the
   git command runs in (after `-C`). A detached HEAD has no branch.
 
@@ -302,7 +321,7 @@ and the next non-option word is the subcommand.
 
 | Group | Never asks | Asks |
 |---|---|---|
-| `pr` | `view`, `list`, `diff`, `checks`, `status`, `checkout` | everything else: `create`, `merge`, `comment`, `review`, `edit`, `close`, `reopen`, `ready`, ... |
+| `pr` | `view`, `list`, `diff`, `checks`, `status`, `checkout`; `create` and `ready` of the session's own ticket PR (below) | everything else: `merge` (always), `comment`, `review`, `edit`, `close`, `reopen`, other `create` and `ready`, ... |
 | `issue` | `view`, `list`, `status` | everything else |
 | `release` | `view`, `list`, `download`, `verify` | everything else (`create`, `delete`, `edit`, `upload`) |
 | `run` / `workflow` | `view`, `list`, `watch`, `download` / `view`, `list` | `rerun`, `cancel`, `delete` / `run`, `enable`, `disable` |
@@ -311,6 +330,26 @@ and the next non-option word is the subcommand.
 | `search`, `status`, `browse`, `help`, `version` | always | never |
 | `api` | `GET` or `HEAD` (the default when no `-f`, `-F`, `--field`, `--raw-field` or `--input` is given); `graphql` with a known `query=` that has no `mutation` | any other method, fields without `-X GET`, any graphql mutation or unknown query |
 | any other group (extensions, aliases) | never | always |
+
+**A worker's own PR** (decision 2026-11-24, "Field run 1 debrief": a headless worker
+can't answer an ask, so its PR stalled). These never ask; every other form asks:
+- `gh pr create` when the session has an own branch, the last `-B`/`--base` names the
+  integration branch (`dev` or `refs/heads/dev`), and either the last `-H`/`--head` is
+  exactly the own branch or, with no head, the folder gh runs in has the own branch
+  checked out. Options allowed: `--title`/`-t`, `--body`/`-b`, `--body-file`/`-F`,
+  `--draft`/`-d`, `--fill`/`-f`, `--fill-first`, `--fill-verbose`, `--label`/`-l`,
+  `--template`/`-T`, `--no-maintainer-edit`, `--dry-run`, and `-R`/`--repo` (repo limits
+  checks it). No `--base` asks, because gh would pick the repository's default branch;
+  so do `--reviewer`, `--assignee` (they notify people), `--web` and any other option, a
+  positional argument, or an option between `pr` and `create`.
+- `gh pr ready` with no option when the session has an own branch and: no argument, in a
+  folder with the own branch checked out; or the own branch by name; or the PR number the
+  job record's `pr` names, when its `branch` is the own branch. A number the hook can't
+  tie to the job, a URL and `--undo` ask. The PR's base is not checked here (it would
+  need the network); the PR was opened into the integration branch by the rule above,
+  and the autopilot only merges PRs into it.
+- `gh pr merge` always asks from an agent: the runtime's autopilot merges from a script,
+  which hooks never see, and a coordinator's manual merge is the owner's call.
 
 ## Other always-stop actions
 

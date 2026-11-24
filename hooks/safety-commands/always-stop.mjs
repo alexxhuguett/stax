@@ -2,12 +2,15 @@
 // always-stop: a PreToolUse safety hook (decisions W8, W12, P4). It asks the owner
 // before the always-stop actions: deploy commands, pushing or merging into the production
 // branch, force-pushing or rewriting the integration branch or any branch that is not the
-// agent's own t/ branch, deleting such branches, tags and releases, destructive data
-// commands, and sending messages to people. The grammar is in README.md.
+// agent's own ticket branch, deleting such branches, tags and releases, destructive data
+// commands, merging pull requests, and sending messages to people. A worker's own ticket
+// PR into the integration branch (gh pr create, gh pr ready) does not ask. The grammar is
+// in README.md.
 //
 // Event PreToolUse, matcher Bash and MCP tools. Reads project settings
-// (branches.integration, branches.production, deploy.commands). Fails closed: a crash or a
-// missing or malformed settings file blocks.
+// (branches.integration, branches.production, deploy.commands, project, run_folder) and
+// the runtime's job record named by $STAX_JOB. Fails closed: a crash or a missing or
+// malformed settings file blocks; a job record it can't trust means no own branch.
 
 import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
 import { loadProjectSettings, ConfigError } from './lib/config.mjs';
