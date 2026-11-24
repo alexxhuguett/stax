@@ -33,9 +33,11 @@ const okEnded = (j) => j.state === 'finished' && j.outcome === 'ok' && j.ended;
  * @param {string} input.identity the build's own code-host login
  * @param {string[]} input.riskyPaths
  * @param {Set<string>} input.alerted keys already alerted (the caller keeps them)
+ * @param {number|null} [input.fixForward] a PR the coordinator lets merge while integration CI is red
+ * @param {Set<string>} [input.blocked] tickets the coordinator marked blocked
  * @returns {object[]} actions: {type: 'review'|'fix'|'catchup'|'merge'|'alert', ...}
  */
-export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, alerted }) {
+export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, alerted, fixForward = null, blocked = new Set() }) {
   const actions = [];
   const alert = (key, text) => {
     if (!alerted.has(key)) actions.push({ type: 'alert', key, text });
@@ -45,6 +47,8 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.isDraft || pr.author !== identity || /^revert/i.test(pr.title)) continue;
     const mine = jobs.filter((j) => j.pr === pr.number || (j.branch && j.branch === pr.branch));
+    const held = (pr.tickets ?? []).filter((t) => blocked.has(t));
+    if (held.length) { alert(`blocked-${pr.number}-${held.join(',')}`, `PR #${pr.number} names ${held.join(', ')}, marked blocked: left alone`); continue; }
     if (pr.ci === 'red') { alert(`ci-red-${pr.number}-${pr.head}`, `PR #${pr.number} CI is red`); continue; }
 
     const reviews = mine.filter((j) => j.kind === 'review');
@@ -73,8 +77,10 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
         if (fixes.some((j) => ACTIVE.has(j.state))) continue; // fix round under way
         // A fix round on a branch where another job still works would collide with it.
         if (mine.some((j) => ACTIVE.has(j.state))) continue;
-        if (okFixes.length >= 2) {
-          alert(`fix-stuck-${pr.number}-${reviewed}`, `PR #${pr.number}: ${okFixes.length} fix rounds ended without moving the reviewed head ${reviewed ?? '(unknown)'}; no merge, waiting for the coordinator`);
+        // At most two fix rounds per PR (W7); a resume is part of its round, a cancelled one is not.
+        const rounds = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && !j.resume_of && j.state !== 'cancelled');
+        if (rounds.length >= 2) {
+          alert(`fix-cap-${pr.number}`, `PR #${pr.number}: two fix rounds and the review still says fix first (head ${pr.head ?? 'unknown'}); no merge, waiting for the coordinator`);
           continue;
         }
         if (okFixes.length === 1) alert(`fix-nopush-${pr.number}-${reviewed}`, `PR #${pr.number}: the fix round ended without moving the reviewed head ${reviewed ?? '(unknown)'}; one more fix round, no merge`);
@@ -82,7 +88,9 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
         continue;
       }
     }
-    if (merged || pr.ci !== 'green' || devCi !== 'green') continue;
+    // Fix forward: the coordinator names one PR that may merge while integration CI is red.
+    const devOk = devCi === 'green' || (devCi === 'red' && fixForward === pr.number);
+    if (merged || pr.ci !== 'green' || !devOk) continue;
     if (mine.some((j) => ACTIVE.has(j.state))) continue; // never merge with work queued, running or parked on the branch
     if (pr.mergeable === 'CONFLICTING' || !mayMergeAsIs(branchInfo(pr), riskyPaths)) {
       // At most two catch-ups per PR head (a resume is the same round); then the coordinator.
@@ -101,11 +109,26 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
   return actions;
 }
 
-/** Ticket ids named in a PR's title and branch (a batch names several). */
-export function ticketsOf(pr, idRe = /\b[A-Z][A-Z0-9]+-\d+\b/g) {
-  const found = new Set([...(pr.title.match(idRe) ?? []), ...((pr.body ?? '').split('\n')[0].match(idRe) ?? [])]);
-  const fromBranch = /([a-z][a-z0-9]+)-(\d+)/i.exec(pr.branch ?? '');
-  if (found.size === 0 && fromBranch) found.add(`${fromBranch[1].toUpperCase()}-${fromBranch[2]}`);
+export const DEFAULT_TICKET_ID = '[A-Z][A-Z0-9]+-\\d+|T\\d+';
+
+/**
+ * Ticket ids a PR names. A first body line `Tickets: A, B` (batches write it) is the list;
+ * else the ids in the title and the first body line; else the first id in the branch name
+ * (upper-cased). `pattern` is the project's `runtime.ticket_id_pattern`.
+ */
+export function ticketsOf(pr, pattern = DEFAULT_TICKET_ID) {
+  const idRe = () => new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, 'g');
+  const first = (pr.body ?? '').split('\n')[0].trim();
+  const listed = /^tickets:\s*(.*)$/i.exec(first);
+  if (listed) {
+    const ids = listed[1].split(/[\s,]+/).filter((x) => x && new RegExp(`^(?:${pattern})$`).test(x));
+    if (ids.length) return [...new Set(ids)];
+  }
+  const found = new Set([...(pr.title.match(idRe()) ?? []), ...(first.match(idRe()) ?? [])]);
+  if (found.size === 0 && pr.branch) {
+    const m = String(pr.branch).toUpperCase().match(idRe());
+    if (m) found.add(m[0]);
+  }
   return [...found];
 }
 

@@ -23,6 +23,7 @@ export const DEFAULTS = Object.freeze({
   guard: { mode: 'notify', quiet_hours: null },
   idle_interval_min: 60,
   risky_paths: [],
+  ticket_id_pattern: '[A-Z][A-Z0-9]+-\\d+|T\\d+',
   full_local_check: 'idle',
   cleanup: { commands: [], keep_days: 30 },
 });
@@ -84,6 +85,15 @@ const SCHEMA = obj({
   }),
   idle_interval_min: posInt,
   risky_paths: list(str),
+  ticket_id_pattern: (v) => {
+    if (typeof v !== 'string' || v === '') return 'expected a regular expression';
+    try {
+      new RegExp(v, 'g');
+      return null;
+    } catch (e) {
+      return `expected a regular expression (${e.message})`;
+    }
+  },
   full_local_check: (v) => (['idle', 'never', 'always'].includes(v) ? null : 'expected idle, never or always'),
   cleanup: obj({
     commands: list(obj({ command: str, path: str, max_gb: nonNegInt })),

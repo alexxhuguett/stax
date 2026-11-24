@@ -35,8 +35,9 @@ Commands:
   tick               one runner pass: reap ended jobs, check capacity, launch what fits
   runner [--interval <s>]
                      the runner loop (one instance, runner.pid)
-  autopilot [--dry-run]
-                     one autopilot pass (/ax:build flow rules)
+  autopilot [--dry-run] | autopilot --loop [--interval <s>]
+                     one autopilot pass (/ax:build flow rules), or the loop (one instance,
+                     autopilot.pid; default every 60 s); while paused it only alerts
   status [--json]    jobs with their grade
   sample             one capacity sample and the gate's answer
   pause | unpause    stop or allow new launches (running jobs go on)
@@ -445,7 +446,7 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   if (!ctx.identity) throw new Usage('autopilot needs the build identity: identity.github in domain settings or STAX_IDENTITY');
   const raw = JSON.parse(gh(['pr', 'list', '--base', ctx.integration, '--state', 'open', '--json', 'number,title,body,headRefName,isDraft,author,mergeable,statusCheckRollup,headRefOid'], deps) || '[]');
   const prs = raw.map((p) => ({ number: p.number, title: p.title, body: p.body, branch: p.headRefName, isDraft: p.isDraft, author: p.author?.login, mergeable: p.mergeable, ci: ciState(p.statusCheckRollup), head: p.headRefOid }))
-    .map((p) => ({ ...p, tickets: ticketsOf(p) }));
+    .map((p) => ({ ...p, tickets: ticketsOf(p, ctx.s.ticket_id_pattern) }));
   const runs = JSON.parse(gh(['run', 'list', '--branch', ctx.integration, '--event', 'push', '--limit', '1', '--json', 'status,conclusion'], deps) || '[]');
   const devCi = runs.length === 0 ? 'green' : runs[0].status !== 'completed' ? 'running' : runs[0].conclusion === 'success' ? 'green' : 'red';
   git(['fetch', '-q', 'origin'], deps.cwd, deps);
@@ -459,7 +460,17 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   const alertedFile = path.join(ctx.rt, 'autopilot-alerted.json');
   const alerted = new Set(deps.exists(alertedFile) ? JSON.parse(fs.readFileSync(alertedFile, 'utf8')) : []);
   const jobs = readJobs(ctx.rt);
-  const actions = decide({ prs, jobs, devCi, branchInfo, identity: ctx.identity, riskyPaths: ctx.s.risky_paths, alerted });
+  // The coordinator's files: `fix-forward` names one PR that may merge while integration CI is
+  // red; `blocked.txt` lists blocked tickets, one per line.
+  const ffFile = path.join(ctx.rt, 'fix-forward');
+  const ff = deps.exists(ffFile) ? Number(fs.readFileSync(ffFile, 'utf8').trim().replace(/^#/, '')) : null;
+  const blockedFile = path.join(ctx.rt, 'blocked.txt');
+  const blocked = new Set(deps.exists(blockedFile) ? fs.readFileSync(blockedFile, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : []);
+  let actions = decide({ prs, jobs, devCi, branchInfo, identity: ctx.identity, riskyPaths: ctx.s.risky_paths, alerted, fixForward: Number.isInteger(ff) && ff > 0 ? ff : null, blocked });
+  // Paused (or stopped): alerts only; no reviews, fix rounds, catch-ups or merges.
+  const paused = deps.exists(PAUSE(ctx));
+  if (paused) actions = actions.filter((a) => a.type === 'alert');
+  actions.paused = paused;
   if (dryRun) return actions;
   for (const a of actions) {
     const pr = prs.find((p) => p.number === a.pr);
@@ -471,6 +482,7 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
       if (r.status !== 0) { alertOwner(ctx, `merge of #${a.pr} failed: ${r.stderr.trim().slice(0, 200)}`, now); continue; }
       appendEvent(ctx.rt, 'merge', `merged #${a.pr} (${a.tickets.join(', ')})`, { pr: a.pr, tickets: a.tickets }, now);
       fs.appendFileSync(path.join(ctx.rt, 'to-close.txt'), `${a.tickets.join(' ')} #${a.pr} ${now.toISOString()}\n`);
+      if (a.pr === ff) fs.rmSync(ffFile, { force: true }); // fix forward is for one merge
       continue;
     }
     const all = readJobs(ctx.rt);
@@ -571,11 +583,29 @@ export function status(ctx, now, deps) {
 
 // ---------- CLI ----------
 
+/**
+ * One loop of each kind per run folder: `<what>.pid` names it, and it counts only while that
+ * pid's command line is this script running that loop (a pid file, never a process pattern;
+ * pids are reused). Takes the pid file for this process.
+ */
+function singleInstance(ctx, what, deps) {
+  const pidFile = path.join(ctx.rt, `${what}.pid`);
+  if (deps.exists(pidFile)) {
+    const old = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    if (old && old !== process.pid) {
+      const r = deps.exec('ps', ['-p', String(old), '-o', 'command='], {});
+      if (r.status === 0 && /runtime\.mjs/.test(r.stdout) && new RegExp(`\\b${what}\\b`).test(r.stdout)) throw new Refused(`a ${what} loop already runs (pid ${old})`);
+    }
+  }
+  fs.writeFileSync(pidFile, `${process.pid}\n`);
+  return {};
+}
+
 function parseArgs(argv) {
   const o = { _: [], ticket: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dry-run' || a === '--apply' || a === '--json') { o[a.slice(2).replace('-', '_')] = true; continue; }
+    if (a === '--dry-run' || a === '--apply' || a === '--json' || a === '--loop') { o[a.slice(2).replace('-', '_')] = true; continue; }
     if (a.startsWith('--')) {
       const v = argv[i + 1];
       if (v === undefined) throw new Usage(`${a} needs a value`);
@@ -642,8 +672,9 @@ export function main(argv, deps) {
       return { code: 0, out: r.launched ? `launched ${r.launched}\n` : `nothing launched: ${r.why}\n` };
     }
     case 'autopilot': {
+      if (o.loop) return { code: -1, what: 'autopilot', loop: Number(o.interval ?? 60) * 1000, ctx, ...singleInstance(ctx, 'autopilot', deps) };
       const acts = autopilot(ctx, now, deps, { dryRun: !!o.dry_run });
-      return { code: 0, out: acts.map((a) => `${a.type} ${a.pr ?? ''} ${a.text ?? ''}`.trim()).join('\n') + (acts.length ? '\n' : 'nothing to do\n') };
+      return { code: 0, out: (acts.paused ? 'paused: alerts only\n' : '') + acts.map((a) => `${a.type} ${a.pr ?? ''} ${a.text ?? ''}`.trim()).join('\n') + (acts.length ? '\n' : 'nothing to do\n') };
     }
     case 'status': {
       const rows = status(ctx, now, deps);
@@ -762,15 +793,7 @@ export function main(argv, deps) {
       const r = cleanup(ctx, now, deps, { apply: !!o.apply });
       return { code: 0, out: JSON.stringify(r, null, 1) + '\n' };
     }
-    case 'runner': {
-      const pidFile = path.join(ctx.rt, 'runner.pid');
-      if (deps.exists(pidFile)) {
-        const old = Number(fs.readFileSync(pidFile, 'utf8').trim());
-        if (old && deps.exec('kill', ['-0', String(old)], {}).status === 0) throw new Refused(`a runner already runs (pid ${old})`);
-      }
-      fs.writeFileSync(pidFile, `${process.pid}\n`);
-      return { code: -1, loop: Number(o.interval ?? 20) * 1000, ctx };
-    }
+    case 'runner': return { code: -1, what: 'runner', loop: Number(o.interval ?? 20) * 1000, ctx, ...singleInstance(ctx, 'runner', deps) };
     default:
       throw new Usage(`unknown command ${cmd}`);
   }
@@ -783,10 +806,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     if (r.code === -1) {
       const loop = () => {
         try {
-          const t = tick(r.ctx, new Date(), deps);
-          if (t.launched) process.stdout.write(`${new Date().toISOString()} launched ${t.launched}\n`);
+          if (r.what === 'autopilot') {
+            const acts = autopilot(r.ctx, new Date(), deps);
+            for (const a of acts) process.stdout.write(`${new Date().toISOString()} ${a.type} ${a.pr ?? ''} ${a.text ?? ''}\n`);
+          } else {
+            const t = tick(r.ctx, new Date(), deps);
+            if (t.launched) process.stdout.write(`${new Date().toISOString()} launched ${t.launched}\n`);
+          }
         } catch (e) {
-          process.stderr.write(`${new Date().toISOString()} tick failed: ${e.message}\n`);
+          process.stderr.write(`${new Date().toISOString()} ${r.what} pass failed: ${e.message}\n`);
         }
       };
       loop();

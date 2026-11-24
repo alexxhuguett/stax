@@ -22,7 +22,7 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
   const calls = [];
   const killed = [];
   const slept = [];
-  const state = { stubborn: new Set(), prs, df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 1 104857600 10% /\n' };
+  const state = { commands: new Map(), stubborn: new Set(), prs, df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 1 104857600 10% /\n' };
   let nextPid = 1000;
   const deps = {
     cwd: dir,
@@ -35,6 +35,7 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
       if (cmd === 'sysctl' && args[1] === 'vm.swapusage') return { status: 0, stdout: 'total = 2048.00M  used = 100.00M  free = 1948.00M', stderr: '' };
       if (cmd === 'sysctl') return { status: 0, stdout: '{ 1.0 2.0 3.0 }', stderr: '' };
       if (cmd === 'df') return { status: 0, stdout: state.df, stderr: '' };
+      if (cmd === 'ps' && state.commands.has(Number(args[1]))) return { status: 0, stdout: state.commands.get(Number(args[1])), stderr: '' };
       if (cmd === 'ps') return alive.has(Number(args[1])) ? { status: 0, stdout: 'claude -p --output-format json', stderr: '' } : { status: 1, stdout: '', stderr: '' };
       if (cmd === 'kill') return { status: alive.has(Number(args[1])) ? 0 : 1, stdout: '', stderr: '' };
       if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(state.prs), stderr: '' };

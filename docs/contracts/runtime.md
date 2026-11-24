@@ -177,8 +177,20 @@ pool account may use it. `unpark <id>` puts one parked job back in the queue.
   are throttled to `runtime.idle_interval_min`.
 
 ## Autopilot (the `/ax:build` flow rules)
-One pass per minute, for each open PR into the integration branch by the build's identity:
+`autopilot` runs one pass; `autopilot --loop [--interval <s>]` runs one pass per minute (or
+per interval), one instance per run folder: `autopilot.pid`, which counts only while that pid's
+command line is this script's autopilot loop (the runner's `runner.pid` works the same way).
+**While the pause file exists the autopilot only alerts**: no reviews, fix rounds, catch-ups
+or merges.
+
+A PR's tickets: a first body line `Tickets: A, B` (batches write it) is the list; else the ids
+in the title and first body line; else the first id in the branch name. Ids match
+`runtime.ticket_id_pattern`.
+
+Each pass, for each open PR into the integration branch by the build's identity:
 1. Draft: skip (a batch PR stays a draft until its builder marks it ready).
+1a. A PR naming a ticket listed in `<runtime>/blocked.txt` (one ticket id per line, written by
+   the coordinator): alert once and leave the PR alone.
 2. PR CI red: alert once.
 3. CI green, no review queued or finished: queue a `review` job, recording the PR head.
    The verdict is the **first non-empty line** of the review's report, matched exactly
@@ -191,8 +203,9 @@ One pass per minute, for each open PR into the integration branch by the build's
    queue a `fix` job (recording the reviewed head), unless any job on the same branch is
    queued, running or parked (wait for it). Only jobs of kind `fix` for this PR count; a resumed
    builder never does. A fix round that ended ok with the head unchanged: alert once, no merge,
-   at most one more fix round for that reviewed head; after two, alert and wait for the
-   coordinator.
+   one more fix round. **At most two fix rounds per PR** (W7; a resume is part of its round, a
+   cancelled round does not count): when the review still says fix first after them, alert once
+   and wait for the coordinator.
 5. Ready to merge when: the review says merge (or its fix round counted as above), no job on
    the branch is queued, running or parked, PR CI green,
    integration CI green and finished, and the branch **contains the integration branch or
@@ -203,7 +216,9 @@ One pass per minute, for each open PR into the integration branch by the build's
    per PR head (a resume is part of the same one); then alert once and wait for the
    coordinator.
 7. Integration CI red: no merges; alert. The coordinator decides revert or fix forward
-   (decisions 2026-11-24).
+   (decisions 2026-11-24). **Fix forward:** the coordinator writes the PR number into
+   `<runtime>/fix-forward`; that one PR may merge while integration CI is red (all its other
+   rules still apply), and the file is removed after the merge.
 Every action is an event. After a merge, every ticket the PR names is closed (a batch closes
 all of them).
 
@@ -279,6 +294,7 @@ tests). The run folder defaults to `<config dir>/stax/runs/<project>/`.
 | `guard.quiet_hours` | `"HH:MM-HH:MM"` (`null`) |
 | `idle_interval_min` | report schedules when idle (`60`) |
 | `risky_paths` | path prefixes that force "contains the integration branch" (`[]`) |
+| `ticket_id_pattern` | regular expression for a ticket id (`[A-Z][A-Z0-9]+-\d+\|T\d+`) |
 | `full_local_check` | `idle`, `never` or `always` (`idle`) |
 | `cleanup.commands` | list of `command` and `path` and `max_gb` (`[]`) |
 | `cleanup.keep_days` | job outputs (`30`) |
