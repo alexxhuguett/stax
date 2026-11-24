@@ -18,8 +18,8 @@ skeleton for any other. A verb not in this file stops and reports; it is never i
 ## Scripts
 All in this folder, Node built-ins only, JSON on stdout, one line on stderr and exit 1
 on failure, exit 2 on bad usage. Tests: `tests/github-issues/`, against a fake `gh` (and a fake `git` for `merge`).
-- `tickets-gh.mjs`: every ticket verb, the code-host `merge`, the connection test and
-  the label setup.
+- `tickets-gh.mjs`: every ticket verb, the connection test and the label setup (and an
+  earlier fast-forward `merge`, no longer the `merge` mapping; see Code host).
   Run it as `node "${CLAUDE_PLUGIN_ROOT}/adapters/github-issues/tickets-gh.mjs" <verb>
   --repo <owner/repo> --trust <login> ...` (header of the file lists every verb).
 - `ci-status.mjs`: the `CI status` verb.
@@ -181,38 +181,43 @@ settings (`docs.location`); with the default `repo` they are plain file operatio
 | `add decision` | append the entry to `<docs.decisions>`, newest at the bottom; missing file fails |
 
 ## Code host
-`gh` is the code host for a GitHub tracker too. `<space>` is `tracker.space`.
+`gh` is the code host for a GitHub tracker too. `<space>` is `tracker.space`. Every value
+is typed literally (no shell variables), so the command hooks can read the call.
 
 | Verb | Mapping |
 |---|---|
-| `open PR` | `git ls-remote --exit-code --heads origin <branch>` (exit 2 means not pushed: fail); refuse a base equal to `branches.production` outside `/ax:ship`; then `gh pr create --repo <space> --head <branch> --base <base> --title <title> --body-file -` with the summary on stdin. Prints the PR URL. |
+| `open PR` | `git ls-remote --exit-code --heads origin <branch>` (exit 2 means not pushed: fail); refuse a base equal to `branches.production` outside `/ax:ship`; then `gh pr create --repo <space> --head <branch> --base <base> --title <title> --body <summary>`, adding `--draft` when `draft` is `true`. The summary is passed as a quoted here-document (`--body "$(cat <<'EOF' ... EOF)"`), the one substitution the hooks accept. Prints the PR URL. Always name `--base`: without it `gh` uses the repository's default branch, and the always-stop hook asks. |
+| `mark PR ready` | `gh pr ready <branch> --repo <space>` from the worker's own branch (or `gh pr ready <number> --repo <space>` when the job record names that PR); then `gh pr view <number or branch> --repo <space> --json url,isDraft,baseRefName`, which must show `isDraft: false` and a base that is not `branches.production` outside `/ax:ship`. Already ready: nothing to do, success. |
 | `CI status` | `node ci-status.mjs --repo <space> <PR or branch>`, or `--commit <sha>`. Uses `gh pr checks --json name,bucket` (exit 8 means pending) or `gh api repos/<space>/commits/<sha>/check-runs`. Returns `pending`, `pass`, `fail` or `none` plus failing names; an unreachable host fails, never `none`. |
-| `merge` | `tickets-gh.mjs merge <id> <commit> --target <branch> --repo <space> --trust <login>`, run from a checkout of the project. Steps: `get` (a child in `verifying`); `gh api repos/<space>/git/ref/heads/<target>` for the head `H` (already `<commit>`: done); `git remote get-url origin` must be `<space>`; `git cat-file -e` for both commits; `git merge-base --is-ancestor H <commit>` (exit 1: not rebased on the latest target); `git push origin <commit>:refs/heads/<target>`, never forced; re-read the head, which must equal `<commit>`. A refused push is reported as "target moved" when the head changed, else "the host refused a direct push". Output: `id`, `target`, `commit`, `previous`. |
+| `merge` | `gh pr view <PR> --repo <space> --json number,state,isDraft,baseRefName,headRefOid,mergeable`: fail on a draft, a PR that is not `OPEN`, a base other than the target, a `headRefOid` other than the given head, or `mergeable: CONFLICTING`. Then `gh pr merge <PR> --repo <space> --merge --match-head-commit <head> --delete-branch` (the host's merge commit, refused by GitHub if the head moved). Then `gh pr view <PR> --repo <space> --json state,mergeCommit` must show `MERGED`; the output is `mergeCommit.oid`. Never `--squash`, `--rebase`, `--admin` or `--auto`. |
 
-`merge` (decisions W8 and P5): the coordinator has already rebased the verified commit
-onto the target's head in a detached scratch worktree and re-run the checks there
-(internal skill `merge-ticket`); `merge` only fast-forwards the target to that exact
-commit. It never rebases, merges, pushes or force-pushes the worker's branch, never makes
-a merge commit and never uses `gh pr merge`.
+`merge` (`verbs.md`, Code host; decision 2026-11-24, "Field run 1 debrief", which revises
+W8): the caller (the autopilot, or the coordinator through `merge-ticket`) has already
+decided the PR may merge: review says merge, PR CI green on the head, integration CI green,
+and the branch contains the integration branch or shares no files with what is new on it
+(no catch-up and no re-check then), unless a path in `runtime.risky_paths` is touched.
+`merge` itself only pins the head and asks GitHub for a merge commit.
 - **Accepted grammar**, every input:
-  - `<ticket id>`: an issue number, `[1-9][0-9]{0,9}`;
-  - `<commit>`: exactly 40 lowercase hex characters;
-  - `--target <branch>`: at most 200 characters, path segments of `[A-Za-z0-9._-]`
-    starting with a letter, digit or `_`, no `..`, not ending in `.lock`;
+  - `<PR>`: a PR number, `[1-9][0-9]{0,9}`, or `https://github.com/<space>/pull/<number>`;
+  - `<head>`: exactly 40 lowercase hex characters;
+  - target: a branch name (at most 200 characters, path segments of `[A-Za-z0-9._-]`
+    starting with a letter, digit or `_`, no `..`, not ending in `.lock`);
   - `--repo <owner/repo>`: an owner of 1 to 39 `[A-Za-z0-9-]` starting with a letter or
-    digit, `/`, a name of 1 to 100 `[A-Za-z0-9._-]`;
-  - `--trust <logins>`: 1 to 10 GitHub logins separated by commas, no spaces; a login
-    is 1 to 39 letters, digits or inner hyphens, optionally followed by `[bot]`;
-  - each option exactly once, and nothing else.
+    digit, `/`, a name of 1 to 100 `[A-Za-z0-9._-]`.
 
-  Any other input (a short SHA, a branch or PR in place of the commit, an extra argument, an
-  unknown or repeated option) exits 2 with one line,
-  `usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>`,
-  before any `gh` or `git` call.
-- **Targets that require pull requests** (branch protection): not supported yet. The
-  push is refused, `merge` fails with "the host refused a direct push", and the
-  coordinator stops and reports. A project that wants no PRs at all on GitHub needs the
-  proposed `code_host` setting (`verbs.md`, Code host).
+  Any other input (a short SHA, a branch in place of the head, a ticket id in place of the
+  PR, an extra argument) stops with one line naming the grammar, before any `gh` call.
+- **Who runs it:** the autopilot merges from its own script, which the command hooks never
+  see. A coordinator's manual merge runs `gh pr merge` in its session, where the
+  always-stop hook asks the owner first, by design.
+- **Branch protection** that requires reviews or checks is fine: GitHub refuses the merge
+  until they pass, and `merge` fails with GitHub's message. A protection rule that allows
+  only squash or rebase merges makes `merge` fail; allow merge commits on the integration
+  branch.
+- **Earlier mapping, no longer used:** `tickets-gh.mjs merge <id> <commit> --target ...`
+  fast-forwarded the target to a commit the coordinator had rebased (the W8 model before
+  2026-11-24). The script still exists and is tested, but no skill may call it for
+  `merge`: it rebases work and makes no merge commit.
 - The production branch is the caller's guard: `merge` is called with it only inside
   `/ax:ship`, after the owner's approval.
 

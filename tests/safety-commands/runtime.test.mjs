@@ -63,8 +63,16 @@ after(() => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function run(hook, stdin) {
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
+// The hooks' environment: the test's config dir, and no runtime job of the session that
+// runs the tests (a job record there would change which branch is the agent's own).
+function hookEnv(extra = {}) {
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: configDir, ...extra };
+  for (const k of ['STAX_JOB', 'STAX_RUNTIME_DIR']) if (!Object.hasOwn(extra, k)) delete env[k];
+  return env;
+}
+
+function run(hook, stdin, extraEnv) {
+  const env = hookEnv(extraEnv);
   const start = process.hrtime.bigint();
   const r = spawnSync(process.execPath, [HOOKS[hook]], { input: stdin, encoding: 'utf8', env });
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
@@ -104,6 +112,22 @@ describe('hooks as processes', () => {
     assert.equal(r.stdout, '');
   });
 
+  test('always-stop: a batch job opens and readies its draft PR from its job record, under a second of CPU', () => {
+    const rt = path.join(root, 'rt');
+    fs.mkdirSync(path.join(rt, 'jobs'), { recursive: true });
+    fs.writeFileSync(path.join(rt, 'jobs', 'batch-acme-11.json'), JSON.stringify({ id: 'batch-acme-11', kind: 'batch', branch: BRANCH, pr: 7 }));
+    const env = hookEnv({ STAX_JOB: 'batch-acme-11', STAX_RUNTIME_DIR: rt });
+    for (const command of ['gh pr create --draft --base dev --title "ACME-11: Orders" --body "Tickets: ACME-11"', 'gh pr ready 7']) {
+      const r = spawnSync(process.execPath, ['--import', CPU_PRELOAD, HOOKS['always-stop']], { input: payload(command), encoding: 'utf8', env, timeout: HANG_MS });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '', `expected no decision (allow) for ${command}, got ${r.stdout}`);
+      const cpuMs = Number(/CPU_US=(\d+)/.exec(r.stderr)[1]) / 1000;
+      assert.ok(cpuMs < LIMIT_MS, `always-stop used ${cpuMs.toFixed(0)} ms of CPU; the limit is ${LIMIT_MS} ms`);
+    }
+    const merge = run('always-stop', payload('gh pr merge 7 --merge'), { STAX_JOB: 'batch-acme-11', STAX_RUNTIME_DIR: rt });
+    assert.equal(JSON.parse(merge.stdout).hookSpecificOutput.permissionDecision, 'ask');
+  });
+
   for (const hook of Object.keys(HOOKS)) {
     test(`${hook}: stdin that is not JSON blocks (crash fails closed)`, () => {
       const r = run(hook, 'this is not json');
@@ -118,7 +142,7 @@ describe('hooks as processes', () => {
     });
 
     test(`${hook}: a typical payload uses well under a second of CPU, and never hangs`, () => {
-      const env = { ...process.env, CLAUDE_CONFIG_DIR: configDir };
+      const env = hookEnv();
       const input = payload(`git fetch origin && git rebase origin/dev && git push --force-with-lease origin ${BRANCH}`);
       const start = process.hrtime.bigint();
       const r = spawnSync(process.execPath, ['--import', CPU_PRELOAD, HOOKS[hook]], { input, encoding: 'utf8', env, timeout: HANG_MS });
@@ -142,7 +166,7 @@ describe('hooks as processes', () => {
   test('handle() itself, with real git, uses a small fraction of a second of CPU and few git calls', () => {
     const real = defaultDeps();
     let gitCalls = 0;
-    const deps = { ...real, env: { ...process.env, CLAUDE_CONFIG_DIR: configDir }, git: (...a) => { gitCalls += 1; return real.git(...a); } };
+    const deps = { ...real, env: hookEnv(), git: (...a) => { gitCalls += 1; return real.git(...a); } };
     const p = JSON.parse(payload(`git add -A && git commit -m "x" && git push -u origin ${BRANCH} && gh pr view 1`));
     for (const [name, handle] of [['always-stop', alwaysStop], ['repo-limits', repoLimits]]) {
       gitCalls = 0;

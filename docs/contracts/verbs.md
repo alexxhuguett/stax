@@ -4,7 +4,8 @@
 Each adapter maps every verb to its backend (MCP tools, CLI, scripts) and says how it
 emulates what the backend lacks. A verb with no mapping stops and reports; it is never
 improvised. **Implements:** P5 (verbs, adapters), W3 (claims, leases, staleness, milestones), W7
-(attach evidence), W8 (merge), W10 (single writer, one write and re-read).
+(attach evidence), W8 (merge, as revised by decision 2026-11-24 "Field run 1 debrief"), W10
+(single writer, one write and re-read).
 
 ## Common rules
 - Every verb either returns its output or **fails loudly**: a non-zero result with a
@@ -110,44 +111,63 @@ Notes:
   ```
 
 ## Code host
-`gh` first; a project without a code host uses local git ("local merge").
+`gh` first; a project without a code host uses local git ("local merge", no PRs).
 
 | Verb | Inputs | Output | Fails when |
 |---|---|---|---|
-| `open PR` | branch, base (default: integration branch), title, body (≤15-line summary) | PR URL or number | branch not pushed; base is the production branch outside `/ax:ship` |
+| `open PR` | branch, base (default: integration branch), title, body (≤15-line summary), draft (`true` or `false`, default `false`) | PR URL or number | branch not pushed; base is the production branch outside `/ax:ship`; draft asked of a host that has no drafts and no emulation in its adapter |
+| `mark PR ready` | PR (number or URL), or the branch | PR URL or number, now ready for review | PR not found; its base is the production branch outside `/ax:ship`; host unreachable |
 | `CI status` | branch, commit or PR | `pending`, `pass`, `fail` or `none`, plus failing check names | host unreachable |
-| `merge` | ticket id; commit: the full 40-hex SHA of the verified commit, already rebased onto the target's head; target (default: integration branch) | the target's new head, equal to the given commit | input outside the grammar below (usage error, nothing done); ticket not `verifying` or a parent; the target's head is not an ancestor of the commit (not rebased on the latest target); the target moved during the merge; the host refuses the update; the commit is not in the local clone; target is the production branch outside `/ax:ship` |
+| `merge` | PR (number or URL; with no code host, the branch); head: the full 40-hex SHA of the reviewed head commit; target (default: integration branch) | the merge commit on the target (full SHA) | input outside the grammar below (usage error, nothing done); the PR is a draft, closed or already merged; its base is not the target; its head is not the given commit (new commits since the review); the host reports a conflict or refuses the merge; target is the production branch outside `/ax:ship` |
 
 Notes:
-- **What `merge` is** (W8, P5): the last step of the coordinator's merge, not the whole
-  of it. Before calling it, the coordinator has rebased the verified commit onto the
-  target's current head in a detached scratch worktree and re-run the checks there (the
-  merge procedure, internal skill `merge-ticket`). `merge` then moves the target to
-  exactly that commit as a **fast-forward**: a plain, never forced, update of the target
-  branch. It never rebases, merges, commits to, pushes or force-pushes the worker's
-  branch, never makes a merge commit and never resolves a conflict. A conflict or a
-  failing check is found before `merge`, in the scratch worktree, and goes back to the
-  worker (W8).
-- **Accepted input grammar** (W9): `merge <ticket id> <commit>` plus the target, where
-  `<commit>` is exactly 40 lowercase hex characters (`[0-9a-f]{40}`) and `<ticket id>` is
-  the backend's id format. Any other input (a short SHA, a branch or PR name in place of
-  the commit, a missing or extra argument) is refused with a one-line usage message and
-  no call to the host.
-- **Not a fast-forward:** the adapter checks that the target's head is an ancestor of the
-  commit before updating it, and that the target still points at the new commit after.
-  If the target moved in between, the coordinator syncs it and rebases again; the target
-  is never overwritten.
-- **Hosts that require pull requests:** where the target refuses direct updates, an
-  adapter may merge a PR whose head is exactly the commit (from a branch the
-  coordinator owns, never the worker's), checking the head commit at merge time; the
-  output is then the commit the host records on the target. An adapter without that path
-  fails with "the host refused a direct push" and the coordinator stops and reports.
-  Whether a project on a code host uses PRs at all is meant to be a project setting: a
-  `code_host` key is proposed for `config.md` (`github` or `none`, "none" meaning local
-  merge and no PRs even when the repo is on a host) and is not in that contract yet.
-- Merges go one at a time, through the coordinator (W8).
+- **What `open PR` with `draft: true` is for** (decision 2026-11-24, "Small related
+  tickets are built and verified as a batch"): a batch PR stays a draft while its worker
+  adds tickets, so CI skips it and nobody reviews half a batch; the worker then calls
+  `mark PR ready` once, which starts the one CI run and the review. A single-ticket PR is
+  opened ready (`draft: false`). The autopilot skips drafts (`runtime.md`, Autopilot).
+- **Who calls them:** a worker opens its own PR and marks it ready from its own ticket
+  branch (or its job's batch branch) into the integration branch; the always-stop hook
+  lets exactly that through without asking, so a headless worker never stalls on it
+  (`hooks/safety-commands/README.md`, "A worker's own PR"). `mark PR ready` on a PR that
+  is already ready succeeds and changes nothing.
+- **What `merge` is** (decision 2026-11-24, "Field run 1 debrief: merging, the push gate
+  and batches", which revises W8): the **code host's merge commit** of a reviewed PR into
+  the target, pinned to the reviewed head, then the PR's branch is deleted. Never a squash
+  or rebase merge (a revert needs one merge commit to take back), never a fast-forward
+  push, never a force-push. With no code host it is a `--no-ff` merge of the branch into
+  the target in the main checkout, pushed without force when there is a remote.
+- **The caller decides when, `merge` does not re-check** (the autopilot, or the
+  coordinator through the internal skill `merge-ticket`). Before calling it:
+  - the latest review says merge (or its fix round ended ok after it), PR CI is green on
+    the exact head, and integration CI is green and finished (CI is the full gate);
+  - the branch **contains the integration branch, or shares no files with what is new on
+    it** since they parted. With no overlap the PR merges as it is, with **no catch-up and
+    no re-check**;
+  - **unless a risky path is touched:** when the branch or the new integration commits
+    touch a path in `runtime.risky_paths` (CI config, migrations, the storage layer, set
+    per project), the branch must contain the integration branch and pass CI on that
+    first.
+  A branch that must catch up (overlap, a conflict, or a risky path) gets a catch-up job:
+  **merge the integration branch in, never rebase**, targeted checks, push without force.
+  Its review stays valid for its commits; CI runs again on the new head.
+- **Accepted input grammar** (W9): `merge <PR> <head>` plus the target, where `<PR>` is a
+  PR number (`[1-9][0-9]{0,9}`) or the host's URL of one (a branch name with no code
+  host), and `<head>` is exactly 40 lowercase hex characters (`[0-9a-f]{40}`). Any other
+  input (a short SHA, a branch in place of the head, a ticket id in place of the PR, a
+  missing or extra argument) is refused with a one-line usage message and no call to the
+  host.
+- **One merge at a time;** a second may follow while integration CI runs only when the
+  two share no files. After every merge the caller watches integration CI; when it goes
+  red, merging stops and the coordinator reverts the breaking merge or fixes forward
+  (decision 2026-11-24, "When `dev` goes red: revert or fix forward"; `run-log.md`
+  records which).
+- **Tickets close after the merge, not in it.** `merge` changes no ticket. Once
+  integration CI passes on the merge commit, every ticket the PR names (a batch names
+  several) is closed with `set state` or `close`.
 - `merge` into the production branch only happens inside `/ax:ship`, after the owner's
-  explicit approval; the always-stop hook asks for it anyway.
+  explicit approval; the always-stop hook asks for `gh pr merge` from an agent in every
+  case (the autopilot merges from a script, which hooks never see).
 
 ## Example
 The calls for one ticket, in order (plain-files adapter, `ACME-12`). The coordinator
@@ -161,7 +181,15 @@ claim ACME-12 t/ACME-12-search-box          -> lease_until 2026-11-10T10:05Z
 # worker on t/ACME-12-search-box
 heartbeat ACME-12 t/ACME-12-search-box      -> lease_until 2026-11-10T10:20Z
 log milestone ACME-12 built "pushed 3f2a9c1" t/ACME-12-search-box
-open PR t/ACME-12-search-box dev "ACME-12: Search box on the orders page" <summary>
+open PR t/ACME-12-search-box dev "ACME-12: Search box on the orders page" <summary> draft false
 link PR ACME-12 https://github.com/example-org/example-app/pull/34 t/ACME-12-search-box
 set state ACME-12 verifying t/ACME-12-search-box
+# autopilot, after a review that says merge, PR CI and integration CI green, no overlap
+merge 34 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a dev   -> merge commit a71be04f...
+```
+A batch opens its PR as a draft after the first commit and marks it ready once, at the
+end:
+```text
+open PR t/ACME-11-orders dev "ACME-11, ACME-12: Orders page" <summary> draft true
+mark PR ready 35
 ```

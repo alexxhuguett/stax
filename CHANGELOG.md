@@ -7,6 +7,58 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+The second version: a deterministic runtime under every command that launches agent work,
+an autopilot that keeps a build moving while the owner is away, batches, and verification
+that runs the output.
+
+### Added
+- **Runtime** (`scripts/runtime.mjs`, contract `docs/contracts/runtime.md`): job records,
+  a launcher for headless sessions, a capacity gate on current memory pressure, load and
+  disk with limits set per machine, caps per job profile, test slots and lanes with an
+  owner and a lease, an account pool with health checks (jobs park on a usage limit and
+  resume after the reset), budgets, liveness from the process plus its activity, cleanup
+  of merged worktrees and old output, and an event log. Used by `/ax:explore`,
+  `/ax:shape`, `/ax:build` and `/ax:ship`.
+- **Autopilot**, the `/ax:build` flow rules as tested code: review on green CI, fix
+  rounds, catch-ups, merges, one merge at a time. It is the engine of guard mode.
+- **Guard mode** for runs outside working hours, with notifications or with quiet hours
+  (alerts held for the next digest); reporting schedules slow down when nothing runs.
+- **Batches:** small related tickets share one branch, worktree and draft PR, marked
+  ready once for one CI run and one review.
+- **Two kinds of verification:** backend checks (repeat runs of the changed packages,
+  attacks written from the project's rules list) and frontend checks (every "done when"
+  item driven in the real app, side-by-side screenshots against the design, a keyboard
+  pass). The verifier blocks only with evidence from running something.
+- **The owner's review page** for screen changes: fresh side-by-side screenshots and a
+  running local demo, with a verdict per screen; screens merge as taste pending meanwhile.
+- **`/ax:clean`** for a paused or stopped run that will not continue.
+- **Status words** for the owner: Not started, In progress, Built, In review, Done, with
+  marks (taste pending, blocked, dropped, stalled) and where the work waits.
+- Generic verbs: a `draft` input to `open PR`, and `mark PR ready`.
+- Run-log events `revert`, `fix-forward`, `written-off` and `handover`, each with an
+  accepted grammar.
+
+### Changed
+- **Merging:** a ticket branch merges the integration branch in and never rebases; it
+  catches up only on overlapping files, a conflict or a risky path, and otherwise merges
+  with no re-check. The `merge` verb is now the code host's merge commit of a reviewed
+  PR, pinned to its head, instead of a fast-forward to a rebased commit.
+- **CI on the code host is the full gate;** workers run targeted checks before they push,
+  and a full local check runs only when the machine has spare capacity.
+- **When the integration branch goes red,** merging stops and the coordinator reverts the
+  breaking merge, or fixes forward when the break is small, known and in tests or CI only.
+- **No follow-up tickets:** a gap is fixed in the PR or written off in its body, and each
+  parent has a hard cap on its ticket count. `merged-with-follow-up` run-log lines are
+  still read but no longer written.
+- **`/ax:stop`** kills running jobs at once and keeps everything needed to resume;
+  `/ax:stop <ticket>` gives up one ticket and keeps the rest running; `/ax:pause` is the
+  slow exit with a checkpoint.
+- **always-stop** lets a worker open (also as a draft) and mark ready its own ticket PR
+  into the integration branch, so headless workers no longer stall on a question nobody
+  can answer; merging a PR and anything aimed at the production branch still ask.
+- Findings from other people's agents are checked by the coordinator and, once
+  confirmed, built as normal tickets without a per-ticket approval.
+
 ## [0.1.0] - not yet released
 
 The first working version of the `ax` plugin: one owner drives, agents build and verify
