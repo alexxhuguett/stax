@@ -30,7 +30,7 @@ close their tickets.
   `unknown` on a USD cap): queue nothing more for it, and when its job ends, `set state ID
   blocked` (reason `budget: <spent> of <cap>`), log `budget-hit ID <budget> <spent> of
   <cap>` and notify. A job still running over its cap: ask the owner whether to stop it;
-  you never stop a process the runtime started.
+  only on their word, `RTM kill <job id>`.
 - **Per day:** queue no new build; log and notify once per day.
 - A budget report that fails (exit 2) stops new builds too, with its message: an
   unreadable budget is not "under".
@@ -76,8 +76,8 @@ build waiting on CI or review.
 ## The owner pauses mid-run
 
 The pause command writes `paused -`. Your next pass sees it (SKILL.md "Each pass" step 1):
-`LOOPS stop-autopilot` and `RTM pause`, so nothing launches or merges; running jobs reach
-their own end and push. A ticket left `paused` is never moved by this skill; it continues
+`RTM pause`, so nothing launches and the autopilot only alerts (no merges); running jobs
+reach their own end and push. A ticket left `paused` is never moved by this skill; it continues
 only through `/ax:resume`. After `resumed`, "Each pass" step 2 unpauses the runtime. <!-- cc -->
 
 ## The digest

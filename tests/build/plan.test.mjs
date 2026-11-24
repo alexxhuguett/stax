@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide, conflictRounds } from '../../skills/build/scripts/plan.mjs';
+import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide, conflictRounds, readHeartbeats, withRuntimeHeartbeats, maxJobsFromConfig } from '../../skills/build/scripts/plan.mjs';
 
 const slots = (list, o) => rawSlots(readJson(JSON.stringify(list), 'test'), o);
 
@@ -358,4 +358,31 @@ test('--batch on the command line: exit 0 or 1, and its usage rules', () => {
     const r = run(['slots', '--parent', 'P', '--from', json, ...bad]);
     assert.equal(r.status, 2, bad.join(' '));
   }
+});
+
+test('a runtime heartbeat makes a claimed ticket running; the later of the two counts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-plan-hb-'));
+  const hb = path.join(dir, 'heartbeats.jsonl');
+  fs.writeFileSync(hb, '{"t":"2026-11-11T11:20:00.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:57:30.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:00:00.000Z","ticket":"B","job":"build-b"}\n');
+  const beats = readHeartbeats(hb);
+  assert.equal(beats.get('A'), '2026-11-11T11:57:30Z');
+  const tickets = readJson(JSON.stringify([
+    { id: 'P', title: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', owns: ['a/'] }),
+    T({ id: 'B', state: 'in progress', claimed_by: 't/B-b', heartbeat_at: '2026-11-11T11:55Z', owns: ['b/'] }),
+  ]), 'test');
+  const r = rawSlots(withRuntimeHeartbeats(tickets, beats), { parent: 'P', limit: 4, nowMs: NOW });
+  assert.deepEqual(r.running, ['A', 'B'], 'B keeps its own, later heartbeat');
+  assert.deepEqual(readHeartbeats(path.join(dir, 'none.jsonl')), new Map());
+  fs.writeFileSync(hb, 'oops\n');
+  assert.throws(() => readHeartbeats(hb), /heartbeats\.jsonl:1: not a JSON line/);
+});
+
+test('the slot limit from settings is runtime.max_jobs, never parallel_limit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-plan-cfg-'));
+  const cfg = path.join(dir, 'config.yml');
+  fs.writeFileSync(cfg, 'version: 1\nparallel_limit: 9\nruntime:\n  max_jobs: 2\n');
+  assert.equal(maxJobsFromConfig(cfg), 2);
+  fs.writeFileSync(cfg, 'version: 1\nparallel_limit: 9\n');
+  assert.equal(maxJobsFromConfig(cfg), 4, 'the runtime default');
 });

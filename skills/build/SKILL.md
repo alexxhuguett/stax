@@ -41,7 +41,8 @@ not start. Each breaks the run's independence or safety; a step that needs one a
   `--config SETTINGS` when set), `PS` is `node "${CLAUDE_PLUGIN_ROOT}/scripts/parallel-safety.mjs"`,
   `BUDGET` is `node "${CLAUDE_PLUGIN_ROOT}/scripts/budget.mjs"`; type the commands, not the words.
 <!-- cc:end -->
-- `SLOTS` is `PLAN slots --parent PARENT --limit LIMIT --run-log RUN/run-log.md` plus
+- `SLOTS` is `PLAN slots --parent PARENT --limit LIMIT --run-log RUN/run-log.md
+  --heartbeats RUN/runtime/heartbeats.jsonl` (a live runtime job counts as a heartbeat) plus
   `--tickets <absolute tickets folder>` (plain files) or `--from -` with the children as
   JSON, `heartbeat_at` included; each run reads the tickets afresh.
 
@@ -89,8 +90,8 @@ guard mode, idle, digest).
 ## Each pass
 
 1. **Pause guard, then reread.** `PLAN run --run-log RUN/run-log.md` not `run: active`:
-   queue, claim and close nothing, run `LOOPS stop-autopilot` and `RTM pause` so nothing
-   merges or launches behind a pause, say so and end the loop (step 9). Otherwise read the
+   queue, claim and close nothing, run `RTM pause` (the autopilot then only alerts) so
+   nothing merges or launches behind a pause, say so and end the loop (step 9). Otherwise read the
    run log since `run-start`, `get PARENT` and every child, `RTM status`, `LOOPS status`,
    `BUDGET report --config SETTINGS`, then `SLOTS`: slots come only from it, never memory.
 2. **Loops alive.** First pass after a pause (the file `RUN/runtime/pause` exists): `RTM

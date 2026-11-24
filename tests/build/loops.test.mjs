@@ -1,5 +1,6 @@
-// skills/build/scripts/loops.mjs: exactly one runner and one autopilot loop per run folder,
-// liveness from pid plus command line, and the owner inbox under quiet hours.
+// skills/build/scripts/loops.mjs: exactly one runtime runner and one runtime autopilot loop
+// (`runtime.mjs autopilot --loop`) per run folder, liveness from pid plus command line, and
+// the owner inbox under quiet hours.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +42,9 @@ test('the command-line matchers accept only the two loops', () => {
   assert.ok(!isRunner('node /p/scripts/runtime.mjs tick'));
   assert.ok(!isRunner('claude -p'));
   assert.ok(!isRunner(null));
-  assert.ok(isAutopilotLoop('node /p/skills/build/scripts/loops.mjs autopilot-loop --run /r --main /m'));
+  assert.ok(isAutopilotLoop('node /p/scripts/runtime.mjs autopilot --loop --runtime-dir /r'));
+  assert.ok(isAutopilotLoop('node /p/scripts/runtime.mjs autopilot --runtime-dir /r --loop --interval 30'));
+  assert.ok(!isAutopilotLoop('node /p/scripts/runtime.mjs autopilot --runtime-dir /r'), 'one pass is not the loop');
   assert.ok(!isAutopilotLoop('node /p/skills/build/scripts/loops.mjs ensure --run /r'));
 });
 
@@ -57,7 +60,8 @@ test('ensure starts both loops once; a second ensure starts nothing', () => {
   assert.deepEqual(again, ['runner: running, pid 5000', 'autopilot: running, pid 5001']);
   assert.equal(f.spawned.length, 2);
   assert.ok(f.spawned[0].includes('runner') && f.spawned[0].includes(paths(f.run).rt));
-  assert.ok(f.spawned[1].includes('autopilot-loop'));
+  assert.deepEqual(f.spawned[1].slice(2, 6), ['autopilot', '--loop', '--runtime-dir', paths(f.run).rt]);
+  assert.equal(paths(f.run).autopilotPid, path.join(paths(f.run).rt, 'autopilot.pid'), 'the runtime\'s own pid file');
 });
 
 test('a reused pid is not a live loop: the loop is started again', () => {

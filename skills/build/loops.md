@@ -6,15 +6,16 @@ Start step 7 and "Each pass" steps 1 and 2. `LOOPS` and `RTM` are those of SKILL
 
 | Loop | Started by | Does | State |
 |---|---|---|---|
-| runner | `LOOPS ensure` (`RTM runner`) | every 20 s: reaps ended jobs, requeues those that did not end normally with a RESUMING brief, checks capacity, accounts and the schedule, launches the highest-priority job that fits | `RUN/runtime/runner.pid` |
-| autopilot | `LOOPS ensure` (`RTM autopilot` once a minute) | for each open, non-draft PR of the build: green CI and no review: queue a review; review says fix first: queue one fix round; reviewed, green, integration CI green and no overlap: merge (one per pass) and append the PR's tickets to `RUN/runtime/to-close.txt`; behind with overlap, a conflict or a risky path: queue a catch-up; a red PR or red integration CI: an alert | `RUN/loops/autopilot.pid`, log `RUN/loops/autopilot.log` |
-| you | `/loop` | judgment: planning, exceptions, closing tickets, owner messages | the run log and the tickets |
+| runner | `LOOPS ensure` (`RTM runner`) | every 20 s: reaps ended jobs, requeues those that did not end normally with a RESUMING brief, appends `RUN/runtime/heartbeats.jsonl` for running jobs, checks capacity, accounts and the schedule, launches the highest-priority job that fits | `RUN/runtime/runner.pid`, log `RUN/loops/runner.log` |
+| autopilot | `LOOPS ensure` (`RTM autopilot --loop`, a pass a minute) | for each open, non-draft PR of the build: green CI and no review: queue a review with `ax:backend-verifier`, or `ax:frontend-verifier` for files under `runtime.frontend_paths` (both, backend first, when a PR touches both); review says fix first: queue a fix round (at most two); reviewed, green, integration CI green and no overlap: merge (one per pass) and append the PR's tickets to `RUN/runtime/to-close.txt`; behind with overlap, a conflict or a risky path: queue a catch-up; a red PR, red integration CI, a ticket in `blocked.txt`: an alert. While the runtime is paused it only alerts | `RUN/runtime/autopilot.pid`, log `RUN/loops/autopilot.log` |
+| you | the pass loop (SKILL.md, Start step 8) | judgment: planning, exceptions, closing tickets, owner messages | the run log, the tickets, `RTM event` |
 
-Both loops run detached from your session, so they keep going when it ends; any session
-that reads this run folder can take over. Never run a second runner or autopilot by hand
-(`RTM runner`, `RTM autopilot` in a loop of your own): two of either launch or merge the
-same thing twice. `LOOPS ensure` checks the pid **and** its command line, because pids are
-reused.
+Both loops are the runtime's own and run detached from your session, so they keep going
+when it ends; any session that reads this run folder can take over. Never run a second
+runner or autopilot by hand (`RTM runner`, `RTM autopilot --loop`, or `RTM autopilot` in a
+loop of your own): two of either launch or merge the same thing twice. `LOOPS ensure`
+checks the pid **and** its command line, because pids are reused, and each loop refuses to
+start while its pid file names a live one.
 
 ## Before the first `LOOPS ensure`
 
@@ -28,17 +29,21 @@ reused.
 ## The autopilot is the routine; you do not repeat it
 
 - Never queue a review, a fix round or a catch-up for a PR yourself while the autopilot
-  runs: it would queue the same job and two jobs would write one branch. The exceptions
-  are a red PR after its fix round and the red integration branch ([exceptions.md](exceptions.md)).
-- Never merge a PR the autopilot would merge. You merge by hand only a fix-forward PR while
-  the integration branch is red, since the autopilot holds every merge then (the
-  `merge-ticket` skill).
+  runs: it would queue the same job and two jobs would write one branch. The exception is
+  a red PR ([exceptions.md](exceptions.md)): the autopilot only alerts on red CI.
+- Never merge a PR the autopilot would merge, not even a fix-forward PR: you write its
+  number into `RUN/runtime/fix-forward` and the autopilot merges it while integration CI is
+  red ([exceptions.md](exceptions.md)).
+- **Blocked tickets:** while a ticket is `blocked`, its id is a line of
+  `RUN/runtime/blocked.txt`, so the autopilot alerts once and leaves its PR alone instead of
+  reviewing or merging work the owner must decide on. Remove the line when it is unblocked.
 - A draft PR is never touched: a batch stays a draft until its worker marks it ready.
 
 ## Pause and stop
 
-- A pause (`paused -` in the run log): `LOOPS stop-autopilot`, then `RTM pause`. Running
-  jobs finish their current work; nothing new launches or merges.
+- A pause (`paused -` in the run log): `RTM pause`. Running jobs finish their current work;
+  nothing new launches, and the autopilot only alerts (no reviews, fix rounds, catch-ups or
+  merges) until `RTM unpause`.
 - Resume (`resumed` or a new `run-start`): `RTM unpause`, then `LOOPS ensure`.
 - Run end: `LOOPS stop-autopilot` once no job of the run is queued or running. Leave the
-  runner: other commands (`/ax:explore`, `/ax:shape`, `/ax:ship`) queue through it too.
+  runner: other commands (`/ax:explore`, `/ax:shape`, `/ax:ship`) queue through it too. <!-- cc -->

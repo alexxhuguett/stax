@@ -4,19 +4,23 @@
 // folder, so the work goes on when the coordinator session crashes, runs out of context or
 // hands over. The coordinator only reads their state; it never launches agents itself.
 //
+// Both loops are the runtime's own (runtime.md, "Launching" and "Autopilot"): `runtime.mjs
+// runner` and `runtime.mjs autopilot --loop`, each guarding itself with its pid file in the
+// runtime folder (runner.pid, autopilot.pid). This file only starts the missing one, reports
+// them and stops the autopilot at the end of a run.
+//
 // Command line (every command takes --run <run folder>; the runtime's state is <run>/runtime;
 // options may come before or after the command):
 //   node loops.mjs ensure --run <dir> --main <dir> [--config <file>] [--interval <s>]
-//       Starts whichever of the two loops is not running, detached from this session.
-//       Prints "runner: ..." and "autopilot: ..." lines. Exit 0, or 2 on bad usage.
+//       Starts whichever of the two loops is not running, detached from this session, with
+//       output appended to <run>/loops/runner.log and autopilot.log (--interval: seconds
+//       between autopilot passes, default 60). Prints "runner: ..." and "autopilot: ..."
+//       lines. Exit 0, or 2 on bad usage.
 //   node loops.mjs status --run <dir>
 //       The same two lines without starting anything. Exit 0 when both run, else 1.
 //   node loops.mjs stop-autopilot --run <dir>
-//       Stops the autopilot loop this file started (its pid file and command line must
-//       both say so); never another process. Exit 0.
-//   node loops.mjs autopilot-loop --run <dir> --main <dir> [--config <file>] [--interval <s>]
-//       The autopilot loop itself, started by "ensure": one `runtime.mjs autopilot` pass
-//       every <s> seconds (default 60), output appended to <run>/loops/autopilot.log.
+//       Stops the runtime's autopilot loop recorded in <run>/runtime/autopilot.pid, only when
+//       that pid's command line is the loop; never another process. Exit 0.
 //   node loops.mjs inbox --run <dir> [--config <file>] [--ack <n>] [--now <iso>]
 //       Owner alerts the runtime wrote (<run>/runtime/alerts.jsonl) after the last
 //       acknowledged line, one "alert <n> <time> <text>" line each, then
@@ -24,7 +28,7 @@
 //       --ack <n> marks lines up to <n> as handled. Exit 0, or 2 on bad input.
 //
 // Liveness is a pid plus its command line, never a pid alone (pids are reused): the runner
-// must be `... runtime.mjs runner ...`, the autopilot loop `... loops.mjs autopilot-loop ...`.
+// must be `... runtime.mjs runner ...`, the autopilot loop `... runtime.mjs autopilot --loop ...`.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,7 +50,7 @@ export function paths(run) {
     rt,
     loops,
     runnerPid: path.join(rt, 'runner.pid'),
-    autopilotPid: path.join(loops, 'autopilot.pid'),
+    autopilotPid: path.join(rt, 'autopilot.pid'),
     runnerLog: path.join(loops, 'runner.log'),
     autopilotLog: path.join(loops, 'autopilot.log'),
     alerts: path.join(rt, 'alerts.jsonl'),
@@ -62,8 +66,8 @@ const readPid = (file) => {
 
 /** True when `cmd` (a process command line) is the runtime's runner loop. */
 export const isRunner = (cmd) => /runtime\.mjs(\s.*)?\srunner(\s|$)/.test(cmd ?? '');
-/** True when `cmd` is this file's autopilot loop. */
-export const isAutopilotLoop = (cmd) => /loops\.mjs(\s.*)?\sautopilot-loop(\s|$)/.test(cmd ?? '');
+/** True when `cmd` is the runtime's autopilot loop (a single pass is not a loop). */
+export const isAutopilotLoop = (cmd) => /runtime\.mjs(\s.*)?\sautopilot(\s.*)?\s--loop(\s|$)/.test(cmd ?? '');
 
 /** The state of both loops: { runner: pid|null, autopilot: pid|null } (null = not running). */
 export function loopState(run, deps) {
@@ -93,8 +97,10 @@ export function ensure(o, deps) {
   }
   if (s.autopilot) out.push(`autopilot: running, pid ${s.autopilot}`);
   else {
-    const args = [HERE, 'autopilot-loop', '--run', o.run, '--main', o.main, ...common(o), ...(o.interval ? ['--interval', String(o.interval)] : [])];
+    const args = [RUNTIME, 'autopilot', '--loop', '--runtime-dir', p.rt, ...common(o), ...(o.interval ? ['--interval', String(o.interval)] : [])];
     const pid = deps.spawnDetached(process.execPath, args, { cwd: o.main, log: p.autopilotLog });
+    // The loop writes the same pid itself when it starts; written now too, so an ensure
+    // right after this one sees it running.
     fs.writeFileSync(p.autopilotPid, `${pid}\n`);
     out.push(`autopilot: started, pid ${pid}`);
   }
@@ -176,7 +182,7 @@ function parse(argv) {
     o[a.slice(2)] = v;
   }
   if (!o.run || !path.isAbsolute(o.run)) throw new UsageError('--run <absolute run folder> is required');
-  if (['ensure', 'autopilot-loop'].includes(o.cmd) && (!o.main || !path.isAbsolute(o.main))) throw new UsageError(`${o.cmd} needs --main <absolute main checkout>`);
+  if (o.cmd === 'ensure' && (!o.main || !path.isAbsolute(o.main))) throw new UsageError(`${o.cmd} needs --main <absolute main checkout>`);
   if (o.interval !== null && !/^[1-9][0-9]*$/.test(o.interval)) throw new UsageError('--interval must be a whole number of seconds');
   if (o.ack !== null && !/^[0-9]+$/.test(o.ack)) throw new UsageError('--ack must be a line number');
   if (o.now !== null && Number.isNaN(Date.parse(o.now))) throw new UsageError('--now must be an ISO time');
@@ -203,21 +209,6 @@ export function realDeps() {
       return child.pid;
     },
   };
-}
-
-function autopilotLoop(o) {
-  const p = paths(o.run);
-  fs.mkdirSync(p.loops, { recursive: true });
-  fs.writeFileSync(p.autopilotPid, `${process.pid}\n`);
-  const pass = () => {
-    // A pid file that no longer names this process means it was stopped or replaced.
-    if (readPid(p.autopilotPid) !== process.pid) process.exit(0);
-    const r = spawnSync(process.execPath, [RUNTIME, 'autopilot', '--runtime-dir', p.rt, ...common(o)], { cwd: o.main, encoding: 'utf8', timeout: 10 * 60000 });
-    const text = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
-    if (text && text !== 'nothing to do') process.stdout.write(`${new Date().toISOString()} ${text.replace(/\n/g, `\n${new Date().toISOString()} `)}\n`);
-  };
-  pass();
-  setInterval(pass, Number(o.interval ?? 60) * 1000);
 }
 
 export function main(argv, { stdout = process.stdout, stderr = process.stderr, deps = realDeps(), readFile = (f) => fs.readFileSync(f, 'utf8') } = {}) {
@@ -249,11 +240,8 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, d
         stdout.write(pol.send ? 'owner messages: send\n' : `owner messages: hold (quiet hours ${pol.window})\n`);
         return 0;
       }
-      case 'autopilot-loop':
-        autopilotLoop(o);
-        return -1;
       default:
-        throw new UsageError(`unknown command "${String(o.cmd ?? '').slice(0, 40)}"; use ensure, status, stop-autopilot, inbox or autopilot-loop`);
+        throw new UsageError(`unknown command "${String(o.cmd ?? '').slice(0, 40)}"; use ensure, status, stop-autopilot or inbox`);
     }
   } catch (e) {
     // Bad usage, unreadable settings or a malformed alert line: one line saying which.
@@ -263,6 +251,5 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, d
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(HERE)) {
-  const code = main(process.argv.slice(2));
-  if (code !== -1) process.exitCode = code;
+  process.exitCode = main(process.argv.slice(2));
 }

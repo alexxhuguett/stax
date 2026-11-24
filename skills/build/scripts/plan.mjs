@@ -8,8 +8,13 @@
 //       Exit 0 and "args: ok <id>" when it is exactly one ticket id; otherwise one
 //       usage line on stderr and exit 2. Nothing else is read or changed.
 //   node plan.mjs slots --parent <id> (--tickets <folder> | --from <file|->)
-//                       [--limit <n> | --config <settings.yml>] [--now <ts>] [--json]
-//       Which children of <parent> may start now. Prints running, claimed-not-running,
+//                       [--limit <n> | --config <settings.yml>] [--heartbeats <file>] [--now <ts>] [--json]
+//       Which children of <parent> may start now. The limit is the jobs the runtime runs at
+//       once: --limit, else runtime.max_jobs from --config, else 4 (parallel_limit is the
+//       planning width parallel-safety checks a wave against, not this cap).
+//       --heartbeats: the runtime's heartbeats.jsonl (runtime.md, "Heartbeats"); a ticket's
+//       latest line counts as a heartbeat, so a ticket a live runtime job works on is
+//       running even when nothing wrote heartbeat_at on the ticket. Prints running, claimed-not-running,
 //       free slots and the ids to start, in order. Exit 0 ok, 2 bad usage or input.
 //       --run-log <file>: also reads the run state (below); unless it is "active",
 //       nothing starts and a "run:" line says why (the pause guard).
@@ -78,9 +83,10 @@ import {
   notReadyReason,
   ownsOverlaps,
   compareIds,
-  limitFromConfig,
   InputError,
 } from '../../../scripts/parallel-safety.mjs';
+import { parseYaml } from '../../../scripts/lib/yaml.mjs';
+import { runtimeSettings } from '../../../scripts/lib/runtime/config.mjs';
 
 export const ARG_RE = /^[A-Za-z0-9_-]+$/;
 export const FRESH_MIN = 10;
@@ -138,6 +144,54 @@ export function readFolder(dir) {
     const t = withHeartbeat(data, where);
     if (t.id !== f.slice(0, -3)) throw new InputError(`${where}: id "${t.id}" does not match the file name`);
     return t;
+  });
+}
+
+/** `runtime.max_jobs` from a project settings file (the runtime's default when unset). */
+export function maxJobsFromConfig(file) {
+  let data;
+  try {
+    data = parseYaml(fs.readFileSync(file, 'utf8')) ?? {};
+  } catch (e) {
+    throw new InputError(`${file}: ${e.message}`);
+  }
+  try {
+    return runtimeSettings(Object.hasOwn(data, 'runtime') ? data.runtime : null).max_jobs;
+  } catch (e) {
+    throw new InputError(`${file}: runtime: ${e.message}`);
+  }
+}
+
+/**
+ * The runtime's heartbeats.jsonl: Map of ticket id to its latest line's time, as a UTC
+ * timestamp (YYYY-MM-DDTHH:MM:SSZ). A missing file is no heartbeats; a malformed line
+ * fails loudly, so a broken file never reads as "nothing runs".
+ */
+export function readHeartbeats(file) {
+  const out = new Map();
+  if (!fs.existsSync(file)) return out;
+  fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+    if (line.trim() === '') return;
+    let h;
+    try {
+      h = JSON.parse(line);
+    } catch {
+      throw new InputError(`${file}:${i + 1}: not a JSON line`);
+    }
+    const ms = typeof h?.t === 'string' ? Date.parse(h.t) : NaN;
+    if (typeof h?.ticket !== 'string' || Number.isNaN(ms)) throw new InputError(`${file}:${i + 1}: expected {"t", "ticket", "job"}`);
+    if (!out.has(h.ticket) || out.get(h.ticket) < ms) out.set(h.ticket, ms);
+  });
+  return new Map([...out].map(([k, ms]) => [k, new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')]));
+}
+
+/** Each ticket's heartbeat_at becomes the later of its own and the runtime's. */
+export function withRuntimeHeartbeats(tickets, beats) {
+  return tickets.map((t) => {
+    const b = beats.get(t.id);
+    if (!b) return t;
+    const own = parseTs(t.heartbeat_at);
+    return own !== null && own >= parseTs(b) ? t : { ...t, heartbeat_at: b };
   });
 }
 
@@ -373,7 +427,7 @@ export function readRunLog(file) {
 class UsageError extends Error {}
 
 function parseSlotArgs(argv) {
-  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false, runLog: null, forId: null, batch: null };
+  const o = { parent: null, tickets: null, from: null, limit: null, config: null, now: null, json: false, runLog: null, forId: null, batch: null, heartbeats: null };
   const need = (i, flag) => {
     if (argv[i + 1] === undefined) throw new UsageError(`${flag} needs a value`);
     return argv[i + 1];
@@ -387,6 +441,7 @@ function parseSlotArgs(argv) {
     else if (a === '--config') o.config = need(i++, a);
     else if (a === '--now') o.now = need(i++, a);
     else if (a === '--run-log') o.runLog = need(i++, a);
+    else if (a === '--heartbeats') o.heartbeats = need(i++, a);
     else if (a === '--for') {
       o.forId = need(i++, a);
       if (!ARG_RE.test(o.forId)) throw new UsageError(`--for needs a ticket id, got "${shown(o.forId)}"`);
@@ -433,10 +488,11 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, s
       return 2;
     }
     try {
-      const tickets = o.from !== null
+      const read = o.from !== null
         ? readJson(o.from === '-' ? stdin() : fs.readFileSync(o.from, 'utf8'), o.from === '-' ? 'stdin' : o.from)
         : readFolder(o.tickets);
-      const limit = o.limit ?? (o.config ? limitFromConfig(o.config) : null) ?? 4;
+      const tickets = o.heartbeats !== null ? withRuntimeHeartbeats(read, readHeartbeats(o.heartbeats)) : read;
+      const limit = o.limit ?? (o.config ? maxJobsFromConfig(o.config) : null) ?? 4;
       const runText = o.runLog !== null ? readRunLog(o.runLog) : null;
       const run = runText !== null ? runState(runText) : null;
       const r = decide(slots(tickets, { parent: o.parent, limit, nowMs: o.now !== null ? parseTs(o.now) : now() }), tickets, { run, forId: o.forId, runText, batch: o.batch });

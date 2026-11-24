@@ -3,7 +3,9 @@
 "Each pass" steps 3 to 5. The routine (reviews, fix rounds, catch-ups, merges) belongs to
 the autopilot; this file is what it hands to you. Names are those of SKILL.md. Every owner
 message waits while `LOOPS inbox` says `hold` ([stops.md](stops.md)); the run-log line is
-written at once either way.
+written at once either way. Each decision you take alone is also a runtime event, so every
+run can be measured from `events.jsonl`: `RTM event decision "<what and why>"` (types:
+`decision`, `handover`, `alert`, ...; the runtime writes the rest itself).
 
 ## Alerts (`LOOPS inbox`)
 
@@ -13,6 +15,9 @@ written at once either way.
 | `account <name>: usage limit reached ...` | Nothing: the job resumes after the reset. Tell the owner only when every account is parked, since then nothing moves. |
 | `PR #<n> CI is red` | Read the failing check (`CI status`). A job still running on that branch will fix it: wait. Otherwise queue a `fix` job for that PR (below). |
 | `integration CI is red ...` | "Red integration branch", below. |
+| `PR #<n> names <ids>, marked blocked: left alone` | Nothing: the ticket is in `blocked.txt` and waits on the owner's answer ("Blocked tickets", below). |
+| `review of #<n> gave no verdict` | Read the review's report (`RTM result <job id>`); queue nothing yourself. Tell the owner: a reviewer that answers neither `merge` nor `fix first` needs a look at its brief. |
+| `PR #<n>: two fix rounds and the review still says fix first ...` | Block its tickets ("Blocked tickets") and ask the owner with your recommendation: two rounds did not settle it. |
 | `merge of #<n> failed: ...` | A conflict: the autopilot queues a catch-up on its next pass; nothing to do. Anything else (branch protection, a permission): ask the owner, since retrying will not change it. |
 | anything else | Read it, act on it if a rule here covers it, else ask the owner. |
 
@@ -23,6 +28,11 @@ plus its `--ticket`, `--branch` and `--worktree`. A third fix job for one PR is 
 block its tickets and ask the owner, because a PR that two fix rounds did not turn green
 needs a decision, not another round.
 
+**Blocked tickets.** Whenever a ticket goes to `blocked` (by you or a worker), append its
+id as one line to `RUN/runtime/blocked.txt`; when it leaves `blocked`, remove that line.
+The autopilot reads the file each pass and leaves a PR naming a listed ticket alone
+(one alert, no review, fix round or merge), so it never merges work waiting on the owner.
+
 ## Red integration branch (decision 2026-11-24, "When `dev` goes red: revert or fix forward")
 
 1. **Merging stops at once.** The autopilot already holds every merge while integration
@@ -30,17 +40,21 @@ needs a decision, not another round.
 2. **Find the breaking merge:** the first merge into `INT` whose CI run failed while the
    one before it passed (the `merge` events in `RUN/runtime/events.jsonl` name each PR and
    its tickets; the code host's CI runs on `INT` give pass or fail per commit).
-3. **Decide, and log it** as `dev-broken - <failing check> fails after #<n> (<tickets>);
-   <revert|fix forward>: <why>`:
+3. **Decide, and log it:** `dev-broken - <failing check> fails after #<n> (<tickets>)`,
+   then the decision as its own line (the shapes of the `merge-ticket` skill's
+   red-integration reference), and `RTM event decision "<revert|fix forward> #<n>: <why>"`:
    - **Fix forward** only when all three hold: the break is in tests or CI alone (no
-     product behaviour is wrong), the cause is known, and the fix is a few lines.
-   - **Otherwise revert** the breaking merge at once.
+     product behaviour is wrong), the cause is known, and the fix is a few lines. Line:
+     `fix-forward - #<n> <sha>; tickets <ids>; fix -; <why>`.
+   - **Otherwise revert** the breaking merge at once. Line: `revert - #<n> <sha>; tickets
+     <ids>; <failing check>; <why>`.
 4. **Fix forward:** queue a `build` job (id `fix-forward-<n>`, branch `t/fix-<INT>-<n>`,
    from `origin/<INT>`) whose brief names the failing check, the cause and the files, and
-   says "a few lines in tests or CI only; open a PR, not a draft". When its review says
-   merge and its CI is green, merge it by hand through the `merge-ticket` skill (the
-   autopilot will not, with `INT` red). If `INT` is not green **within an hour** of the
-   `dev-broken` line, revert instead.
+   says "a few lines in tests or CI only; open a PR, not a draft". As soon as its PR is
+   open, write its number alone into `RUN/runtime/fix-forward`: the autopilot reviews it
+   like any PR and merges that one PR while `INT` is red (every other rule still applies),
+   then removes the file. If `INT` is not green **within an hour** of the `dev-broken` line,
+   empty the file and revert instead (a `revert` line follows the `fix-forward` one).
 5. **Revert:** through the `merge-ticket` skill ("Red integration branch"). Then the
    reverted tickets get a fix round: queue a `build` job on a new branch from
    `origin/<INT>` whose brief says to revert the revert commit first (so the work comes
@@ -81,13 +95,16 @@ Each line is `<ticket ids> #<pr> <time>`, appended by the autopilot after a merg
   such job: it keeps its slot; queue a restart through "Recount, then queue" and log once
   `needs-decision <id> claimed, not running: <why> - recommended: restart from its branch`.
 - **Stalled** (alive, no activity for 45 minutes): tell the owner once, with the job id.
-  Never kill it: it is a process the runtime started, and it may be in a long test run.
+  Never kill it on your own: it may be in a long test run. Only on the owner's word, `RTM
+  kill <job id>` (the runtime ends its process group by its recorded pid; state
+  `cancelled`), then queue a restart through "Recount, then queue".
 - **A build job ended `ok` but its tickets are still `in progress`** (no hand-off): queue
   a restart once (plan.md, restart line); the second time block the tickets with
   `ended twice without handing off`.
-- **A worker blocked a ticket** (`blocked` with a reason): log `blocked <id> <reason>` and
-  ask the owner with your recommended answer, so they can reply in one word. On the
-  answer, `set state <id> "in progress"` and queue it again through "Recount, then queue".
+- **A worker blocked a ticket** (`blocked` with a reason): log `blocked <id> <reason>`, add
+  it to `blocked.txt` and ask the owner with your recommended answer, so they can reply in
+  one word. On the answer, remove it from `blocked.txt`, `set state <id> "in progress"`
+  and queue it again through "Recount, then queue".
 
 ## Owner questions, triage and decisions
 
