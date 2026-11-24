@@ -30,9 +30,21 @@ from the field-run logs", "Status words"). Code: `scripts/runtime.mjs` and
   autopilot.pid         # the single autopilot loop
   pause                 # present = launch nothing new
   lanes/<name>/         # held heavy-work lanes and test slots (owner.json inside)
+  heartbeats.jsonl      # {"t", "ticket", "job"} per ticket of a running job (below)
+  alerts.jsonl          # owner alerts, with notify_now (quiet hours)
+  accounts.json         # reserved accounts and health marks
+  fix-forward           # written by the coordinator: one PR number (Autopilot, 7)
+  blocked.txt           # written by the coordinator: blocked ticket ids, one per line
+  to-close.txt          # tickets of merged PRs, for the coordinator to close
 ```
 The run folder is `run-folder.md`'s; nothing here is committed. Only the runtime writes these
-files; the coordinator uses the CLI.
+files, except `fix-forward` and `blocked.txt`; the coordinator uses the CLI.
+
+**Heartbeats:** when the runner launches a job, and on every runner pass while it runs, it
+appends one line per ticket of the job to `heartbeats.jsonl`:
+`{"t": ISO, "ticket": "ACME-7", "job": "build-acme-7"}`. A reader (the build's plan) takes a
+ticket's latest line as "a live job worked on it at t"; no line for a while means nothing runs
+on it. Lines are only appended; cleanup may truncate the file.
 
 ## Job record
 | Field | Value |
@@ -173,9 +185,12 @@ pool account may use it. `unpark <id>` puts one parked job back in the queue.
 - Its grade comes from the process plus lease activity (report, session log, commits):
   `working`, `quiet` (alive, no activity for 15 min), `stalled` (alive, none for 45 min),
   `finished`, `stopped` (ended without a valid report).
-- The owner sees five words: **Not started**, **In progress**, **Built**, **In review**,
-  **Done**, with marks (taste pending, blocked, dropped, stalled) and a "where" line. Finished
-  rows drop from views after 30 minutes.
+- The owner sees five words (`tickets.md`, "What the owner sees"): **Not started**, **In
+  progress**, **Built** (pushed, no review started, including stored `verifying`), **In
+  review** (a review started, or a fix round), **Done**, with marks (taste pending, blocked,
+  paused, dropped, stalled) and a "where" line. A blocked or paused ticket shows the word of
+  where its work is ("Not started, blocked" when nothing was built). Finished rows drop from
+  views after 30 minutes.
 - When wall-clock time jumps (the machine slept), every job and lane is re-checked before any
   timer is trusted.
 
@@ -252,7 +267,18 @@ than `runtime.cleanup.keep_days`. Report the space actually returned, not the si
 `events.jsonl`: one JSON object per line, `{"t": ISO, "type": ..., "text": ..., ...}`. Types:
 `queue`, `launch`, `end`, `park`, `resume`, `merge`, `review`, `fix`, `catchup`, `alert`,
 `capacity`, `cleanup`, `account`, `decision`, `handover`. The runtime writes them itself, so a
-run can always be measured.
+run can always be measured. The coordinator adds its own with `event <type> <text>` (marked
+`"by": "coordinator"`).
+
+## CLI for the coordinator and skills
+- `status [--json]`: first line `runtime: <folder>`, then one row per job; `--json` gives
+  `{runtime_dir, paused, jobs}` with each job's `pid`, `started`, `ended`, `last_activity`,
+  `resume_of`, `park_until`, `hold`, grade, outcome, account and cost.
+- `result <id>`: the result text of a job that finished ok (else refused, exit 1).
+- `event <type> <text>`: one event; an unknown type is bad usage (exit 2).
+- Also `stop`, `resume`, `clean`, `kill`, `launch`, `unpark`, `cancel`, `pause`, `unpause`,
+  `account`, `lane`, `autopilot`, `runner`, `tick`, `sample`, `cleanup` (above and
+  `runtime.mjs help`). Exit 0 done, 1 refused, 2 bad usage.
 
 ## Settings
 Under `runtime:` in project settings (`config.md`). All optional; defaults in parentheses.

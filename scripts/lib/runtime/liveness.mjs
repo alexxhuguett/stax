@@ -19,22 +19,26 @@ export function grade(job, { alive, lastActivity, now }) {
   return 'working';
 }
 
-/** The five owner-facing words for a ticket (decision 2026-11-24, "Status words"). */
+/**
+ * The five owner-facing words for a ticket (tickets.md, "What the owner sees"). `t`: the stored
+ * `state` plus facts from the runtime and the code host: `building` (a live job builds it),
+ * `built` (pushed, no live build job), `inReview` (a review started on its PR, or a fix round).
+ * A blocked or paused ticket shows the word of where its work is; the state becomes a mark.
+ */
 export function statusWord(t) {
   if (['merged', 'taste pending'].includes(t.state)) return 'Done';
   if (t.inReview) return 'In review';
-  if (t.built) return 'Built';
   if (t.building) return 'In progress';
-  if (['in progress', 'verifying', 'paused', 'blocked'].includes(t.state)) return t.state === 'verifying' ? 'In review' : 'In progress';
-  return 'Not started';
+  if (t.built) return 'Built';
+  if (t.state === 'verifying') return 'Built'; // pushed, no review started yet
+  if (t.state === 'in progress') return 'In progress';
+  return 'Not started'; // proposed, approved, and blocked, paused or dropped before any work
 }
 
 /** Marks shown next to the word. */
 export function marks(t, g) {
   const m = [];
-  if (t.state === 'taste pending') m.push('taste pending');
-  if (t.state === 'blocked') m.push('blocked');
-  if (t.state === 'dropped') m.push('dropped');
+  for (const s of ['taste pending', 'blocked', 'paused', 'dropped']) if (t.state === s) m.push(s);
   if (g === 'stalled' || g === 'stopped') m.push(g);
   return m;
 }

@@ -23,7 +23,7 @@ import { mayNotify, isIdle, resetDate } from './lib/runtime/schedule.mjs';
 import { decide, ciState, ticketsOf, reviewersFor } from './lib/runtime/autopilot.mjs';
 import { worktreeCandidates, parseWorktreeList, staleOutputs } from './lib/runtime/cleanup.mjs';
 import { acquire, renew, release, isStale, readOwner } from './lib/runtime/lanes.mjs';
-import { appendEvent } from './lib/runtime/events.mjs';
+import { appendEvent, TYPES as EVENT_TYPES } from './lib/runtime/events.mjs';
 import { reviewBrief, fixBrief, catchupBrief } from './lib/runtime/templates.mjs';
 
 const HELP = `usage: node scripts/runtime.mjs <command> [options]
@@ -38,7 +38,10 @@ Commands:
   autopilot [--dry-run] | autopilot --loop [--interval <s>]
                      one autopilot pass (/ax:build flow rules), or the loop (one instance,
                      autopilot.pid; default every 60 s); while paused it only alerts
-  status [--json]    jobs with their grade
+  status [--json]    the runtime folder, then jobs with their grade, pid, times, activity, hold
+  event <type> <text>
+                     log a coordinator event (types as in events.jsonl)
+  result <id>        print a job's result text (a job that finished ok)
   sample             one capacity sample and the gate's answer
   pause | unpause    stop or allow new launches (running jobs go on)
   stop [--ticket <id>]
@@ -412,7 +415,14 @@ function launch(ctx, job, account, now, deps) {
   writeJob(ctx.rt, job);
   fs.writeFileSync(path.join(ctx.rt, 'last-launch'), now.toISOString() + '\n');
   appendEvent(ctx.rt, 'launch', `launched ${job.id}${account ? ` on ${account}` : ''}`, { job: job.id, pid }, now);
+  heartbeat(ctx, job, now);
   return true;
+}
+
+/** `heartbeats.jsonl`: one line per ticket of a running job, at launch and every runner pass. */
+function heartbeat(ctx, job, now) {
+  const lines = (job.tickets ?? []).map((ticket) => JSON.stringify({ t: now.toISOString(), ticket, job: job.id }) + '\n').join('');
+  if (lines) fs.appendFileSync(path.join(ctx.rt, 'heartbeats.jsonl'), lines);
 }
 
 function lastSample(rt) {
@@ -436,6 +446,7 @@ export function tick(ctx, now, deps) {
   fs.writeFileSync(path.join(ctx.rt, 'last-tick'), now.toISOString() + '\n');
   reap(ctx, now, deps);
   reapLanes(ctx, now, deps);
+  for (const j of readJobs(ctx.rt)) if (j.state === 'running') heartbeat(ctx, j, now);
   // While paused only released jobs (`hold: false`) launch.
   const paused = deps.exists(PAUSE(ctx));
   const jobs = readJobs(ctx.rt);
@@ -616,9 +627,13 @@ export function status(ctx, now, deps) {
     const pidFile = path.join(ctx.rt, 'run', `${j.id}.pid`);
     const pid = deps.exists(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : null;
     const alive = j.state === 'running' && pidAlive(pid, deps);
-    const out = path.join(ctx.rt, 'out', `${j.id}.err`);
-    const lastActivity = deps.exists(out) ? fs.statSync(out).mtimeMs : null;
-    return { id: j.id, kind: j.kind, tickets: j.tickets, pr: j.pr, state: j.state, grade: grade(j, { alive, lastActivity, now: now.getTime() }), outcome: j.outcome, account: j.account, cost_usd: j.cost_usd };
+    const times = ['err', 'json'].map((x) => path.join(ctx.rt, 'out', `${j.id}.${x}`)).filter((f) => deps.exists(f)).map((f) => fs.statSync(f).mtimeMs);
+    const lastActivity = times.length ? Math.max(...times) : null;
+    return {
+      id: j.id, kind: j.kind, tickets: j.tickets, pr: j.pr, state: j.state, grade: grade(j, { alive, lastActivity, now: now.getTime() }),
+      outcome: j.outcome, account: j.account, cost_usd: j.cost_usd, pid, started: j.started, ended: j.ended,
+      last_activity: lastActivity === null ? null : new Date(lastActivity).toISOString(), resume_of: j.resume_of ?? null, park_until: j.park_until ?? null, hold: j.hold ?? true,
+    };
   });
 }
 
@@ -719,9 +734,25 @@ export function main(argv, deps) {
     }
     case 'status': {
       const rows = status(ctx, now, deps);
-      if (o.json) return { code: 0, out: JSON.stringify(rows, null, 1) + '\n' };
+      if (o.json) return { code: 0, out: JSON.stringify({ runtime_dir: ctx.rt, paused: deps.exists(PAUSE(ctx)), jobs: rows }, null, 1) + '\n' };
       const idle = isIdle(readJobs(ctx.rt), 0) ? ' (idle)' : '';
-      return { code: 0, out: rows.map((r) => `${r.id}\t${r.kind}\t${r.state}/${r.grade}\t${r.tickets.join(',')}\t${r.pr ? '#' + r.pr : ''}`).join('\n') + `\n${rows.length} jobs${idle}\n` };
+      const paused = deps.exists(PAUSE(ctx)) ? ' (paused)' : '';
+      return { code: 0, out: `runtime: ${ctx.rt}\n` + rows.map((r) => `${r.id}\t${r.kind}\t${r.state}/${r.grade}\t${r.tickets.join(',')}\t${r.pr ? '#' + r.pr : ''}${r.pid ? `\tpid ${r.pid}` : ''}${r.started ? `\tstarted ${r.started}` : ''}`).join('\n') + `${rows.length ? '\n' : ''}${rows.length} jobs${idle}${paused}\n` };
+    }
+    case 'event': {
+      const [, type, ...words] = o._;
+      if (!type || words.length === 0) throw new Usage('event <type> <text>');
+      if (!EVENT_TYPES.includes(type)) throw new Usage(`unknown event type ${type} (one of ${EVENT_TYPES.join(', ')})`);
+      appendEvent(ctx.rt, type, words.join(' '), { by: 'coordinator' }, now);
+      return { code: 0, out: `logged ${type}\n` };
+    }
+    case 'result': {
+      if (!o._[1]) throw new Usage('result <job id>');
+      const j = readJob(ctx.rt, o._[1]);
+      if (j.state !== 'finished' || j.outcome !== 'ok') throw new Refused(`${j.id} is ${j.state}${j.outcome ? ` (${j.outcome})` : ''}; only a job that finished ok has a result`);
+      const f = path.join(ctx.rt, 'out', `${j.id}.json`);
+      const text = classifyReport(deps.exists(f) ? fs.readFileSync(f, 'utf8') : null).result;
+      return { code: 0, out: text.endsWith('\n') ? text : `${text}\n` };
     }
     case 'sample': {
       const g = takeSample(ctx, now, deps);

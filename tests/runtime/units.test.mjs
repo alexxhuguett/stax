@@ -158,7 +158,7 @@ test('liveness: only the agent counts as alive; grades and status words', () => 
   assert.equal(statusWord({ state: 'approved' }), 'Not started');
   assert.equal(statusWord({ state: 'in progress', building: true }), 'In progress');
   assert.equal(statusWord({ state: 'in progress', built: true }), 'Built');
-  assert.equal(statusWord({ state: 'verifying' }), 'In review');
+  assert.equal(statusWord({ state: 'verifying', inReview: true }), 'In review');
   assert.equal(statusWord({ state: 'taste pending' }), 'Done');
   assert.deepEqual(marks({ state: 'taste pending' }, 'working'), ['taste pending']);
   assert.equal(slept(0, 30 * 60000, 20000), true);
