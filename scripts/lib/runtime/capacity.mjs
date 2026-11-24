@@ -12,11 +12,16 @@ export function parseVmStat(text) {
   const out = {
     pageSize: size ? Number(size[1]) : 16384,
     freePages: num('Pages free'),
+    inactivePages: num('Pages inactive'),
+    speculativePages: num('Pages speculative'),
     compressorPages: num('Pages occupied by compressor'),
     swapouts: num('Swapouts'),
     swapins: num('Swapins'),
   };
   if (out.freePages === null) throw new Error('vm_stat output has no "Pages free" line');
+  // macOS keeps free pages low on purpose; inactive and speculative pages are reclaimed without
+  // swapping, so they count as available (free alone read ~3,900 pages on a busy 16 GB Mac).
+  out.availablePages = out.freePages + (out.inactivePages ?? 0) + (out.speculativePages ?? 0);
   return out;
 }
 
@@ -34,11 +39,15 @@ export function parseLoadAvg(text) {
   return n.slice(0, 3).map(Number);
 }
 
-/** Parse `df -k <path>` and return free GB. */
+/**
+ * Parse `df -Pk <path>` and return free GB, or null when unreadable. The POSIX format keeps one
+ * line per file system; a wrapped line (a long device name without -P) is joined back.
+ */
 export function parseDfFreeGb(text) {
-  const lines = text.trim().split('\n');
-  const cols = lines[lines.length - 1].trim().split(/\s+/);
-  const avail = Number(cols[3]);
+  const lines = String(text ?? '').trim().split('\n');
+  if (lines.length < 2 || !/^Filesystem/i.test(lines[0])) return null;
+  const cols = lines.slice(1).join(' ').trim().split(/\s+/);
+  const avail = /^\d+$/.test(cols[3] ?? '') ? Number(cols[3]) : NaN;
   return Number.isFinite(avail) ? avail / 1024 / 1024 : null;
 }
 
@@ -51,6 +60,7 @@ export function parseLinux(meminfo, vmstat) {
   return {
     pageSize: 4096,
     freePages: Math.floor((avail * 1024) / 4096),
+    availablePages: Math.floor((avail * 1024) / 4096),
     compressorPages: 0,
     swapouts: v('pswpout'),
     swapins: v('pswpin'),
@@ -73,9 +83,13 @@ export function gate(prev, cur, limits, holds = {}) {
   const up = 1 + limits.margin_pct / 100; // and this far above a "min" limit
   if (holds.demo) reasons.push('a demo is running');
   if (holds.reserved) reasons.push('a lane is reserved');
-  if (cur.freePages < limits.min_free_pages * up) reasons.push(`free pages ${cur.freePages} under ${Math.round(limits.min_free_pages * up)}`);
+  const avail = cur.availablePages ?? cur.freePages;
+  if (!Number.isFinite(avail)) reasons.push('available memory unknown');
+  else if (avail < limits.min_free_pages * up) reasons.push(`available pages ${avail} under ${Math.round(limits.min_free_pages * up)}`);
   if (cur.load5 !== null && cur.load5 !== undefined && cur.load5 >= limits.max_load5 * m) reasons.push(`load5 ${cur.load5} over ${limits.max_load5 * m}`);
-  if (cur.diskFreeGb !== null && cur.diskFreeGb !== undefined && cur.diskFreeGb < limits.min_disk_gb * up) reasons.push(`disk free ${cur.diskFreeGb.toFixed(1)} GB under ${limits.min_disk_gb * up}`);
+  // An unreadable disk value stops launches; the gate never turns itself off silently.
+  if (!Number.isFinite(cur.diskFreeGb)) reasons.push('disk free unknown');
+  else if (cur.diskFreeGb < limits.min_disk_gb * up) reasons.push(`disk free ${cur.diskFreeGb.toFixed(1)} GB under ${limits.min_disk_gb * up}`);
   if (prev && cur.t > prev.t) {
     const min = (cur.t - prev.t) / 60000;
     if (prev.swapouts !== null && cur.swapouts !== null) {
@@ -104,7 +118,11 @@ export function sample({ run, readFile, platform, diskPath, now }) {
     const l = parseLoadAvg(readFile('/proc/loadavg'));
     s.load5 = l ? l[1] : null;
   }
-  s.diskFreeGb = parseDfFreeGb(run('df', ['-k', diskPath]));
+  try {
+    s.diskFreeGb = parseDfFreeGb(run('df', ['-Pk', diskPath]));
+  } catch {
+    s.diskFreeGb = null; // the gate reports "disk free unknown"
+  }
   s.t = now.getTime();
   return s;
 }

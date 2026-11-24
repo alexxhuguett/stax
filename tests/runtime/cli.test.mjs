@@ -33,7 +33,7 @@ runtime:
   let nextPid = 1000;
   const deps = {
     cwd: dir,
-    env: {},
+    env: { CLAUDE_CONFIG_DIR: path.join(dir, 'cfg') }, // never the real config dir
     platform: 'darwin',
     exists: (p) => fs.existsSync(p),
     exec: (cmd, args) => {
@@ -110,15 +110,17 @@ test('a usage limit parks the job, marks the account and queues a RESUMING job',
   fs.writeFileSync(m.spawned[0].o.stdout, JSON.stringify({ result: "You've hit your 5-hour limit · resets 3pm", is_error: true }));
   m.cli('tick', '--now', '2026-11-24T10:01:00Z');
   const jobs = readJobs(m.rt);
-  assert.equal(jobs.find((x) => x.id === 'build-acme-7').state, 'parked');
+  assert.equal(jobs.find((x) => x.id === 'build-acme-7').state, 'superseded');
   const resume = jobs.find((x) => x.resume_of === 'build-acme-7');
   assert.equal(resume.state, 'parked');
   assert.ok(resume.park_until);
   assert.match(fs.readFileSync(path.join(m.rt, 'briefs', `${resume.id}.md`), 'utf8'), /^RESUMING build-acme-7/);
   assert.ok(JSON.parse(fs.readFileSync(path.join(m.rt, 'accounts.json'), 'utf8')).unhealthy.main);
-  // after the park time it launches again, on the other account while main is unhealthy
-  const r = m.cli('tick', '--now', '2026-11-24T11:05:00Z');
-  assert.match(r.out, /launched/);
+  assert.equal(resume.account, null); // not pinned to the account that hit its limit
+  // until the reset nothing launches; at the reset it launches on a healthy account
+  assert.match(m.cli('tick', '--now', '2026-11-24T10:30:00Z').out, /nothing launched/);
+  const r = m.cli('tick', '--now', '2026-11-25T04:00:00Z'); // past 3pm in any zone
+  assert.match(r.out, /launched build-acme-7-r1/);
   const alerts = fs.readFileSync(path.join(m.rt, 'alerts.jsonl'), 'utf8');
   assert.match(alerts, /usage limit/);
 });
@@ -177,7 +179,8 @@ test('autopilot: green PR gets a verification job; merge verdict merges and reco
 });
 
 test('the CLI exits 2 on bad usage and prints help', () => {
-  const r = spawnSync(process.execPath, [SCRIPT, 'frobnicate', '--runtime-dir', fs.mkdtempSync(path.join(os.tmpdir(), 'stax-cli-'))], { encoding: 'utf8' });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-cli-'));
+  const r = spawnSync(process.execPath, [SCRIPT, 'frobnicate', '--runtime-dir', tmpDir], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(tmpDir, 'cfg') } });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /unknown command frobnicate/);
   const h = spawnSync(process.execPath, [SCRIPT, 'help'], { encoding: 'utf8' });

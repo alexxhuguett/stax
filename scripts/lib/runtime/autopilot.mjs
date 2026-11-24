@@ -21,21 +21,40 @@ export function mayMergeAsIs(info, riskyPaths) {
 }
 
 const ACTIVE = new Set(['queued', 'running', 'parked']);
+const FRONTEND_AGENT = 'ax:frontend-verifier';
+const reviewerOf = (j) => (j.agent === FRONTEND_AGENT ? 'frontend' : 'backend');
+
+/**
+ * Which verifiers a PR needs, in order, from its changed files: a file under one of
+ * `runtime.frontend_paths` needs the frontend verifier, any other file the backend one. No
+ * frontend paths configured (the default) = backend only.
+ */
+export function reviewersFor(files, frontendPaths) {
+  if (!frontendPaths.length || !files.length) return ['backend'];
+  const fe = (f) => frontendPaths.some((p) => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
+  const out = [];
+  if (files.some((f) => !fe(f))) out.push('backend');
+  if (files.some(fe)) out.push('frontend');
+  return out;
+}
 const okEnded = (j) => j.state === 'finished' && j.outcome === 'ok' && j.ended;
 
 /**
  * Decide this pass's actions.
  * @param {object} input
- * @param {object[]} input.prs open PRs into the integration branch: {number, title, branch, isDraft, author, mergeable, ci, head, tickets}
+ * @param {object[]} input.prs open PRs into the integration branch: {number, title, branch, isDraft, author, mergeable, ci, head, tickets, reviewers?}
+ *   reviewers: from reviewersFor (default backend only)
  * @param {object[]} input.jobs runtime job records (reviews carry `verdict`)
  * @param {'green'|'red'|'running'} input.devCi the integration branch's latest CI
  * @param {(pr: object) => {containsDev: boolean, mine: string[], theirs: string[]}} input.branchInfo
  * @param {string} input.identity the build's own code-host login
  * @param {string[]} input.riskyPaths
  * @param {Set<string>} input.alerted keys already alerted (the caller keeps them)
+ * @param {number|null} [input.fixForward] a PR the coordinator lets merge while integration CI is red
+ * @param {Set<string>} [input.blocked] tickets the coordinator marked blocked
  * @returns {object[]} actions: {type: 'review'|'fix'|'catchup'|'merge'|'alert', ...}
  */
-export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, alerted }) {
+export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, alerted, fixForward = null, blocked = new Set() }) {
   const actions = [];
   const alert = (key, text) => {
     if (!alerted.has(key)) actions.push({ type: 'alert', key, text });
@@ -45,34 +64,65 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.isDraft || pr.author !== identity || /^revert/i.test(pr.title)) continue;
     const mine = jobs.filter((j) => j.pr === pr.number || (j.branch && j.branch === pr.branch));
+    const held = (pr.tickets ?? []).filter((t) => blocked.has(t));
+    if (held.length) { alert(`blocked-${pr.number}-${held.join(',')}`, `PR #${pr.number} names ${held.join(', ')}, marked blocked: left alone`); continue; }
     if (pr.ci === 'red') { alert(`ci-red-${pr.number}-${pr.head}`, `PR #${pr.number} CI is red`); continue; }
 
     const reviews = mine.filter((j) => j.kind === 'review');
-    const done = reviews.filter((j) => okEnded(j) && j.verdict).sort((a, b) => a.ended.localeCompare(b.ended));
-    if (done.length === 0) {
-      if (pr.ci === 'green' && !reviews.some((j) => ACTIVE.has(j.state))) actions.push({ type: 'review', pr: pr.number, branch: pr.branch, tickets: pr.tickets });
+    const finished = reviews.filter(okEnded).sort((a, b) => a.ended.localeCompare(b.ended));
+    const latest = finished[finished.length - 1];
+    const sameHead = (h) => !h || !pr.head || h === pr.head; // an unknown head counts as the same
+    const review = (reviewer) => {
+      if (pr.ci === 'green') actions.push({ type: 'review', reviewer, pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
+    };
+    if (reviews.some((j) => ACTIVE.has(j.state))) continue; // a review under way
+    // Backend first, then frontend (runtime.md, "Autopilot"): the PR merges when both said merge.
+    const needed = pr.reviewers?.length ? pr.reviewers : ['backend'];
+    if (!latest) { review(needed[0]); continue; }
+    if (!latest.verdict && !sameHead(latest.head)) { review(reviewerOf(latest)); continue; }
+    if (!latest.verdict) {
+      // A finished review without a verdict is not a merge and not a reason to review the same
+      // head again (that would loop); the coordinator reads it.
+      alert(`no-verdict-${pr.number}-${latest.head ?? pr.head}`, `review of #${pr.number} gave no verdict`);
       continue;
     }
-    const latest = done[done.length - 1];
     if (latest.verdict === 'fix') {
-      // Only a fix job for this PR that ended ok after the review counts. A resumed builder once
-      // counted as the fix round and a PR merged with its finding open; an API-error report once
-      // counted as a finished fix round.
+      // Only a fix job for this PR that ended ok after the review AND moved the PR head counts.
+      // A resumed builder once counted as the fix round, an API-error report once counted as a
+      // finished one, and a fix round that pushed nothing let the rejected head merge.
+      const reviewed = latest.head ?? null;
       const fixes = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && j.created > latest.ended);
-      if (!fixes.some(okEnded)) {
+      const okFixes = fixes.filter(okEnded);
+      const moved = Boolean(reviewed && pr.head && pr.head !== reviewed);
+      if (!(okFixes.length && moved)) {
         if (fixes.some((j) => ACTIVE.has(j.state))) continue; // fix round under way
         // A fix round on a branch where another job still works would collide with it.
-        if (mine.some((j) => j.state === 'running')) continue;
-        actions.push({ type: 'fix', pr: pr.number, branch: pr.branch, tickets: pr.tickets, review: latest.id });
+        if (mine.some((j) => ACTIVE.has(j.state))) continue;
+        // At most two fix rounds per PR (W7); a resume is part of its round, a cancelled one is not.
+        const rounds = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && !j.resume_of && j.state !== 'cancelled');
+        if (rounds.length >= 2) {
+          alert(`fix-cap-${pr.number}`, `PR #${pr.number}: two fix rounds and the review still says fix first (head ${pr.head ?? 'unknown'}); no merge, waiting for the coordinator`);
+          continue;
+        }
+        if (okFixes.length === 1) alert(`fix-nopush-${pr.number}-${reviewed}`, `PR #${pr.number}: the fix round ended without moving the reviewed head ${reviewed ?? '(unknown)'}; one more fix round, no merge`);
+        actions.push({ type: 'fix', pr: pr.number, branch: pr.branch, tickets: pr.tickets, review: latest.id, head: reviewed ?? pr.head ?? null });
         continue;
       }
     }
-    if (merged || pr.ci !== 'green' || devCi !== 'green') continue;
-    if (mine.some((j) => j.state === 'running')) continue; // never merge under a live writer
+    // Fix forward: the coordinator names one PR that may merge while integration CI is red.
+    const devOk = devCi === 'green' || (devCi === 'red' && fixForward === pr.number);
+    const missing = needed.find((k) => !finished.some((r) => reviewerOf(r) === k && r.verdict));
+    if (missing) { review(missing); continue; }
+    if (merged || pr.ci !== 'green' || !devOk) continue;
+    if (mine.some((j) => ACTIVE.has(j.state))) continue; // never merge with work queued, running or parked on the branch
     if (pr.mergeable === 'CONFLICTING' || !mayMergeAsIs(branchInfo(pr), riskyPaths)) {
-      if (!mine.some((j) => j.kind === 'catchup' && ACTIVE.has(j.state))) {
-        actions.push({ type: 'catchup', pr: pr.number, branch: pr.branch, tickets: pr.tickets });
+      // At most two catch-ups per PR head (a resume is the same round); then the coordinator.
+      const rounds = mine.filter((j) => j.kind === 'catchup' && !j.resume_of && j.head && j.head === pr.head);
+      if (rounds.length >= 2) {
+        alert(`catchup-stuck-${pr.number}-${pr.head}`, `PR #${pr.number}: two catch-ups left head ${pr.head} behind; waiting for the coordinator`);
+        continue;
       }
+      actions.push({ type: 'catchup', pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
       continue;
     }
     if (pr.mergeable !== 'MERGEABLE') continue; // still computing
@@ -82,11 +132,26 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
   return actions;
 }
 
-/** Ticket ids named in a PR's title and branch (a batch names several). */
-export function ticketsOf(pr, idRe = /\b[A-Z][A-Z0-9]+-\d+\b/g) {
-  const found = new Set([...(pr.title.match(idRe) ?? []), ...((pr.body ?? '').split('\n')[0].match(idRe) ?? [])]);
-  const fromBranch = /([a-z][a-z0-9]+)-(\d+)/i.exec(pr.branch ?? '');
-  if (found.size === 0 && fromBranch) found.add(`${fromBranch[1].toUpperCase()}-${fromBranch[2]}`);
+export const DEFAULT_TICKET_ID = '[A-Z][A-Z0-9]+-\\d+|T\\d+';
+
+/**
+ * Ticket ids a PR names. A first body line `Tickets: A, B` (batches write it) is the list;
+ * else the ids in the title and the first body line; else the first id in the branch name
+ * (upper-cased). `pattern` is the project's `runtime.ticket_id_pattern`.
+ */
+export function ticketsOf(pr, pattern = DEFAULT_TICKET_ID) {
+  const idRe = () => new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, 'g');
+  const first = (pr.body ?? '').split('\n')[0].trim();
+  const listed = /^tickets:\s*(.*)$/i.exec(first);
+  if (listed) {
+    const ids = listed[1].split(/[\s,]+/).filter((x) => x && new RegExp(`^(?:${pattern})$`).test(x));
+    if (ids.length) return [...new Set(ids)];
+  }
+  const found = new Set([...(pr.title.match(idRe()) ?? []), ...(first.match(idRe()) ?? [])]);
+  if (found.size === 0 && pr.branch) {
+    const m = String(pr.branch).toUpperCase().match(idRe());
+    if (m) found.add(m[0]);
+  }
   return [...found];
 }
 

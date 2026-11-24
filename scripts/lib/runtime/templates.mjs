@@ -4,10 +4,21 @@
 const COMMON = `Rules: no AI or agent attribution anywhere. Never merge a PR, never force-push, never use
 \`--no-verify\` or a bare \`git stash\`, never remove a lane or lock you did not take, never kill a
 process you did not start. Test locally only what you changed, inside a test slot (\`node
-"\${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" lane take <slot> --job <this job id>\`, release it
-after, pass or fail); CI is the full gate.`;
+"\${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" lane take <slot>\`; it is held by this job, from
+\`STAX_JOB\`; \`lane release <slot>\` after, pass or fail); CI is the full gate.`;
 
 export function reviewBrief(job, pr) {
+  const side = job.reviewer === 'frontend'
+    ? `You are the frontend verifier: drive every "done when" item in the real app, take side-by-side
+   shots against the design, one keyboard and focus pass. A backend verifier checks the rest.`
+    : `You are the backend verifier: write three to six attacks from the rules list and the diff,
+   run them (repeat runs for anything timing-dependent), and the tampering check.${job.reviewer === 'backend' ? '' : `
+   Frontend changes: drive every "done when" item in the real app, take side-by-side shots
+   against the design, one keyboard and focus pass.`}`;
+  const where = job.worktree
+    ? `Work in the worktree the runtime made for you at \`origin/${job.branch}\`: ${job.worktree}. Do not
+   create, move or remove worktrees; the runtime removes this one when you finish.`
+    : `Work in a checkout of \`origin/${job.branch}\` that no other session uses; do not edit the branch.`;
   return `You are the independent verifier of PR #${job.pr} (${job.tickets.join(', ') || 'no ticket'}, "${pr.title}"),
 branch \`${job.branch}\`, job ${job.id}. Follow the ax \`verify-ticket\` process: read to aim, run to
 block. You decide "merge" or "fix first"; you do not merge, push or edit the branch.
@@ -15,19 +26,16 @@ block. You decide "merge" or "fix first"; you do not merge, push or edit the bra
 1. Read every ticket the PR names (all notes; the owner's notes are decisions), the project's
    rules list and data rules, then the diff (\`gh pr diff ${job.pr}\`). Do not re-run CI's tests;
    read CI's result on the PR.
-2. Backend changes: write three to six attacks from the rules list and the diff, run them
-   (repeat runs for anything timing-dependent), and the tampering check. Frontend changes: drive
-   every "done when" item in the real app, take side-by-side shots against the design, one
-   keyboard and focus pass.
+2. ${side}
 3. Only evidence blocks: a failing run, a screenshot or a measurement showing a real problem from
    the ticket's list. A code opinion alone is a note.
-4. Work in your own worktree (\`git worktree add ../verify-${job.pr} origin/${job.branch}\`); remove it
-   when done.
+4. ${where}
 
 ${COMMON}
 
-Your final message starts with the verdict ("merge" or "fix first"), then findings with file:line
-and their evidence, blocking first.
+The first line of your final message is the verdict alone, exactly \`merge\` or \`fix first\`
+(anything else counts as no verdict); then findings with file:line and their evidence, blocking
+first.
 `;
 }
 

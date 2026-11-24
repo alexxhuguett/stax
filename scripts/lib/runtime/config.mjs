@@ -10,7 +10,7 @@ export const DEFAULTS = Object.freeze({
   lane_lease_s: 2400,
   slots: { cpu: 2, memory: 2 },
   capacity: {
-    min_free_pages: 20000,
+    min_free_pages: 32000,
     max_swapout_per_min: 5000,
     max_compressor_growth_mb_per_min: 300,
     max_load5: 40,
@@ -23,6 +23,8 @@ export const DEFAULTS = Object.freeze({
   guard: { mode: 'notify', quiet_hours: null },
   idle_interval_min: 60,
   risky_paths: [],
+  frontend_paths: [],
+  ticket_id_pattern: '[A-Z][A-Z0-9]+-\\d+|T\\d+',
   full_local_check: 'idle',
   cleanup: { commands: [], keep_days: 30 },
 });
@@ -76,7 +78,7 @@ const SCHEMA = obj({
     margin_pct: pct,
     swap_warn_mb: nonNegInt,
   }),
-  accounts: list(obj({ name: (v) => (typeof v === 'string' && NAME_RE.test(v) ? null : 'expected a name of letters, digits, . _ -'), config_dir: str })),
+  accounts: list(obj({ name: (v) => (typeof v !== 'string' || !NAME_RE.test(v) ? 'expected a name of letters, digits, . _ -' : v === 'session' ? '"session" is reserved for the session\'s own config' : null), config_dir: str })),
   reserved: list(str),
   guard: obj({
     mode: (v) => (v === 'notify' || v === 'quiet' ? null : 'expected notify or quiet'),
@@ -84,6 +86,16 @@ const SCHEMA = obj({
   }),
   idle_interval_min: posInt,
   risky_paths: list(str),
+  frontend_paths: list(str),
+  ticket_id_pattern: (v) => {
+    if (typeof v !== 'string' || v === '') return 'expected a regular expression';
+    try {
+      new RegExp(v, 'g');
+      return null;
+    } catch (e) {
+      return `expected a regular expression (${e.message})`;
+    }
+  },
   full_local_check: (v) => (['idle', 'never', 'always'].includes(v) ? null : 'expected idle, never or always'),
   cleanup: obj({
     commands: list(obj({ command: str, path: str, max_gb: nonNegInt })),
@@ -119,4 +131,40 @@ export function runtimeSettings(section) {
     if (a === null || !a.name || !a.config_dir) throw new Error('runtime.accounts: every entry needs name and config_dir');
   }
   return merge(DEFAULTS, section ?? {});
+}
+
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Layer `over` on `base` (config.md, "Lookup order"): mappings merge key by key; lists and
+ * values replace. Keys are set as own properties, so a `__proto__` key never changes a prototype.
+ */
+export function mergeSettings(base, over) {
+  if (!isMap(base) || !isMap(over)) return over === undefined ? base : over;
+  const out = {};
+  const put = (k, v) => Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+  for (const k of Object.keys(base)) put(k, base[k]);
+  for (const k of Object.keys(over)) put(k, Object.hasOwn(base, k) ? mergeSettings(base[k], over[k]) : over[k]);
+  return out;
+}
+
+/** The only keys the machine layer may set (runtime.md, "Settings"). */
+export const MACHINE_KEYS = ['capacity', 'accounts', 'reserved', 'slots'];
+
+/** Problems in `<config dir>/stax/machine.yml`: `version: 1` and `runtime:` with machine keys only. */
+export function machineProblems(data) {
+  if (data === null) return [];
+  if (!isMap(data)) return ['expected a mapping'];
+  const p = [];
+  for (const k of Object.keys(data)) {
+    if (k !== 'version' && k !== 'runtime') p.push(`${k}: not a machine setting (only runtime.${MACHINE_KEYS.join(', runtime.')})`);
+  }
+  if (Object.hasOwn(data, 'version') && data.version !== 1) p.push('version: expected 1');
+  const r = data.runtime;
+  if (r === undefined || r === null) return p;
+  if (!isMap(r)) return [...p, 'runtime: expected a mapping'];
+  for (const k of Object.keys(r)) {
+    if (!MACHINE_KEYS.includes(k)) p.push(`runtime.${k}: not a machine setting (only runtime.${MACHINE_KEYS.join(', runtime.')})`);
+  }
+  return [...p, ...validateRuntime(r)];
 }

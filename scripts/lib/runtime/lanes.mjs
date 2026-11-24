@@ -41,15 +41,21 @@ export function readOwner(dir) {
 }
 
 /**
- * Is a held lane stale? Its owner process is gone, or the lease ran out.
+ * Is a held lane stale? The lease ran out, its job's record says the job is not running, or a
+ * recorded pid is gone. The owner is a job, not a process: an agent's Bash tool runs the CLI
+ * from a short-lived shell, so a lane owned by that shell's pid was reaped at the next tick.
+ * A job id with no record (a coordinator's own id) is held by the lease alone.
  * A lane with no owner file is stale once it is older than the lease (a crash between mkdir and write).
+ * @param {{alive: (pid: number) => boolean, jobState?: (id: string) => string|null, leaseS: number, now: number}} o
  */
-export function isStale(dir, { alive, leaseS, now }) {
+export function isStale(dir, { alive, jobState = () => null, leaseS, now }) {
   const o = readOwner(dir);
   if (!o) {
     const age = (now - fs.statSync(dir).mtimeMs) / 1000;
     return age > leaseS;
   }
-  if (o.pid && !alive(o.pid)) return true;
-  return (now - Date.parse(o.renewed)) / 1000 > leaseS;
+  if ((now - Date.parse(o.renewed)) / 1000 > leaseS) return true;
+  const state = o.job ? jobState(o.job) : null;
+  if (state !== null && state !== 'running') return true;
+  return Boolean(o.pid) && !alive(o.pid);
 }

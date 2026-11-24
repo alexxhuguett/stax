@@ -30,9 +30,21 @@ from the field-run logs", "Status words"). Code: `scripts/runtime.mjs` and
   autopilot.pid         # the single autopilot loop
   pause                 # present = launch nothing new
   lanes/<name>/         # held heavy-work lanes and test slots (owner.json inside)
+  heartbeats.jsonl      # {"t", "ticket", "job"} per ticket of a running job (below)
+  alerts.jsonl          # owner alerts, with notify_now (quiet hours)
+  accounts.json         # reserved accounts and health marks
+  fix-forward           # written by the coordinator: one PR number (Autopilot, 7)
+  blocked.txt           # written by the coordinator: blocked ticket ids, one per line
+  to-close.txt          # tickets of merged PRs, for the coordinator to close
 ```
 The run folder is `run-folder.md`'s; nothing here is committed. Only the runtime writes these
-files; the coordinator uses the CLI.
+files, except `fix-forward` and `blocked.txt`; the coordinator uses the CLI.
+
+**Heartbeats:** when the runner launches a job, and on every runner pass while it runs, it
+appends one line per ticket of the job to `heartbeats.jsonl`:
+`{"t": ISO, "ticket": "ACME-7", "job": "build-acme-7"}`. A reader (the build's plan) takes a
+ticket's latest line as "a live job worked on it at t"; no line for a while means nothing runs
+on it. Lines are only appended; cleanup may truncate the file.
 
 ## Job record
 | Field | Value |
@@ -42,11 +54,17 @@ files; the coordinator uses the CLI.
 | `tickets` | ticket ids the job works on, in order (a batch has several) |
 | `pr` | PR number or `null` |
 | `branch`, `worktree` | the branch and worktree the job uses, or `null` |
+| `own_worktree` | `true` when the runtime makes the worktree before launch and removes it after the job ends (reviews) |
+| `agent` | the agent definition it launches with (`claude --agent`), or `null`; set at queue time (`--agent`, else by kind) |
 | `profile` | `cpu`, `memory` or `light` (scheduling; unknown = `cpu`) |
-| `account` | account name from the pool, or `null` = any |
-| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled` |
+| `account` | account name from the pool, or `null` = any; once launched, the account it ran on |
+| `pinned_account` | the account named when the job was queued (`--account`), or `null`; a resume keeps only this one |
+| `head` | the PR head the job was queued against (reviews, fix rounds and catch-ups), or `null` |
+| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled`, `superseded` (a RESUMING job took over), `stopped` (ended by `stop`, resumable) |
 | `resume_of` | id of the job this one resumes, or `null` |
-| `park_until` | ISO time a parked job may run again, or `null` |
+| `park_until` | ISO time a parked job may run again, or `null` (waits for the owner) |
+| `park_account` | the account whose health parked it (`session` with no pool), or `null` |
+| `hold` | `true` (default): waits while the run is paused; `false`: released, may launch while paused (`resume --ticket`, `launch`); `pause` and `stop` set it back to `true` |
 | `attempts` | launches so far |
 | `created`, `started`, `ended` | ISO times or `null` |
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
@@ -65,8 +83,18 @@ record, or when they would write into an existing output folder.
 `result` is non-empty and does not start with an API, authentication, usage-limit or network
 error. Anything else is not a finished job (not a finished fix round, review or build):
 - `auth` (login expired) and `limit` (usage limit, with its reset time when given): the job
-  is `parked`, the account is marked unhealthy, a `RESUMING` job is queued with `park_until`,
-  and the owner is told (respecting quiet hours).
+  ends `superseded` (its `outcome` kept), the account is marked unhealthy, a `RESUMING` job is
+  queued `parked`, and the owner is told (respecting quiet hours). The original is final so it
+  never blocks a later job or idleness; only the resume is parked.
+  - `limit`: `park_until` (and the account's mark) is the report's reset time ("resets 3pm",
+    "15:40", or an ISO time) in the zone the report names, else the project's `timezone`, else
+    the system's; tomorrow when that time has passed today; one hour when there is no readable
+    reset time.
+  - `auth`: no `park_until`; the job waits for the owner. `account clear <name>` (after logging
+    in again) puts every job parked on that account back in the queue; `unpark <id>` does it for
+    one parked job. With no pool (`accounts: []`) the account name is `session`.
+  - The resume is not tied to the account that failed: its `account` is `pinned_account`
+    (normally `null` = any healthy account).
 - `network`, `error`, `empty`: a `RESUMING` job is queued for the same worktree.
 - A process that ended with no report is `dead`; it gets a `RESUMING` job too. Dead jobs never
   pin a worktree.
@@ -84,7 +112,39 @@ continue, do not redo committed work".
   says yes.
 - The launch is a headless session (`claude -p`) with the brief on stdin, the account's config
   directory, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (so waiting on a lane is never cut off),
-  JSON output to `out/<id>.json`, in its own process group (so a stop kills the whole tree).
+  `STAX_JOB=<id>`, JSON output to `out/<id>.json`, in its own process group (so a stop kills
+  the whole tree), and **the job's agent definition** (`--agent <agent>`). By kind: `review` ->
+  `ax:backend-verifier` or `ax:frontend-verifier` (the autopilot chooses), `research` ->
+  `ax:researcher`, `prototype` -> `ax:prototyper`, `build`/`batch`/`fix`/`catchup` ->
+  `ax:worker`; other kinds none. `queue --agent <name>` (or `none`) overrides.
+- **Review worktrees:** verifier agents cannot run `git worktree add`, so a review on a branch
+  gets `<main checkout>-wt/<job id>`, made by the runtime (`git worktree add --detach <dir>
+  origin/<branch>`) just before launch and removed (`git worktree remove --force`) when the job
+  ends. If it cannot be made the job fails and the owner is alerted; it never runs elsewhere.
+
+## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
+- `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
+  (`hold: false`) and running jobs go on to a checkpoint.
+- `stop`: writes the pause file and ends every running job's process group at once: `SIGTERM`,
+  then `SIGKILL` if it has not ended after 10 s. Only a pid from `run/<id>.pid` whose command
+  line is the agent is signalled (never a pattern; pids are reused); a job whose process already
+  ended is left to the reaper. Those jobs become `stopped`. Worktrees, branches, claims and PRs
+  are kept.
+- `stop --ticket <id>`: ends that ticket's running jobs and cancels them and its queued, parked
+  and stopped jobs (`cancelled`, final), and prints JSON `{cancelled, worktrees, branches,
+  prs}` for the skill to close. No pause; everything else keeps running.
+- `resume [--ticket <id>]`: each `stopped` job (or only the ticket's) gets a RESUMING job (as
+  in "A result counts only if ...") and goes to `superseded`. Without a ticket the pause file
+  is removed; with one the pause stays and the ticket's RESUMING, queued and parked jobs are
+  released (`hold: false`).
+- `launch <id>`: releases one queued or parked job and launches it now, even while paused,
+  when the capacity gate and an account allow (else the runner launches it when it fits).
+- `kill <id>`: ends one running job's process group the same way; state `cancelled`. On the
+  owner's word, for a stalled or over-budget job.
+- `clean`: cancels queued, parked and stopped jobs and prints JSON `{cancelled, dirty}`, the
+  worktrees of those jobs with uncommitted changes (`git status --porcelain`, untracked
+  included). It deletes nothing; the skill removes worktrees after the owner confirms.
+- `stopped` jobs never pin a worktree in cleanup and are not active for the autopilot.
 
 ## Capacity gate
 - Gates on **current pressure**, never on the swap level: free pages, compressor growth and the
@@ -92,19 +152,32 @@ continue, do not redo committed work".
   warning (macOS grows swap and returns it slowly).
 - Limits come from `runtime.capacity` (per machine, from observation). The gate stops launches
   `margin_pct` below each limit; the limits are the point where the machine starts to lag.
+- Memory is read as **available pages**: on macOS `free + inactive + speculative` from
+  `vm_stat` (macOS keeps free pages low on purpose; a busy 16 GB Mac showed ~3,900 free pages
+  next to ~110,000 reclaimable ones), on Linux `MemAvailable`. `capacity.min_free_pages` is the
+  floor for that number.
+- Disk free comes from `df -Pk` (one line per file system). An unreadable value is a gate
+  reason ("disk free unknown"), never a silent pass; the same for memory.
 - A running demo or reserved lane pauses new launches.
 
 ## Lanes and slots
 A lane is a folder made atomically (`mkdir`) holding `owner.json` (`job`, `pid`, `purpose`,
-`started`, `renewed`). It expires when its owner's process is gone or it was not renewed
-within `runtime.lane_lease_s`. A holder never waits on anything else while holding it. Only the
-owner or the runtime's reaper removes it. Test slots are lanes per profile (`runtime.slots`).
+`started`, `renewed`). Its owner is a **job**, not a process: `lane take <name>` records
+`--job`, which defaults to `STAX_JOB` (set in every launched job's environment); `--pid` is
+optional. A lane expires when it was not renewed within `runtime.lane_lease_s`, when its job's
+record exists and is not `running`, or when a recorded pid is gone. A job id with no record (a
+coordinator's own id) is held by the lease alone. The caller's parent pid is never used: from
+an agent's Bash tool it is a short-lived shell. A holder never waits on anything else while
+holding it. Only the owner or the runtime's reaper removes it; `renew` or `release` by anyone
+else is refused (exit 1). Test slots are lanes per profile (`runtime.slots`).
 
 ## Accounts
 `runtime.accounts` lists the pool (`name`, `config_dir`). The owner can take an account out
 with `runtime.reserved` (or `runtime.mjs account reserve <name>`), which the runtime never
 uses. An account marked unhealthy (`auth` or `limit`) gets no launches until its `park_until`
-passes or the owner clears it.
+passes or the owner clears it (`account clear <name>`, which also requeues the jobs parked on
+it). The name `session` is reserved for the session's own config when `accounts` is empty; no
+pool account may use it. `unpark <id>` puts one parked job back in the queue.
 
 ## Liveness and status
 - A job is alive only if its pid exists **and** its command line is the agent (`claude ...`);
@@ -112,9 +185,12 @@ passes or the owner clears it.
 - Its grade comes from the process plus lease activity (report, session log, commits):
   `working`, `quiet` (alive, no activity for 15 min), `stalled` (alive, none for 45 min),
   `finished`, `stopped` (ended without a valid report).
-- The owner sees five words: **Not started**, **In progress**, **Built**, **In review**,
-  **Done**, with marks (taste pending, blocked, dropped, stalled) and a "where" line. Finished
-  rows drop from views after 30 minutes.
+- The owner sees five words (`tickets.md`, "What the owner sees"): **Not started**, **In
+  progress**, **Built** (pushed, no review started, including stored `verifying`), **In
+  review** (a review started, or a fix round), **Done**, with marks (taste pending, blocked,
+  paused, dropped, stalled) and a "where" line. A blocked or paused ticket shows the word of
+  where its work is ("Not started, blocked" when nothing was built). Finished rows drop from
+  views after 30 minutes.
 - When wall-clock time jumps (the machine slept), every job and lane is re-checked before any
   timer is trusted.
 
@@ -126,21 +202,52 @@ passes or the owner clears it.
   are throttled to `runtime.idle_interval_min`.
 
 ## Autopilot (the `/ax:build` flow rules)
-One pass per minute, for each open PR into the integration branch by the build's identity:
+`autopilot` runs one pass; `autopilot --loop [--interval <s>]` runs one pass per minute (or
+per interval), one instance per run folder: `autopilot.pid`, which counts only while that pid's
+command line is this script's autopilot loop (the runner's `runner.pid` works the same way).
+**While the pause file exists the autopilot only alerts**: no reviews, fix rounds, catch-ups
+or merges.
+
+A PR's tickets: a first body line `Tickets: A, B` (batches write it) is the list; else the ids
+in the title and first body line; else the first id in the branch name. Ids match
+`runtime.ticket_id_pattern`.
+
+Each pass, for each open PR into the integration branch by the build's identity:
 1. Draft: skip (a batch PR stays a draft until its builder marks it ready).
+1a. A PR naming a ticket listed in `<runtime>/blocked.txt` (one ticket id per line, written by
+   the coordinator): alert once and leave the PR alone.
 2. PR CI red: alert once.
-3. CI green, no review queued or finished: queue a `review` job.
-4. Latest review says "fix first" and no `fix` job for this PR ended **ok** after it: queue a
-   `fix` job, unless any job on the same branch is still alive (wait for it). Only jobs of kind
-   `fix` for this PR count as the fix round; a resumed builder never does.
-5. Ready to merge when: the review says merge (or its fix round ended ok after it), PR CI green,
+3. CI green, no review queued or finished: queue a `review` job, recording the PR head.
+   **Backend and frontend:** files under `runtime.frontend_paths` need the frontend verifier,
+   any other file the backend one (no frontend paths configured = backend only). A PR touching
+   both gets a backend review first, then a frontend review; it is ready only when both said
+   merge (a fix round counted as in 4 stands for the review that asked for it).
+   The verdict is the **first non-empty line** of the review's report, matched exactly
+   (case-insensitive, trimmed, trailing punctuation and markdown emphasis allowed): `merge`, or
+   `fix first` / `fix-first`. Anything else is no verdict, never a merge. A review that finished
+   ok with no verdict: alert once ("review of #N gave no verdict"); no new review for that head
+   (a new head may be reviewed).
+4. Latest review says "fix first": a fix round counts only if a `fix` job for this PR ended
+   **ok** after the review **and** the PR head now differs from the reviewed head. Until then
+   queue a `fix` job (recording the reviewed head), unless any job on the same branch is
+   queued, running or parked (wait for it). Only jobs of kind `fix` for this PR count; a resumed
+   builder never does. A fix round that ended ok with the head unchanged: alert once, no merge,
+   one more fix round. **At most two fix rounds per PR** (W7; a resume is part of its round, a
+   cancelled round does not count): when the review still says fix first after them, alert once
+   and wait for the coordinator.
+5. Ready to merge when: the review says merge (or its fix round counted as above), no job on
+   the branch is queued, running or parked, PR CI green,
    integration CI green and finished, and the branch **contains the integration branch or
    shares no files with what is new there**, unless either side touches `runtime.risky_paths`
    (then it must contain it). At most one merge per pass.
 6. Ready but behind with overlap or a conflict: queue a `catchup` job (merge the integration
-   branch in, never rebase; targeted tests; push).
+   branch in, never rebase; targeted tests; push), recording the PR head. At most two catch-ups
+   per PR head (a resume is part of the same one); then alert once and wait for the
+   coordinator.
 7. Integration CI red: no merges; alert. The coordinator decides revert or fix forward
-   (decisions 2026-11-24).
+   (decisions 2026-11-24). **Fix forward:** the coordinator writes the PR number into
+   `<runtime>/fix-forward`; that one PR may merge while integration CI is red (all its other
+   rules still apply), and the file is removed after the merge.
 Every action is an event. After a merge, every ticket the PR names is closed (a batch closes
 all of them).
 
@@ -160,10 +267,51 @@ than `runtime.cleanup.keep_days`. Report the space actually returned, not the si
 `events.jsonl`: one JSON object per line, `{"t": ISO, "type": ..., "text": ..., ...}`. Types:
 `queue`, `launch`, `end`, `park`, `resume`, `merge`, `review`, `fix`, `catchup`, `alert`,
 `capacity`, `cleanup`, `account`, `decision`, `handover`. The runtime writes them itself, so a
-run can always be measured.
+run can always be measured. The coordinator adds its own with `event <type> <text>` (marked
+`"by": "coordinator"`).
+
+## CLI for the coordinator and skills
+- `status [--json]`: first line `runtime: <folder>`, then one row per job; `--json` gives
+  `{runtime_dir, paused, jobs}` with each job's `pid`, `started`, `ended`, `last_activity`,
+  `resume_of`, `park_until`, `hold`, grade, outcome, account and cost.
+- `result <id>`: the result text of a job that finished ok (else refused, exit 1).
+- `event <type> <text>`: one event; an unknown type is bad usage (exit 2).
+- Also `stop`, `resume`, `clean`, `kill`, `launch`, `unpark`, `cancel`, `pause`, `unpause`,
+  `account`, `lane`, `autopilot`, `runner`, `tick`, `sample`, `cleanup` (above and
+  `runtime.mjs help`). Exit 0 done, 1 refused, 2 bad usage.
 
 ## Settings
 Under `runtime:` in project settings (`config.md`). All optional; defaults in parentheses.
+
+**Where they are read from**, later layers overriding earlier ones key by key (mappings merge,
+lists and values replace):
+1. Built-in defaults (the table below).
+2. `defaults` in `<config dir>/stax/domain.yml` (`<config dir>` = `$CLAUDE_CONFIG_DIR`, else
+   `~/.claude`).
+3. The project file, the first that exists: `<main checkout>/.stax/config.yml` (the main
+   checkout is found from any worktree, so a ticket branch's copy is never read), else
+   `<config dir>/stax/projects/<repo>.yml`; when both exist the first wins and a warning names
+   the other. `--config <file>` replaces this step.
+4. **The machine layer**, `<config dir>/stax/machine.yml`: machine limits live here, never in
+   a committed file. It holds `version: 1` and `runtime:` with only `capacity`, `accounts`,
+   `reserved` and `slots`, validated like the rest; any other key is an error. Its values
+   override the project's for those keys.
+
+```yaml
+# <config dir>/stax/machine.yml
+version: 1
+runtime:
+  capacity:
+    max_load5: 30
+  slots:
+    cpu: 1
+  accounts:
+    - name: main
+      config_dir: ~/.claude-main
+```
+
+`identity` comes from `domain.yml` (a project file given with `--config` may set it, for
+tests). The run folder defaults to `<config dir>/stax/runs/<project>/`.
 
 | Key | Value |
 |---|---|
@@ -173,7 +321,7 @@ Under `runtime:` in project settings (`config.md`). All optional; defaults in pa
 | `launch_gap_s` | seconds between launches (`60`) |
 | `lane_lease_s` | lane lease before it expires (`2400`) |
 | `slots.cpu`, `.memory` | local test slots per profile (`2`, `2`) |
-| `capacity.min_free_pages` | (`20000`) |
+| `capacity.min_free_pages` | available pages, see "Capacity gate" (`32000`, about 500 MB at 16 KB pages) |
 | `capacity.max_swapout_per_min` | pages swapped out per minute (`5000`) |
 | `capacity.max_compressor_growth_mb_per_min` | (`300`) |
 | `capacity.max_load5` | (`40`) |
@@ -186,6 +334,8 @@ Under `runtime:` in project settings (`config.md`). All optional; defaults in pa
 | `guard.quiet_hours` | `"HH:MM-HH:MM"` (`null`) |
 | `idle_interval_min` | report schedules when idle (`60`) |
 | `risky_paths` | path prefixes that force "contains the integration branch" (`[]`) |
+| `frontend_paths` | path prefixes reviewed by the frontend verifier (`[]` = backend only) |
+| `ticket_id_pattern` | regular expression for a ticket id (`[A-Z][A-Z0-9]+-\d+\|T\d+`) |
 | `full_local_check` | `idle`, `never` or `always` (`idle`) |
 | `cleanup.commands` | list of `command` and `path` and `max_gb` (`[]`) |
 | `cleanup.keep_days` | job outputs (`30`) |
