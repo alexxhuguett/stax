@@ -11,6 +11,10 @@
 //         input: branch <name> <full commit sha>
 //       Otherwise one line on stderr starting "shape:", ending with the usage, exit 2.
 //       Nothing is read or changed apart from the file or branch named.
+//   node shape.mjs cap <approved children> [--extra-pct <n>]
+//       The parent's hard cap (tickets.md, "Hard cap per parent"; --extra-pct is
+//       tickets.cap_extra_pct, default 10): prints "cap <n>: <approved> approved + <pct>%",
+//       the detail of the parent's `decision` milestone. Exit 2 on anything else.
 //   node shape.mjs plan <staging folder> [--parent <id>]
 //       Checks a staged plain-files plan (the drafts plus copies of the project's other
 //       tickets, so that overlaps with open work are found): one line per problem, then
@@ -305,8 +309,35 @@ export function checkPlanFolder(dir, parentId = null) {
   return { problems, parent: parent.id, children: children.map((c) => c.id), waves };
 }
 
+/**
+ * The hard cap per parent (tickets.md, "Hard cap per parent"): the approved set plus
+ * `pct` percent of it, the extra rounded up, so 20 at 10% is 22 and 11 is 13.
+ */
+export function ticketCap(approved, pct = 10) {
+  if (!Number.isSafeInteger(approved) || approved < 1) throw new UsageError('the approved set needs at least one child ticket');
+  if (!Number.isSafeInteger(pct) || pct < 0) throw new UsageError('tickets.cap_extra_pct must be an integer >= 0');
+  return approved + Math.ceil((approved * pct) / 100);
+}
+
+/** The parent's `decision` milestone detail that records the cap. */
+export function capLine(approved, pct = 10) {
+  return `cap ${ticketCap(approved, pct)}: ${approved} approved + ${pct}%`;
+}
+
 function main(argv) {
   const [cmd, ...rest] = argv;
+  if (cmd === 'cap') {
+    const usage = 'usage: node shape.mjs cap <approved children> [--extra-pct <n>]';
+    const n = /^[1-9][0-9]{0,5}$/.test(rest[0] ?? '') ? Number(rest[0]) : null;
+    const withPct = rest.length === 3 && rest[1] === '--extra-pct' && /^(0|[1-9][0-9]{0,3})$/.test(rest[2]);
+    const pct = withPct ? Number(rest[2]) : 10;
+    if (n === null || !(rest.length === 1 || withPct)) {
+      process.stderr.write(`shape: cap: give the number of children in the approved set (1 or more) and, optionally, --extra-pct with an integer >= 0. ${usage}\n`);
+      return 2;
+    }
+    process.stdout.write(`${capLine(n, pct)}\n`);
+    return 0;
+  }
   if (cmd === 'input') {
     const r = checkInput(rest);
     if (!r.ok) {
@@ -350,7 +381,7 @@ function main(argv) {
     process.stdout.write(`plan: OK, parent ${r.parent}, ${r.children.length} children in waves ${r.waves.join(', ')}\n`);
     return 0;
   }
-  process.stderr.write('shape: usage: node shape.mjs input [<argument>] | plan <staging folder> [--parent <id>]\n');
+  process.stderr.write('shape: usage: node shape.mjs input [<argument>] | plan <staging folder> [--parent <id>] | cap <approved children> [--extra-pct <n>]\n');
   return 2;
 }
 

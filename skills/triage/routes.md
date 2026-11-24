@@ -102,3 +102,26 @@ S (one session)
   `/ax:explore How should support staff find an order faster?`, then
   `/ax:shape <the chosen prototype note>`.
 <!-- cc:end -->
+
+## Findings and the cap
+
+Decisions 2026-11-24, "No follow-up tickets" and "Findings from other people's agents".
+
+- **Confirmed first.** A finding from another person's agent (an auditor, a teammate's
+  agent in a shared chat) reaches triage only with the coordinator's confirmation: a
+  reproduction (failing test, run, screenshot) or the code checked against the project's
+  rules. Put it in the ticket's `References`, so the owner can see it was checked, not
+  only filed. Without one, create nothing and say "not confirmed yet".
+- **A confirmed finding is a normal ticket.** It takes the `small` route's ticket (or
+  `large` when it needs a plan) and the normal flow; the owner's approval per ticket is
+  not needed for a confirmed finding the coordinator files under a running parent.
+- **The cap.** Every new ticket under a parent, a confirmed finding, an audit result or
+  owner feedback, counts against that parent's ticket cap: the newest `decision`
+  milestone `cap <n>: ...` on the parent. Before `create`, count the parent's children
+  (`get` the parent and its `## Children`, plus children that name it): at or above the
+  cap, create nothing and ask the owner to raise the cap, replace a ticket, or leave the
+  work out, since only the owner raises a cap.
+- **Not a follow-up.** A gap in a ticket being built or reviewed is fixed in its PR or
+  written off in the PR body; triage refuses it with `triage: <id> is being built; fix
+  the gap in its PR or write it off there`, so the ticket list does not grow behind a
+  ticket's back.

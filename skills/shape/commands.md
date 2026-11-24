@@ -143,6 +143,33 @@ another tracker, list the open tickets again as for staging, put stand-ins for t
 for the new tickets (real ids) in a fresh folder, and run both checks there. Only when
 both are clean set the states.
 
+## Ticket cap
+
+Set once, when the owner approves the set (tickets.md, "Hard cap per parent"): the
+approved children plus `tickets.cap_extra_pct` percent (project settings, default 10),
+the extra rounded up. Count the children the `plan` line names (`plan: OK, parent
+ACME-20, 3 children ...`):
+
+```sh
+node "$SHAPE" cap 3 --extra-pct 10
+```
+
+It prints `cap 4: 3 approved + 10%`. Record exactly that line on the parent:
+
+```sh
+node "$TP" log ACME-20 decision "cap 4: 3 approved + 10%" --actor coordinator --dir "$DIR"
+```
+
+At the cap the coordinator creates no new child and asks the owner instead; only the
+owner raises it, as a newer `cap` line. With another tracker, use its `log milestone` row.
+
+## Research
+
+When the plan depends on facts outside the repo, queue one `research` job as `/ax:explore`
+does (its commands.md, "Research job"): the question, the scope and "a source for every
+claim", profile `light`, then read its result once it finished `ok`. A failed job is
+said as failed; never fill in its answer yourself.
+
 With a tracker that assigns ids: keep a table staged id -> real id; before each create,
 replace staged ids in `blocked_by` and in the `## Blocked by` section with the real ones.
 The parent is created first, so its `## Children` names the children by wave and title
