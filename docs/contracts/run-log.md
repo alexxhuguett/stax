@@ -6,7 +6,10 @@ digest and `/ax:retro` can rebuild what happened without a transcript. **Impleme
 conditions), W11 (status and digest read it; three stop levels), W1 and W12 (permission
 granted in conversation is logged), W9 (signals for `/ax:retro`; accepted grammar for
 the lines a reader matches), W7/W8 as refined by decision 2026-11-11 "The coordinator
-decides narrow verification failures itself" (its decisions are logged for the digest).
+decides narrow verification failures itself" (its decisions are logged for the digest),
+and the 2026-11-24 decisions "No follow-up tickets from existing tickets" (written-off
+gaps; `merged-with-follow-up` is legacy), "When `dev` goes red: revert or fix forward" and
+"The coordinator can hand over" (both in "Lessons from the field-run logs").
 
 ## Location
 `run-log.md` in the project's run folder (`run-folder.md`). Append only; the coordinator
@@ -30,7 +33,7 @@ Parse with: `^(\S+) (\S+) (\S+)(?: (.*))?$` on event lines.
 
 | Event | Ticket | Detail |
 |---|---|---|
-| `approved` | id | a ticket or plan approved, and by whom (owner, or coordinator for a W4 follow-up) |
+| `approved` | id | a ticket or plan approved, and by whom (owner, or coordinator for a confirmed finding from another person's agent) |
 | `started` | id | who was launched (`worker launched`) |
 | `built` | id | the worker finished and pushed: commit |
 | `verifying` | id | verifier launched: round and commit |
@@ -49,7 +52,11 @@ Parse with: `^(\S+) (\S+) (\S+)(?: (.*))?$` on event lines.
 | `stopped` | `-` or id | `stop` or "stop <ticket>"; what was mid-flight follows |
 | `budget-hit` | id or `-` | which budget, spent vs cap |
 | `dev-broken` | `-` | failing check and the suspected merge |
-| `dev-fixed` | `-` or id | fix ticket merged or merge reverted |
+| `revert` | `-` | the coordinator reverted a breaking merge (Merges and handovers, below) |
+| `fix-forward` | `-` | the coordinator chose to fix the integration branch forward (Merges and handovers, below) |
+| `dev-fixed` | `-` or id | fix-forward PR merged or merge reverted |
+| `written-off` | id | a gap written off in a merged PR instead of fixed (Merges and handovers, below) |
+| `handover` | `-` | another session took over coordination (Merges and handovers, below) |
 | `digest` | `-` | digest written; its path in the docs location |
 | `run-start` | parent id | `/ax:build` started or restarted |
 | `run-end` | parent id | why it stopped (all done, budget, workday end, dev broken, owner) |
@@ -64,11 +71,13 @@ Unknown events are kept and shown as is, never dropped.
 
 ## Decided for you
 Decision 2026-11-11, "The coordinator decides narrow verification failures itself", lets
-the coordinator grant an extra grammar round, merge with a follow-up, or block and ask,
-without asking the owner first; every such decision goes into the digest under "Decided
-for you" (`digest.md`). The coordinator logs each one as a `decision` event whose detail
-starts with `decided-for-you:`. This is the **accepted grammar** (W9) for those lines,
-matched against the whole line:
+the coordinator grant an extra grammar round, or block and ask, without asking the owner
+first; every such decision goes into the digest under "Decided for you" (`digest.md`).
+The coordinator logs each one as a `decision` event whose detail starts with
+`decided-for-you:`. Its other decisions taken alone (a revert, a fix forward, a gap
+written off, a handover) have their own events, in "Merges and handovers" below, and go
+into the same digest section. This is the **accepted grammar** (W9) for the
+`decided-for-you:` lines, matched against the whole line:
 
 ```text
 ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) decision ([A-Za-z0-9_-]+) decided-for-you: (extra-round|merged-with-follow-up|blocked); (fail-safe|fail-open|-); follow-up ([A-Za-z0-9_-]+); (\S.*)$
@@ -80,7 +89,7 @@ accepted only when it matches **and** all of these hold:
 | Outcome (3) | Why (4) | Follow-up (5) | Meaning |
 |---|---|---|---|
 | `extra-round` | `-` | `-` | one extra grammar round granted |
-| `merged-with-follow-up` | `fail-safe` | a ticket id, not `-` | every remaining failure fails safe; merged, the rest goes to the follow-up |
+| `merged-with-follow-up` | `fail-safe` | a ticket id, not `-` | **legacy: read, never written.** Every remaining failure failed safe; merged, the rest went to the follow-up |
 | `blocked` | `fail-open` | `-` or a ticket id | something fails open; blocked and asked to the owner |
 
 - The ticket (2) is a ticket id, never `-`: these decisions are always about one ticket.
@@ -102,8 +111,12 @@ accepted only when it matches **and** all of these hold:
   dropped, or a garbled one shown as a decision the coordinator may not have taken.*
 - Every other `decision` line (the owner's answers, decisions made with the owner) is
   not checked against this grammar and keeps working as before.
-- Blocking also writes the usual `blocked` event and merging the usual `merged` and
-  `proposed` or `approved` events; the `decision` line records why.
+- Blocking also writes the usual `blocked` event; the `decision` line records why.
+- **`merged-with-follow-up` is legacy** (decision 2026-11-24, "No follow-up tickets from
+  existing tickets"): nothing merges with a follow-up any more; a fail-safe gap is fixed
+  in the PR or written off (a `written-off` line, below). Readers still accept, check and
+  list old lines of this outcome exactly as before, so an old run log reads the same; a
+  writer never writes a new one, and the coordinator's skills give it no way to.
 
 ```text
 2026-11-10T14:20Z decision ACME-14 decided-for-you: extra-round; -; follow-up -; done-when 1 fails on empty query only
@@ -111,7 +124,8 @@ accepted only when it matches **and** all of these hold:
 2026-11-10T15:30Z decision ACME-18 decided-for-you: blocked; fail-open; follow-up -; done-when 2 lets an unquoted path through
 2026-11-10T15:40Z decision - the owner chose CSV for ACME-13
 ```
-The first three are accepted. The last is an ordinary decision and is not checked. These
+The first three are accepted (the second is a legacy outcome, still read). The last is
+an ordinary decision and is not checked. These
 would be reported as malformed: `decided-for-you: merged; fail-safe; follow-up ACME-17;
 ...` (unknown outcome), `decided-for-you: merged-with-follow-up; fail-open; follow-up
 ACME-17; ...` (merging needs `fail-safe`), `Decided for you: ACME-14 got another round`
@@ -150,6 +164,55 @@ Both are accepted. These are malformed: `owner-grant: g2; rounds 4, 5; ...` (a l
 (below 3), `Owner grant: g2 for rounds 4-5` (does not match), and an ACME-19 `g2`
 covering round 4 (overlaps `g1`). `extra grammar round granted to ACME-19 (round 5)` is
 free text: it is not a grant and grants nothing.
+
+## Merges and handovers
+Decisions the coordinator takes alone under the 2026-11-24 rules, each with its own event
+word and an **accepted grammar** (W9), matched against the whole line. Like the
+`decided-for-you:` lines, they go into the digest under "Decided for you". `<ts>` is the
+timestamp pattern above, `<id>` is a ticket id (`[A-Za-z0-9_-]+`, never `-`), `<ids>` is
+one or more `<id>` joined by `,` with no spaces, `<pr>` is `#` and a PR number, or `-`
+when the project has no code host, `<sha>` is 7 to 40 lowercase hex characters.
+
+| Event | Line | Written when |
+|---|---|---|
+| `revert` | `<ts> revert - <pr> <sha>; tickets <ids>; <failing check>; <note>` | the integration branch went red and the coordinator reverted the breaking merge `<sha>` of PR `<pr>`, whose tickets get a fix round |
+| `fix-forward` | `<ts> fix-forward - <pr> <sha>; tickets <ids>; fix <pr>; <note>` | it went red and the coordinator fixes forward instead: the break is in tests or CI alone, its cause is known and the fix is a few lines. `fix` names the fix PR (`-` until it is open); if the branch is not green within an hour, a `revert` line follows |
+| `written-off` | `<ts> written-off <id> <pr>; <gap>; <reason>` | a PR merged with a gap of ticket `<id>` written off in its `## Written off` section instead of fixed: one line per gap, copied from the PR body when it merges. A gap that fails open is never written off; it blocks the PR |
+| `handover` | `<ts> handover - from <who>; to <who>; <note>` | a session took over coordination from another (on the same or another account); `<who>` is one word, the session's account name from the runtime's pool or `owner` |
+
+```text
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) revert - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); ([^;]+); (\S.*)$
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) fix-forward - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); fix (#[1-9][0-9]*|-); (\S.*)$
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) written-off ([A-Za-z0-9_][A-Za-z0-9_-]*) (#[1-9][0-9]*|-); ([^;]+); (\S.*)$
+^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z) handover - from ([A-Za-z0-9_.-]+); to ([A-Za-z0-9_.-]+); (\S.*)$
+```
+
+- Notes and gaps are one plain sentence each, with no `;` inside a field that the grammar
+  ends with `;`. No secrets, no personal data.
+- **Order:** a `revert` or `fix-forward` line follows the `dev-broken` line it answers and
+  comes before its `dev-fixed` line. A `fix-forward` that ran out of time is followed by a
+  `revert` for the same merge; both stay in the log.
+- **Malformed lines:** a line whose event is one of these four words and that does not
+  match its grammar is not listed as a decision. Readers report it as malformed, with its
+  line number and the first rule it breaks, as for `decided-for-you:` lines, and never
+  guess what it meant.
+- These events are never `decision` lines, so the round gate (`evidence.mjs rounds`) and
+  the `decided-for-you:` check do not read them.
+
+```text
+2026-11-24T02:10Z dev-broken - db-tests fails after #52 (ACME-19)
+2026-11-24T02:12Z fix-forward - #52 9c1e4b7; tickets ACME-19; fix -; two tests do not know the new orders table
+2026-11-24T02:40Z dev-fixed - fix forward #53 merged
+2026-11-24T03:05Z dev-broken - unit fails after #54 (ACME-20,ACME-21)
+2026-11-24T03:07Z revert - #54 4d2a0e1; tickets ACME-20,ACME-21; unit; the export now drops the header row
+2026-11-24T03:30Z dev-fixed - reverted #54
+2026-11-24T09:15Z written-off ACME-11 #50; no index on the search column; the table holds under a thousand rows
+2026-11-24T11:00Z handover - from pool-a; to pool-b; pool-a reached its usage limit
+```
+All are accepted. These are malformed: `revert - 54 4d2a0e1; ...` (the PR needs `#`),
+`fix-forward - #52 9c1e4b7; tickets ACME-19; fix-forward: two tests` (no `fix <pr>;`),
+`written-off - #50; ...` (a written-off gap names its ticket), and `handover - pool-b took
+over` (no `from` and `to`).
 
 ## Verification records
 The round gate (`evidence.mjs rounds`, `evidence.md` "Extra rounds") counts a ticket's
@@ -197,7 +260,7 @@ reads the latest note and continues each ticket from its branch.
 2026-11-10T08:31Z started ACME-13 worker launched
 2026-11-10T09:10Z granted - force-push to t/ACME-13-export allowed by the owner
 2026-11-10T09:40Z blocked ACME-13 needs a decision: CSV or XLSX export?
-2026-11-10T11:15Z approved ACME-14 follow-up for ACME-12, approved by the coordinator (W4)
+2026-11-10T11:15Z approved ACME-14 confirmed finding from the audit, approved by the coordinator
 2026-11-10T11:20Z started ACME-14 worker launched
 2026-11-10T11:40Z built ACME-12 commit 3f2a9c1
 2026-11-10T11:41Z verifying ACME-12 verifier launched, round 1 on 3f2a9c1
