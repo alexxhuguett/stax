@@ -19,7 +19,7 @@ export const EXPECTED = [
   { script: 'hooks/scrub/scrub-writes.mjs', arg: null, event: 'PreToolUse', matcher: '^(Write|Edit|Bash)$', onFailure: 'block' },
   { script: 'hooks/agents/verifier-cant-edit.mjs', arg: null, event: 'PreToolUse', matcher: '^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell)$', onFailure: 'block' },
   { script: 'hooks/session/run.mjs', arg: 'heartbeat', event: 'PostToolUse', matcher: null, onFailure: null },
-  { script: 'hooks/agents/stop-entry.mjs', arg: null, event: 'SubagentStop', matcher: '^(ax:)?(worker|verifier)$', onFailure: null },
+  { script: 'hooks/agents/stop-entry.mjs', arg: null, event: 'SubagentStop', matcher: '^(ax:)?(worker|verifier|backend-verifier|frontend-verifier)$', onFailure: null },
   { script: 'hooks/agents/stop-entry.mjs', arg: null, event: 'Stop', matcher: null, onFailure: null },
 ];
 
@@ -95,8 +95,8 @@ test('the matchers send each hook the tools its README names', () => {
   for (const s of ['startup', 'resume', 'clear', 'compact']) assert.ok(matcherMatches(start, s), s);
   assert.ok(!matcherMatches(start, 'fork'), 'fork carries the parent context already');
   const sub = readRegistered().find((r) => r.event === 'SubagentStop').matcher;
-  for (const a of ['worker', 'verifier', 'ax:worker', 'ax:verifier']) assert.ok(matcherMatches(sub, a), a);
-  for (const a of ['researcher', 'ax:prototyper', 'Explore', 'xworker', 'ax:verifier2']) assert.ok(!matcherMatches(sub, a), a);
+  for (const a of ['worker', 'verifier', 'ax:worker', 'ax:verifier', 'backend-verifier', 'ax:backend-verifier', 'frontend-verifier', 'ax:frontend-verifier']) assert.ok(matcherMatches(sub, a), a);
+  for (const a of ['researcher', 'ax:prototyper', 'Explore', 'xworker', 'ax:verifier2', 'ax:backend-verifier2', 'other-verifier', 'ax:frontend']) assert.ok(!matcherMatches(sub, a), a);
 });
 
 // The tool lists come from the tools reference (code.claude.com/docs/en/tools-reference,

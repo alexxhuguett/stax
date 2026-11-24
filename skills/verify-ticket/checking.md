@@ -1,9 +1,46 @@
-# Checking the done-when items (steps 5 to 7, 9)
+# Checking: sides, what blocks, and the done-when items (steps 2 and 5 to 8)
 
 How to check each layer so that a `pass` is proof, not agreement with the worker.
 
+## Sides
+
+A changed path is **frontend** when it is under the verify skill's frontend paths, else,
+with no paths set, when it is a screen, style or client file (`.tsx`, `.jsx`, `.vue`,
+`.svelte`, `.css`, `.scss`, `.html`, templates, images, translation files). Everything else
+is **backend**. A ticket with paths on both sides gets both sides checked; one side with
+nothing changed is skipped and the Header says so (`Sides: backend; frontend unchanged`).
+- As `backend-verifier` on a ticket with frontend paths: mark the frontend items
+  `not verified` ("frontend side: frontend-verifier next"); the frontend verifier fills
+  them in on the same commit and bundle.
+- As `frontend-verifier`: run after the backend verifier's report when there is one; keep
+  its parts of `verdict.md`, replace the frontend items, and recount.
+
+## What blocks
+
+**Read to aim, run to block.** Read the diff to choose attacks; block only with evidence.
+
+1. Draft it in step 2, before anything runs, and save it as `BUNDLE/blocking.md` once the
+   bundle exists (step 3): a numbered list of what
+   counts as a real problem for this ticket:
+   - each "done when" item, failing when run;
+   - each rule from the rules list the diff can break, by its name or number;
+   - the general list: a crash or unhandled error on the path; personal data or a secret
+     where the rules forbid it; a flaky test; a broken merged state; tampering; on
+     screens, a broken language, a lost focus or keyboard trap, an element or text the
+     design shows that is missing or different.
+2. A `fail` names the line of `blocking.md` it breaks and links its evidence: a failing
+   run (command and output), a screenshot, or a measurement. Without both, it is not a
+   `fail`.
+3. Everything else is a note under `## For the owner`, one line each, starting
+   `Note (not blocking):` with file:line: a code opinion, a risk you could not reproduce,
+   a better design, a style point. A suspected problem you tried and could not show also
+   goes under `## Not verified` with what you tried.
+
 ## L0 formal
 
+- **CI first.** When the code host has a CI result for `COMMIT`, read it instead of running
+  the checks again ([commands.md](commands.md), "CI"): each required job is one check,
+  pass or fail. Run the checks below only when there is no CI result for `COMMIT`.
 - Run the formal checks of the project's verify skill (or, for a project without one,
   the one check command its agent instructions or README name), with output to
   `BUNDLE/logs/formal.txt`. Count pass and fail from the output, never from memory.
@@ -22,7 +59,8 @@ For each "done when" item, in brief order:
 1. Read the item and the decisions or contracts it cites. Write down what would prove
    it and what would disprove it before you run anything, so that the proof is not
    chosen after seeing the result.
-2. Run the worker's tests for it, then **your own inputs**: one ordinary case, the edge
+2. Take the worker's tests' result from CI (or from your formal run when there is no
+   CI), then run **your own inputs**: one ordinary case, the edge
    cases (empty, one, many, the boundary values, the largest allowed), and bad cases
    (wrong type, missing field, malformed text). A test suite written by the worker only
    proves what the worker thought of.
@@ -56,7 +94,7 @@ Follow the thing as its user would, literally, on a small example:
 
 - **An app:** the Drive section of the project's verify skill, on this checkout's own
   ports and test database; before and after screenshots per step, console and network
-  errors in `logs/`.
+  errors in `logs/`. Screens follow [frontend.md](frontend.md) in full.
 - **A skill or other instructions:** read it as the agent that will run it would, and
   walk every step on a small example (a scratch folder under `BUNDLE/logs/`, or a
   temporary folder you delete before finishing). Note each step that needs guessing,
@@ -71,8 +109,8 @@ as `not verified` with the reason, never as `pass`.
 ## Fail open or fail safe (step 9)
 
 Every `fail` item gets exactly one of these in its `Why:` line, so that the coordinator
-can apply its rule (merge with a follow-up only when everything fails safe; block and ask
-the owner when anything fails open):
+can apply its rule (a fail-safe gap is fixed in the PR or written off with a reason; a
+fail-open gap always blocks):
 
 - **fail open:** lets through what it should stop. Accepts input outside the grammar,
   allows a forbidden action, reports pass on something broken, leaks a secret, writes

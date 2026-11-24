@@ -11,6 +11,8 @@
 //   node render.mjs diff     --staged <dir> --installed <dir>
 //   node render.mjs install  --staged <dir> --to <dir>
 //   node render.mjs doctor   --skill <dir>
+//   node render.mjs rules    --to <repo-relative path of the rules list> [--repo <dir>]
+//       Writes the rules list skeleton there; refuses when the file already exists.
 //
 // Exit 0 on success, 1 on a failed doctor, 2 on bad input or usage (one message on stderr).
 
@@ -26,7 +28,10 @@ export const TEMPLATES = path.resolve(HERE, '..', 'templates');
 export const DEFAULT_TARGET = '.claude/skills/verify';
 export const DRAFT_BEGIN = '<!-- verify:draft:begin -->';
 export const DRAFT_END = '<!-- verify:draft:end -->';
-export const GENERATED_FILES = ['SKILL.md', 'evidence-format.md', 'helpers.mjs', 'verify.json'];
+export const GENERATED_FILES = ['SKILL.md', 'evidence-format.md', 'helpers.mjs', 'sides.md', 'verify.json'];
+// verify.json keys added after the first version: optional, so that a verify.json written
+// before them still renders (their sections then say they are not set up).
+export const OPTIONAL_KEYS = ['rules', 'backend', 'frontend'];
 export const CONTRACTS = path.resolve(HERE, '../../../docs/contracts');
 export const PLUGIN_JSON = path.resolve(HERE, '../../../.claude-plugin/plugin.json');
 export const STAMP_RE = /^<!-- stax-version: (\S+) -->$/m;
@@ -38,6 +43,7 @@ export const EVIDENCE_SECTIONS = [
   ['run-folder.md', 'Layout'],
   ['evidence.md', 'Where'],
   ['evidence.md', 'verdict.md'],
+  ['evidence.md', 'Backend and frontend'],
   ['evidence.md', 'Rules'],
 ];
 
@@ -47,6 +53,7 @@ const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
 const TOKEN_RE = /\{(slot|db|port[0-9]*)\}/g;
 const SECRET_NAME_RE = /KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIAL/i;
+const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 // Values that look like a secret. Secrets are referenced by name, never written (W12).
 const SECRET_PATTERNS = [
@@ -93,6 +100,11 @@ function int(v, where, min, max) {
   if (!Number.isInteger(v) || v < min || v > max) fail(`${where}: must be a whole number from ${min} to ${max}`);
   return v;
 }
+function repoPath(v, where) {
+  text(v, where);
+  if (path.isAbsolute(v) || v.split(/[\\/]/).includes('..')) fail(`${where}: must be a path inside the repo`);
+  return v;
+}
 function named(v, where) {
   if (!isObj(v)) fail(`${where}: must be an object with "name" and "command"`);
   keysOnly(v, where, ['name', 'command']);
@@ -114,7 +126,7 @@ function strings(value, where, out = []) {
 export function validateSpec(spec) {
   if (!isObj(spec)) fail('the answers must be a JSON object');
   const keys = ['version', 'project', 'type', 'summary', 'stack', 'run_folder', 'prerequisites', 'files', 'credentials', 'ports', 'database', 'env', 'setup', 'launch', 'smoke', 'formal', 'behaviour', 'drive', 'cleanup'];
-  keysOnly(spec, 'verify.json', keys);
+  keysOnly(Object.fromEntries(Object.entries(spec).filter(([k]) => !OPTIONAL_KEYS.includes(k))), 'verify.json', keys);
   if (spec.version !== 1) fail('version: must be 1');
   if (!isText(spec.project) || !PROJECT_RE.test(spec.project)) fail('project: letters, digits, ".", "_" and "-" only');
   if (!TYPES.includes(spec.type)) fail(`type: must be one of ${TYPES.join(', ')}`);
@@ -184,6 +196,41 @@ export function validateSpec(spec) {
     })(),
     cleanup: list(spec.cleanup, 'cleanup', text),
   };
+  if (Object.hasOwn(spec, 'rules')) {
+    out.rules = spec.rules === null ? null : repoPath(spec.rules, 'rules');
+    if (out.rules && !out.rules.endsWith('.md')) fail('rules: the rules list is a Markdown file (.md) in the repo');
+  }
+  if (Object.hasOwn(spec, 'backend')) {
+    const b = spec.backend;
+    if (b === null) out.backend = null;
+    else {
+      if (!isObj(b)) fail('backend: must be an object with "paths", "repeat" and "runs", or null');
+      keysOnly(b, 'backend', ['paths', 'repeat', 'runs']);
+      out.backend = { paths: list(b.paths, 'backend.paths', repoPath), repeat: textOrNull(b.repeat, 'backend.repeat'), runs: int(b.runs, 'backend.runs', 2, 20) };
+      if (out.backend.repeat && !out.backend.repeat.includes('{targets}')) fail('backend.repeat: must use {targets}, so that repeat runs cover only the changed packages');
+    }
+  }
+  if (Object.hasOwn(spec, 'frontend')) {
+    const f = spec.frontend;
+    if (f === null) out.frontend = null;
+    else {
+      if (!isObj(f)) fail('frontend: must be an object with "paths", "languages", "design" and "demo", or null');
+      keysOnly(f, 'frontend', ['paths', 'languages', 'design', 'demo']);
+      const languages = list(f.languages, 'frontend.languages', (v, w) => {
+        if (typeof v !== 'string' || !LANGUAGE_RE.test(v)) fail(`${w}: a language code such as en or pt-BR`);
+        return v;
+      });
+      if (languages.length === 0) fail('frontend.languages: name at least one language, so that every supported language is driven');
+      let demo = null;
+      if (f.demo !== null) {
+        if (!isObj(f.demo)) fail('frontend.demo: must be an object with "command" and "ready_url", or null');
+        keysOnly(f.demo, 'frontend.demo', ['command', 'ready_url']);
+        demo = { command: text(f.demo.command, 'frontend.demo.command'), ready_url: text(f.demo.ready_url, 'frontend.demo.ready_url') };
+        if (!/^https?:\/\//.test(demo.ready_url)) fail('frontend.demo.ready_url: must be an http:// or https:// URL');
+      }
+      out.frontend = { paths: list(f.paths, 'frontend.paths', repoPath), languages, design: textOrNull(f.design, 'frontend.design'), demo };
+    }
+  }
   if (out.stack.length === 0) fail('stack: name at least one language, framework or runtime');
 
   // Per type: a server needs ports and a launch; everything else needs a smoke command.
@@ -234,6 +281,11 @@ function checkOwnSlot(spec) {
   if (spec.launch) {
     if (!spec.launch.ready_url.includes('{port}')) fail('launch.ready_url: must use {port}, so that the doctor checks this slot\'s app, not one on the default port');
     if (!envHas('port') && !carries(spec, spec.launch.command, 'port')) fail('launch: the app must get this slot\'s port, through env (for example "PORT": "{port}") or {port} in launch.command; otherwise it starts on its default port');
+  }
+  const demo = spec.frontend ? spec.frontend.demo : null;
+  if (demo) {
+    if (!demo.ready_url.includes('{port}')) fail('frontend.demo.ready_url: must use {port}, so that the demo runs on this slot, not the default port');
+    if (!envHas('port') && !carries(spec, demo.command, 'port')) fail('frontend.demo.command: the demo must get this slot\'s port, through env or {port} in the command');
   }
   if ((spec.type === 'web' || spec.type === 'api') && !spec.drive.entry.includes('{port}')) {
     fail('drive.entry: must use {port}, so that driving reaches this slot\'s app, not one on the default port');
@@ -339,6 +391,63 @@ export function normalizeTarget(target) {
   return t;
 }
 
+const NOT_SET = (what, key) => `Not set up: verify.json has no \`${key}\`. ${what} Re-run make-verifier to add it.`;
+
+/** The rules list, backend and frontend parts of sides.md. */
+export function sidesContext(spec, helpers) {
+  const paths = (ps) => (ps.length ? ps.map((p) => `\`${p}\``).join(', ') : 'none listed');
+  const rules = !Object.hasOwn(spec, 'rules')
+    ? NOT_SET('Verifiers then take attacks from the tickets and decisions only, and say so in the evidence.', 'rules')
+    : spec.rules === null
+      ? 'This project has no rules list (the owner chose none). Verifiers take attacks from the tickets and decisions only, and say so in the evidence.'
+      : [
+          `\`${spec.rules}\` in the repo: the project's privacy, data, statistics and domain rules,`,
+          'numbered so a finding can name the rule it breaks. Every agent reads it before it builds,',
+          "verifies or audits anything, other people's agents included; its data rules bind the",
+          'verifier too. Backend attacks come from it; a rule stated only in a chat or a brief does',
+          'not count until it is written there.',
+        ].join('\n');
+  const b = spec.backend;
+  const backend = !Object.hasOwn(spec, 'backend')
+    ? NOT_SET('Verifiers then treat every changed path that is not a screen, style or client file as backend, and run repeat runs with the behaviour commands.', 'backend')
+    : b === null
+      ? 'This project has no backend side.'
+      : [
+          `- **Paths:** ${paths(b.paths)}. A changed path under one of these is backend.`,
+          b.repeat
+            ? `- **Repeat runs:** \`${helpers} exec -- "${b.repeat.replace(/"/g, '\\"')}"\`, ${b.runs} times in a row, with \`{targets}\` replaced by the changed packages or test files; any failure in any run is a flaky test.`
+            : `- **Repeat runs:** no command set; run the changed tests ${b.runs} times through \`${helpers} exec\`.`,
+          '- **Attacks:** three to six from the rules list above and the diff, run against this slot\'s app and test data; invariant attacks route by route, comparing response sizes and times.',
+          '- **Merged state:** when a change touches the project\'s risky paths (`runtime.risky_paths` in the settings), check that the commit contains the latest integration branch.',
+        ].join('\n');
+  const f = spec.frontend;
+  const frontend = !Object.hasOwn(spec, 'frontend')
+    ? NOT_SET('Verifiers then treat screen, style and client files as frontend, drive in the default language only and say so, and the owner review has no demo command.', 'frontend')
+    : f === null
+      ? 'This project has no frontend side.'
+      : [
+          `- **Paths:** ${paths(f.paths)}. A changed path under one of these is frontend.`,
+          `- **Languages:** ${f.languages.map((l) => `\`${l}\``).join(', ')}. Every "done when" item is driven in each.`,
+          `- **Design:** ${f.design ? f.design : 'none set; side-by-side shots are then not possible and the evidence says so'}.`,
+          '- **Browser:** the Playwright MCP tools when the session has them, else the browser tool in the Drive section of SKILL.md.',
+          f.demo
+            ? `- **Demo** for the owner's review (the built app with a fake model): take the runtime's \`demo\` lane first, then start \`${helpers} exec -- "${f.demo.command.replace(/"/g, '\\"')}"\` in the background and wait until \`${f.demo.ready_url}\` answers; stop it and release the lane when the review ends.`
+            : '- **Demo:** no command set; the owner review then shows screenshots only.',
+        ].join('\n');
+  return { rules_section: rules, backend_section: backend, frontend_section: frontend };
+}
+
+/** Writes the rules list skeleton at a repo-relative path; refuses an existing file. */
+export function writeRulesSkeleton(repo, rel, { templates = TEMPLATES } = {}) {
+  repoPath(rel, '--to');
+  if (!rel.endsWith('.md')) fail('--to: the rules list is a Markdown file (.md)');
+  const target = path.join(repo, rel);
+  if (fs.existsSync(target)) fail(`${rel} already exists; edit it instead of replacing it`);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, fs.readFileSync(path.join(templates, 'rules.md'), 'utf8'));
+  return target;
+}
+
 /** Renders the verify skill. Returns { name: content } for every generated file. */
 export function renderSkill(rawSpec, target = DEFAULT_TARGET, { templates = TEMPLATES, contractsDir = CONTRACTS, pluginJson = PLUGIN_JSON } = {}) {
   const spec = validateSpec(rawSpec);
@@ -418,11 +527,13 @@ export function renderSkill(rawSpec, target = DEFAULT_TARGET, { templates = TEMP
     drive_notes: plainBullets(spec.drive.notes, 'none'),
   };
   ctx.drive = fill(read(`drive-${spec.type}.md`), ctx, `drive-${spec.type}.md`).trimEnd();
+  Object.assign(ctx, sidesContext(spec, helpers));
 
   return {
     'SKILL.md': fill(read('SKILL.md.tmpl'), ctx, 'SKILL.md.tmpl'),
     'evidence-format.md': renderEvidenceFormat({ contractsDir, pluginJson }),
     'helpers.mjs': read('helpers.mjs'),
+    'sides.md': fill(read('sides.md.tmpl'), ctx, 'sides.md.tmpl'),
     'verify.json': JSON.stringify(spec, null, 2) + '\n',
   };
 }
@@ -712,8 +823,13 @@ export function main(argv) {
       console.log(`draft mark removed: ${skillFile} (its doctor passed)`);
       return 0;
     }
+    case 'rules': {
+      const o = args(rest, ['to', 'repo']);
+      console.log(`wrote the rules list skeleton to ${writeRulesSkeleton(o.repo ?? process.cwd(), need(o, 'to'))}`);
+      return 0;
+    }
     default:
-      fail(`unknown command "${cmd ?? ''}" (detect, settings, render, diff, install, doctor)`);
+      fail(`unknown command "${cmd ?? ''}" (detect, settings, render, diff, install, doctor, rules)`);
   }
 }
 

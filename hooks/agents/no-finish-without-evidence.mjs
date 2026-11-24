@@ -4,7 +4,7 @@
 // evidence.md format, for the commit it is on (P4, W5, W7). Every other agent is let
 // through untouched. Rules and limits: hooks/agents/README.md.
 //
-// Events: SubagentStop (matcher ^(ax:)?(worker|verifier)$) and Stop (no matcher; it acts
+// Events: SubagentStop (matcher ^(ax:)?(worker|verifier|backend-verifier|frontend-verifier)$) and Stop (no matcher; it acts
 // only when the session itself runs as one of those agents with --agent).
 
 import fs from 'node:fs';
