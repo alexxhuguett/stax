@@ -24,8 +24,9 @@ by instruction, so that an agent can't talk its way past them.
   permission flow still applies (the hook never auto-approves); *ask* = exit 0 with
   `hookSpecificOutput.permissionDecision: "ask"` and a reason shown in the prompt;
   *block* = exit 2 with the reason on stderr. Constants live in `lib/protocol.mjs`.
-- **Fail closed:** a crash, a payload that isn't valid JSON, or a missing or malformed
-  settings file blocks with a reason that names the file and the fix. Both hooks export
+- **Fail closed:** a crash, a payload that isn't valid JSON, or a malformed settings file
+  blocks with a reason that names the file and the fix. A missing project settings file
+  blocks everything but onboarding's commands (see "No project settings"). Both hooks export
   `handle(payload, deps)`, and every outside read goes through `deps`: `readFile`, `git`,
   `env`, `homedir`.
 - **Speed:** a few local `git` calls (`rev-parse`, `symbolic-ref`, `config --get`) and file
@@ -198,12 +199,38 @@ settings are `<main checkout>/.stax/config.yml`, or else
 dir is `$CLAUDE_CONFIG_DIR`, or else `~/.claude`.
 
 - always-stop reads project settings on every Bash call. Outside a git repo there is no
-  project, so the defaults apply (`dev`, `main`, no deploy commands). **Inside a repo,
-  missing project settings block**, because the hook can't know the project's deploy
-  commands. A project file that sets a domain-only key (`allowed`, `never_read`, ...)
-  also blocks.
+  project, so the defaults apply (`dev`, `main`, no deploy commands). **Inside a repo
+  with no project settings file, only onboarding's commands run** (next section),
+  because the hook can't know the project's deploy commands. A file that is there but
+  malformed, has another `version` or sets a domain-only key (`allowed`, `never_read`,
+  ...) blocks everything.
 - repo-limits reads `domain.yml` only when a command can reach a remote, so a missing
   file blocks only those commands.
+
+## No project settings (`lib/bootstrap.mjs`)
+
+Decision 2026-11-25. In a git repo with neither settings file, always-stop allows a command
+only when every simple command in it (joined by `;`, `&&`, `||`, a pipe, or inside `$(...)`)
+is one of these, and blocks the rest with "no project settings ... run /ax:onboard":
+
+- **git, read-only:** `rev-parse`, `ls-files`, `status`, `remote` or `remote -v`, `branch`
+  listing (`-a`, `-r`, `-l`, `-v`, `--format=...`, `--sort=...`, a pattern only after
+  `--list`), `symbolic-ref` with one ref (`--short`, `-q`). Global option `-C <path>` only.
+  The accepted shapes still apply first, so no variables in a git command.
+- `ls`, `echo`, `printf` (format first, so no `printf -v`), `mktemp -d`, `mkdir -p <folders>`.
+- **Variables** onboarding sets, alone on their command: `MAIN`, `REPO`, `CFG`, `AX`,
+  `DOMAIN_CFG`, `REPO_CFG`, `HOME_CFG`, `STAGE`. `AX` may only be set to
+  `"${CLAUDE_PLUGIN_ROOT}"`. A `${...}` must be a plain read (`${NAME}`, `${NAME:-default}`),
+  never `${NAME:=...}`.
+- **`node <script> [args]`,** no node options first, where the script is
+  `${CLAUDE_SKILL_DIR}/...`, `${CLAUDE_PLUGIN_ROOT}/...` or `$AX/...` (only after `AX` was
+  set earlier in the same command, outside a pipe or `$(...)`), or an absolute path under the
+  plugin folder (this hook's own, or `$CLAUDE_PLUGIN_ROOT`). The rest of the path is literal
+  (`[A-Za-z0-9._/-]`), has no `.` or `..` segment and ends in `.mjs`, `.cjs` or `.js`.
+- **Redirections** only to `/dev/null`; no input redirections, here-documents or `&`.
+
+So `node -e`, `bash -c`, `eval`, `gh`, `curl`, `git push`, `git config` and any other
+program block. Once a settings file exists this list plays no part.
 
 ## Shell grammar (`lib/shell.mjs`)
 

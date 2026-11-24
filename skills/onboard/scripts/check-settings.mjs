@@ -10,9 +10,12 @@
 //   node check-settings.mjs project <file>
 //   node check-settings.mjs machine <file>   (<config dir>/stax/machine.yml: only
 //       version and runtime.capacity, .accounts, .reserved, .slots; runtime.md, "Settings")
+//   node check-settings.mjs read    <file>   (prints the file as JSON, read with the stax
+//       YAML reader, so onboarding never reads settings by eye)
 //
-// Exit 0 and "ok <file>" when the file is valid. Exit 1 with one line per problem on
-// stderr ("<file>: <key>: <problem>") when it is not. Exit 2 on bad usage.
+// Exit 0 and "ok <file>" when the file is valid (read: exit 0 and the JSON). Exit 1 with
+// one line per problem on stderr ("<file>: <key>: <problem>") when it is not, or
+// "<file>: <error>" when it can't be read or parsed. Exit 2 on bad usage.
 
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -202,8 +205,8 @@ export function checkSettings(kind, data) {
 
 function main(argv) {
   const [kind, file, ...extra] = argv;
-  if (!['domain', 'project', 'machine'].includes(kind) || !file || extra.length) {
-    process.stderr.write('usage: node check-settings.mjs domain|project|machine <file>\n');
+  if (!['domain', 'project', 'machine', 'read'].includes(kind) || !file || extra.length) {
+    process.stderr.write('usage: node check-settings.mjs domain|project|machine|read <file>\n');
     return 2;
   }
   let text;
@@ -219,6 +222,10 @@ function main(argv) {
   } catch (err) {
     process.stderr.write(`${file}: ${err.message}\n`);
     return 1;
+  }
+  if (kind === 'read') {
+    process.stdout.write(`${JSON.stringify(data)}\n`);
+    return 0;
   }
   const problems = checkSettings(kind, data);
   if (problems.length) {

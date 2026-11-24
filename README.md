@@ -131,8 +131,8 @@ Status is read from processes, PRs, CI and tickets, never from memory.
    `/plugin install` opens the plugin's details and asks for a scope. For a first try,
    pick **Install for you, in this repo only** (local scope), so the safety hooks run in
    this project only. With user scope they run in every project, and in a git repo
-   that has no stax settings yet they block shell commands until you onboard it (see
-   "Safety hooks"). If the install summary says `Run /reload-plugins to apply.`, run
+   that has no stax settings yet they allow only onboarding's read-only commands until
+   you onboard it (see "Safety hooks"). If the install summary says `Run /reload-plugins to apply.`, run
    `/reload-plugins`.
 
    The same from your shell, in the project's folder, outside a session:
@@ -219,9 +219,12 @@ kind fails:
 - **PowerShell is blocked.** The command hooks read only Bash's grammar, so every
   PowerShell call is blocked with "stax safety hooks don't parse PowerShell; use Bash for
   this command".
-- **A repo with no stax settings blocks shell commands.** Inside a git repo without
-  project settings, always-stop can't know the deploy commands, so it blocks. Onboarding
-  handles this: it offers to write a minimal settings file first.
+- **A repo with no stax settings allows only onboarding's commands.** Inside a git repo
+  without project settings, always-stop can't know the deploy commands, so it allows only
+  the read-only commands `/ax:onboard` runs (read-only git, `ls`, `printf`, `echo`,
+  `mktemp -d`, `mkdir -p` and the plugin's own scripts) and blocks everything else until
+  onboarding has written the settings. A settings file that is there but broken blocks
+  everything.
 - **Guardrails, not a sandbox.** The hooks catch our own agents' mistakes by reading
   commands as text; they don't stop a deliberately hostile agent. The real boundary is
   on the code host: branch protection on production and a token limited to the allowed

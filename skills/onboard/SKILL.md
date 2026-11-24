@@ -80,8 +80,6 @@ run no commands, so the tour can never change a file or a tracker.
    staging path, so a re-run never overwrites hand edits without consent.
 8. **Install** ("Install" in [commands.md](commands.md)), then check the installed
    settings again. Create the integration branch if P4 needs it ([files.md](files.md)).
-   If a bootstrap file from "Context" is now shadowed by a repo file, ask to delete it,
-   so two settings files don't disagree later.
 9. **Server-side boundary** per [server-boundary.md](server-boundary.md) (decision
    2026-11-11, T14 threat model): say in two lines that the hooks catch our own agents'
    mistakes and the real boundary is on the code host, run its read-only checks

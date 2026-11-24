@@ -31,8 +31,9 @@ const CAT_HEREDOC_RE = /^\s*cat\s+<<-?\s*(['"])([A-Za-z0-9_-]+)\1[ \t]*\n([\s\S]
  * Parse a command line.
  * Returns { commands, compound }, where `compound` is true when a shell keyword (if, for,
  * while, !, time, ...) was dropped, and each command is
- *   { words: [{ text, unknown }], assigns: [{ name, value: {text, unknown} }],
+ *   { words: [{ text, unknown, glob, src }], assigns: [{ name, value: {text, unknown, src} }],
  *     stdin: string, sep: string, nested: boolean }
+ * `src` is the word as written in the command (quotes and variables kept).
  * `unknown` is true when the shell would change the word at run time (a variable, a
  * command substitution, brace expansion); `glob` is true when it has an unquoted * or ?.
  * `sep` is the operator that ended the command
@@ -57,12 +58,13 @@ export function parseShell(source, depth = 0) {
     return { words: [], assigns: [], stdin: '', stdinUnknown: false, sep: '', nested: false, redirects: [] };
   }
   function startWord() {
-    if (!word) word = { text: '', unknown: false, glob: false, quoted: false, raw: '' };
+    if (!word) word = { text: '', unknown: false, glob: false, quoted: false, raw: '', start: i };
   }
   function finishWord() {
     if (!word) return;
     const w = word;
     word = null;
+    const src = s.slice(w.start, i); // the word as written, quotes and variables included
     // Brace expansion such as {a,b} or {1..3} in unquoted text changes the words.
     if (/\{[^{}]*(,|\.\.)[^{}]*\}/.test(w.raw)) w.unknown = true;
     if (redirect) {
@@ -81,10 +83,10 @@ export function parseShell(source, depth = 0) {
     const am = cmd.words.length === 0 ? ASSIGN_RE.exec(w.raw) : null;
     if (am && w.text.startsWith(am[0])) {
       const m = am;
-      cmd.assigns.push({ name: m[1], value: { text: w.text.slice(m[0].length), unknown: w.unknown } });
+      cmd.assigns.push({ name: m[1], value: { text: w.text.slice(m[0].length), unknown: w.unknown, src: src.slice(m[0].length) } });
       return;
     }
-    cmd.words.push({ text: w.text, unknown: w.unknown, glob: w.glob });
+    cmd.words.push({ text: w.text, unknown: w.unknown, glob: w.glob, src });
   }
   function finishCommand(sep) {
     finishWord();

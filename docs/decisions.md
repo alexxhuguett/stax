@@ -1217,3 +1217,23 @@ coordinator wrote it by hand, which is why events come from the runtime.
 **Why:** the owner needs a slow exit and a fast one that loses nothing, plus a way to sacrifice
 one ticket when that is what keeps the machine alive. In field run 1 every interruption was
 recovered by resuming from the worktree; freezing never freed memory.
+
+## 2026-11-25: A repo without settings allows onboarding's read-only commands (owner)
+
+**Problem:** inside a git repo with no project settings, the always-stop hook blocked every
+shell command, because it can't know the deploy list. The first onboard of field run 2 was
+blocked on its own first command (`git rev-parse`) and had to ask the owner for a bootstrap
+settings file before it could start.
+
+**Decision:** when there is no project settings file at all, always-stop allows a short list:
+the commands onboarding runs (read-only git, `ls`, `printf`, `echo`, `mktemp -d`, `mkdir -p`,
+the variables of its shell blocks, and `node` on a script inside the plugin). Every command in
+the line must be on it, or the whole line blocks with "run /ax:onboard". A settings file that
+is there but malformed or of another version still blocks everything (fail closed). With
+settings, nothing changes. Onboarding's inline `node -e` became `check-settings.mjs read`, so
+`node -e` is never on the list. The list is in `hooks/safety-commands/README.md`.
+
+**Why not let onboarding write the bootstrap file itself:** that file makes the repo look set
+up, so every command runs unguarded by the deploy list until onboarding finishes, and forever
+if it is abandoned. Writing it also needs the main checkout's name without a shell, which is
+fiddly from a worktree.

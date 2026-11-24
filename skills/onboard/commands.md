@@ -31,12 +31,10 @@ printf 'config dir %s\n' "$CFG"; ls -1 "$DOMAIN_CFG" "$REPO_CFG" "$HOME_CFG" 2>/
 - Which files exist decides the run: no `DOMAIN_CFG` starts domain setup; a project file
   makes this a re-run. When both `REPO_CFG` and `HOME_CFG` exist, the repo file wins
   (`config.md`); say so, and offer to remove the other once the run is done.
-- **Blocked before the first settings exist.** Inside a repo with no project settings the
-  always-stop hook blocks every shell command, since it can't know the deploy list. If
-  that happens, say so and ask: "Create a minimal settings file
-  (`<cfg>/stax/projects/<repo>.yml`, just `version: 1`) so commands can run? Question 1
-  then decides where the real settings live. Recommended: yes." Write it with the file
-  tool, not the shell, and only on yes.
+- **No project settings yet.** Until "Install" writes them, the always-stop hook allows
+  only what this file and the adapter connection tests run: read-only git, `ls`,
+  `printf`, `echo`, `mktemp -d`, `mkdir -p`, these blocks' variables and `node` on the
+  plugin's own scripts. Anything else is blocked, so run nothing else before "Install".
 
 ## Read the repo
 
@@ -59,12 +57,13 @@ Parse with the stax YAML reader, never by eye, so a value outside the subset sto
 here instead of being misread as the recommended answer:
 <!-- cc:begin -->
 ```sh
-node --input-type=module -e 'import fs from "node:fs"; import { pathToFileURL } from "node:url"; const { parseYaml } = await import(pathToFileURL(process.argv[2])); try { console.log(JSON.stringify(parseYaml(fs.readFileSync(process.argv[1], "utf8")))); } catch (e) { console.error(`${process.argv[1]}: ${e.message}`); process.exit(1); }' "$DOMAIN_CFG" "$AX/scripts/lib/yaml.mjs"
+node "${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" read "$DOMAIN_CFG"
 ```
 <!-- cc:end -->
 
-For another settings file, put its path (`"$REPO_CFG"`, `"$HOME_CFG"`) in place of
-`"$DOMAIN_CFG"`. No shell function: the command hooks can't read one and block it.
+It prints the file as JSON. For another settings file, put its path (`"$REPO_CFG"`,
+`"$HOME_CFG"`) in place of `"$DOMAIN_CFG"`. No shell function or `node -e`: the command
+hooks can't read one and block it.
 
 A parse error stops onboarding with the file and line: the owner fixes it first, so a
 broken file is never silently replaced.

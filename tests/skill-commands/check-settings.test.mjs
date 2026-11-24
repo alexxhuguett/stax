@@ -122,6 +122,26 @@ describe('check-settings: command line', () => {
   });
   test('bad usage exits 2', () => {
     assert.equal(run(['project']).status, 2);
+    assert.equal(run(['read']).status, 2);
+    assert.equal(run(['read', 'a', 'b']).status, 2);
+  });
+  test('read prints a settings file as JSON, through the stax YAML reader', () => {
+    const f = write('read.yml', 'version: 1\ndomain: example-work\n');
+    const r = run(['read', f]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { version: 1, domain: 'example-work' });
+  });
+  test('read of a file outside the YAML subset exits 1 with the file and line', () => {
+    const f = write('read-bad.yml', 'version: 1\ndeploy: {commands: []}\n');
+    const r = run(['read', f]);
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, new RegExp(`^${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: .*line 2`));
+  });
+  test('read of a missing file exits 1', () => {
+    const r = run(['read', path.join(tmp, 'missing.yml')]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /cannot read: ENOENT/);
   });
 });
 

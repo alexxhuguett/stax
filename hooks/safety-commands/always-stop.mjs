@@ -9,11 +9,14 @@
 //
 // Event PreToolUse, matcher Bash and MCP tools. Reads project settings
 // (branches.integration, branches.production, deploy.commands, project, run_folder) and
-// the runtime's job record named by $STAX_JOB. Fails closed: a crash or a missing or
-// malformed settings file blocks; a job record it can't trust means no own branch.
+// the runtime's job record named by $STAX_JOB. Fails closed: a crash or a malformed
+// settings file blocks; a job record it can't trust means no own branch. In a repo with
+// no settings file at all, only onboarding's read-only commands run (lib/bootstrap.mjs,
+// decision 2026-11-25); everything else blocks until /ax:onboard has written them.
 
 import { analyzeBash, analyzeMcp } from './lib/analyze.mjs';
-import { loadProjectSettings, ConfigError } from './lib/config.mjs';
+import { loadProjectSettings, ConfigError, MissingSettingsError } from './lib/config.mjs';
+import { checkBootstrap, pluginRoots } from './lib/bootstrap.mjs';
 import { checkShape, SHAPE_HELP } from './lib/shapes.mjs';
 import { allow, ask, block, isEntry, runCli, BASH_TOOL, MCP_PREFIX, POWERSHELL_REASON, POWERSHELL_TOOL } from './lib/protocol.mjs';
 
@@ -56,7 +59,15 @@ function decide(payload, deps) {
     return block(`${NAME}: this command is not one of the accepted shapes: ${shape}. Blocked. ${SHAPE_HELP}.`);
   }
 
-  const settings = loadProjectSettings(payload.cwd, deps);
+  let settings;
+  try {
+    settings = loadProjectSettings(payload.cwd, deps);
+  } catch (err) {
+    if (!(err instanceof MissingSettingsError)) throw err;
+    const why = checkBootstrap(input.command, { roots: pluginRoots(deps) });
+    if (why === null) return allow();
+    return block(`${NAME}: ${err.message}. Until then only onboarding's read-only commands run, and this one is not one of them: ${why}. Blocked (fail closed).`);
+  }
   const r = analyzeBash(input.command, { cwd: payload.cwd, settings, deps, homedir: deps.homedir });
   if (r.unparsable) return ask(`${NAME}: this command can't be fully read (${r.unparsable}), so it needs your OK.`);
   if (r.asks.length) return ask(summary(r.asks));
