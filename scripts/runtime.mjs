@@ -1,0 +1,563 @@
+#!/usr/bin/env node
+// The runtime (docs/contracts/runtime.md): one CLI for queueing, launching, watching and
+// cleaning up agent jobs. It manages resources, never what the work is. Commands that start
+// agent work queue a job here; the runner launches it when capacity, caps and accounts allow;
+// the autopilot runs /ax:build's flow rules.
+//
+// Exit 0: done. Exit 1: refused (a rule said no; the message says which). Exit 2: bad usage
+// or bad input.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from './lib/yaml.mjs';
+import { runtimeSettings } from './lib/runtime/config.mjs';
+import { newJob, readJobs, readJob, writeJob, pickNext, freeId, KINDS } from './lib/runtime/jobs.mjs';
+import { classifyReport, reviewVerdict } from './lib/runtime/report.mjs';
+import { briefProblems, resumingBrief } from './lib/runtime/brief.mjs';
+import { sample, gate } from './lib/runtime/capacity.mjs';
+import { isAgentCommand, grade, slept } from './lib/runtime/liveness.mjs';
+import { mayNotify, isIdle } from './lib/runtime/schedule.mjs';
+import { decide, ciState, ticketsOf } from './lib/runtime/autopilot.mjs';
+import { worktreeCandidates, parseWorktreeList, staleOutputs } from './lib/runtime/cleanup.mjs';
+import { acquire, renew, release, isStale, readOwner } from './lib/runtime/lanes.mjs';
+import { appendEvent } from './lib/runtime/events.mjs';
+import { reviewBrief, fixBrief, catchupBrief } from './lib/runtime/templates.mjs';
+
+const HELP = `usage: node scripts/runtime.mjs <command> [options]
+
+Commands:
+  queue --kind <k> --id <id> --brief <file> [--ticket <id> ...] [--pr <n>] [--branch <b>]
+        [--worktree <dir>] [--profile cpu|memory|light] [--account <name>]
+                     validate the brief and queue a job
+  tick               one runner pass: reap ended jobs, check capacity, launch what fits
+  runner [--interval <s>]
+                     the runner loop (one instance, runner.pid)
+  autopilot [--dry-run]
+                     one autopilot pass (/ax:build flow rules)
+  status [--json]    jobs with their grade
+  sample             one capacity sample and the gate's answer
+  pause | unpause    stop or allow new launches (running jobs go on)
+  cancel <id>        cancel a queued or parked job
+  account reserve|release|clear <name>
+                     take an account out of the pool, give it back, or clear its health mark
+  lane take|renew|release <name> --job <id> [--purpose <text>]
+  lane reap          remove lanes whose owner is gone or whose lease ran out
+  cleanup [--apply]  list (or remove) merged worktrees, old outputs and oversized caches
+
+Options:
+  --config <file>        project settings (default: <repo>/.stax/config.yml if present)
+  --runtime-dir <dir>    state folder (default: <run folder>/runtime)
+  --now <iso>            the current time (tests)
+`;
+
+class Usage extends Error {}
+class Refused extends Error {}
+
+// ---------- context ----------
+
+function git(args, cwd, deps) {
+  return deps.exec('git', args, { cwd });
+}
+
+export function loadContext(opts, deps) {
+  let data = {};
+  let configFile = opts.config ?? null;
+  if (!configFile) {
+    const top = git(['rev-parse', '--show-toplevel'], deps.cwd, deps);
+    if (top.status === 0) {
+      const f = path.join(top.stdout.trim(), '.stax', 'config.yml');
+      if (deps.exists(f)) configFile = f;
+    }
+  }
+  if (configFile) data = parseYaml(fs.readFileSync(configFile, 'utf8')) ?? {};
+  let s;
+  try {
+    s = runtimeSettings(Object.hasOwn(data, 'runtime') ? data.runtime : null);
+  } catch (e) {
+    throw new Usage(`${configFile}: ${e.message}`);
+  }
+  const integration = data.branches?.integration ?? 'dev';
+  let rt = opts.runtimeDir;
+  if (!rt) {
+    let runFolder = data.run_folder ? data.run_folder.replace(/^~(?=\/|$)/, os.homedir()) : null;
+    if (!runFolder) {
+      let project = data.project ?? null;
+      if (!project) {
+        const r = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], deps.cwd, deps);
+        if (r.status !== 0) throw new Usage('not in a git repo: pass --runtime-dir or --config with "project"');
+        project = path.basename(path.dirname(r.stdout.trim()));
+      }
+      runFolder = path.join(deps.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'stax', 'runs', project);
+    }
+    rt = path.join(runFolder, 'runtime');
+  }
+  fs.mkdirSync(rt, { recursive: true });
+  return { s, rt, integration, timezone: data.timezone ?? null, identity: data.identity?.github ?? deps.env.STAX_IDENTITY ?? null };
+}
+
+// ---------- accounts ----------
+
+function readAccounts(rt) {
+  const f = path.join(rt, 'accounts.json');
+  return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : { reserved: [], unhealthy: {} };
+}
+function writeAccounts(rt, a) {
+  fs.writeFileSync(path.join(rt, 'accounts.json'), JSON.stringify(a, null, 1) + '\n');
+}
+function healthyAccounts(ctx, now) {
+  const a = readAccounts(ctx.rt);
+  return ctx.s.accounts.map((x) => x.name).filter((n) => {
+    if (a.reserved.includes(n)) return false;
+    const u = a.unhealthy[n];
+    return !u || (u.until && Date.parse(u.until) <= now.getTime());
+  });
+}
+function withReserved(ctx) {
+  const a = readAccounts(ctx.rt);
+  return { ...ctx.s, reserved: [...new Set([...ctx.s.reserved, ...a.reserved])] };
+}
+
+// ---------- alerts ----------
+
+function alertOwner(ctx, text, now) {
+  const notifyNow = mayNotify(ctx.s.guard, now, ctx.timezone);
+  fs.appendFileSync(path.join(ctx.rt, 'alerts.jsonl'), JSON.stringify({ t: now.toISOString(), text, notify_now: notifyNow }) + '\n');
+  appendEvent(ctx.rt, 'alert', text, { notify_now: notifyNow }, now);
+}
+
+// ---------- queue ----------
+
+function queueJob(ctx, fields, briefText, now, deps) {
+  const jobs = readJobs(ctx.rt);
+  const job = newJob({ ...fields, id: fields.id }, now);
+  if (jobs.some((j) => j.id === job.id)) throw new Refused(`a job ${job.id} already exists`);
+  const p = briefProblems(briefText, job, { exists: (q) => deps.exists(q) });
+  if (p.length) throw new Refused(`brief refused: ${p.join('; ')}`);
+  fs.mkdirSync(path.join(ctx.rt, 'briefs'), { recursive: true });
+  fs.writeFileSync(path.join(ctx.rt, 'briefs', `${job.id}.md`), briefText);
+  writeJob(ctx.rt, job);
+  appendEvent(ctx.rt, 'queue', `queued ${job.kind} ${job.id}`, { job: job.id }, now);
+  return job;
+}
+
+// ---------- reap ----------
+
+function pidAlive(pid, deps) {
+  if (!pid) return false;
+  const r = deps.exec('ps', ['-p', String(pid), '-o', 'command='], {});
+  return r.status === 0 && isAgentCommand(r.stdout);
+}
+
+export function reap(ctx, now, deps) {
+  const ended = [];
+  for (const j of readJobs(ctx.rt)) {
+    if (j.state !== 'running') continue;
+    const pidFile = path.join(ctx.rt, 'run', `${j.id}.pid`);
+    const pid = deps.exists(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : null;
+    if (pidAlive(pid, deps)) continue;
+    const outFile = path.join(ctx.rt, 'out', `${j.id}.json`);
+    const r = classifyReport(deps.exists(outFile) ? fs.readFileSync(outFile, 'utf8') : null);
+    Object.assign(j, { ended: now.toISOString(), outcome: r.outcome, cost_usd: r.cost_usd, turns: r.turns, duration_ms: r.duration_ms });
+    if (r.outcome === 'ok') {
+      j.state = 'finished';
+      if (j.kind === 'review') j.verdict = reviewVerdict(r.result);
+    } else if (r.outcome === 'empty' && !deps.exists(outFile)) {
+      j.state = 'dead';
+    } else {
+      j.state = r.outcome === 'auth' || r.outcome === 'limit' ? 'parked' : 'failed';
+    }
+    writeJob(ctx.rt, j);
+    if (deps.exists(pidFile)) fs.rmSync(pidFile);
+    appendEvent(ctx.rt, 'end', `${j.id} ended: ${r.outcome}`, { job: j.id, outcome: r.outcome, cost_usd: r.cost_usd }, now);
+    ended.push(j);
+    if (r.outcome !== 'ok') requeue(ctx, j, r, now, deps);
+  }
+  return ended;
+}
+
+function requeue(ctx, j, r, now, deps) {
+  let parkUntil = null;
+  if (r.outcome === 'auth' || r.outcome === 'limit') {
+    const a = readAccounts(ctx.rt);
+    // A usage limit resets on its own; an expired login waits for the owner (no `until`).
+    parkUntil = r.outcome === 'limit' ? new Date(now.getTime() + 60 * 60000).toISOString() : null;
+    if (j.account) a.unhealthy[j.account] = { reason: r.outcome, since: now.toISOString(), until: parkUntil };
+    writeAccounts(ctx.rt, a);
+    alertOwner(ctx, `account ${j.account ?? '(session)'}: ${r.outcome === 'auth' ? 'login expired, log in again' : 'usage limit reached'}; ${j.id} parked`, now);
+  }
+  const jobs = readJobs(ctx.rt);
+  const base = (j.resume_of ?? j.id).replace(/-r\d+$/, '');
+  const id = freeId(jobs, `${base}-r${(j.attempts ?? 1)}`.slice(0, 80));
+  const orig = path.join(ctx.rt, 'briefs', `${j.resume_of ?? j.id}.md`);
+  const text = resumingBrief(j, orig, r.outcome);
+  const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, profile: j.profile, account: j.account, resume_of: j.resume_of ?? j.id, park_until: parkUntil };
+  const rj = newJob(fields, now);
+  rj.attempts = j.attempts ?? 1;
+  if (parkUntil || r.outcome === 'auth') rj.state = 'parked';
+  fs.writeFileSync(path.join(ctx.rt, 'briefs', `${rj.id}.md`), text);
+  writeJob(ctx.rt, rj);
+  appendEvent(ctx.rt, 'resume', `${rj.id} resumes ${j.id} after ${r.outcome}`, { job: rj.id }, now);
+}
+
+// ---------- launch ----------
+
+function launch(ctx, job, account, now, deps) {
+  const brief = path.join(ctx.rt, 'briefs', `${job.id}.md`);
+  fs.mkdirSync(path.join(ctx.rt, 'out'), { recursive: true });
+  fs.mkdirSync(path.join(ctx.rt, 'run'), { recursive: true });
+  const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id };
+  if (account) env.CLAUDE_CONFIG_DIR = ctx.s.accounts.find((a) => a.name === account).config_dir.replace(/^~(?=\/|$)/, os.homedir());
+  const args = ['-p', '--output-format', 'json', '-n', job.id];
+  const pid = deps.spawnDetached('claude', args, {
+    cwd: job.worktree && deps.exists(job.worktree) ? job.worktree : deps.cwd,
+    env,
+    stdin: brief,
+    stdout: path.join(ctx.rt, 'out', `${job.id}.json`),
+    stderr: path.join(ctx.rt, 'out', `${job.id}.err`),
+  });
+  fs.writeFileSync(path.join(ctx.rt, 'run', `${job.id}.pid`), `${pid}\n`);
+  Object.assign(job, { state: 'running', started: now.toISOString(), attempts: (job.attempts ?? 0) + 1, account: account ?? job.account, park_until: null });
+  writeJob(ctx.rt, job);
+  fs.writeFileSync(path.join(ctx.rt, 'last-launch'), now.toISOString() + '\n');
+  appendEvent(ctx.rt, 'launch', `launched ${job.id}${account ? ` on ${account}` : ''}`, { job: job.id, pid }, now);
+}
+
+function lastSample(rt) {
+  const f = path.join(rt, 'last-sample.json');
+  return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
+}
+
+function takeSample(ctx, now, deps) {
+  const cur = sample({ run: (c, a) => { const r = deps.exec(c, a, {}); if (r.status !== 0) throw new Error(`${c} failed`); return r.stdout; }, readFile: (f) => fs.readFileSync(f, 'utf8'), platform: deps.platform, diskPath: ctx.rt, now });
+  const prev = lastSample(ctx.rt);
+  const holds = { demo: deps.exists(path.join(ctx.rt, 'lanes', 'demo')), reserved: deps.exists(path.join(ctx.rt, 'lanes', 'reserved')) };
+  const g = gate(prev, cur, ctx.s.capacity, holds);
+  fs.writeFileSync(path.join(ctx.rt, 'last-sample.json'), JSON.stringify(cur) + '\n');
+  if (!prev || cur.t - prev.t >= 5 * 60000) fs.appendFileSync(path.join(ctx.rt, 'machine.jsonl'), JSON.stringify({ ...cur, t: now.toISOString(), gate: g.ok, reasons: g.reasons }) + '\n');
+  return g;
+}
+
+export function tick(ctx, now, deps) {
+  const prevTick = deps.exists(path.join(ctx.rt, 'last-tick')) ? Date.parse(fs.readFileSync(path.join(ctx.rt, 'last-tick'), 'utf8')) : null;
+  if (slept(prevTick, now.getTime(), 20000)) appendEvent(ctx.rt, 'capacity', 'wall-clock jump (sleep?): re-checking every job and lane', {}, now);
+  fs.writeFileSync(path.join(ctx.rt, 'last-tick'), now.toISOString() + '\n');
+  reap(ctx, now, deps);
+  reapLanes(ctx, now, deps);
+  if (deps.exists(path.join(ctx.rt, 'pause'))) return { launched: null, why: 'paused' };
+  const g = takeSample(ctx, now, deps);
+  const lastLaunch = deps.exists(path.join(ctx.rt, 'last-launch')) ? new Date(fs.readFileSync(path.join(ctx.rt, 'last-launch'), 'utf8').trim()) : null;
+  const pick = pickNext(readJobs(ctx.rt), withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g });
+  if (!pick.job) return { launched: null, why: pick.why };
+  launch(ctx, pick.job, pick.account, now, deps);
+  return { launched: pick.job.id, why: null };
+}
+
+function reapLanes(ctx, now, deps) {
+  const dir = path.join(ctx.rt, 'lanes');
+  if (!deps.exists(dir)) return [];
+  const gone = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (name === 'demo' || name === 'reserved') continue; // released only by their owner
+    const d = path.join(dir, name);
+    if (isStale(d, { alive: (pid) => deps.exec('kill', ['-0', String(pid)], {}).status === 0, leaseS: ctx.s.lane_lease_s, now: now.getTime() })) {
+      fs.rmSync(d, { recursive: true, force: true });
+      appendEvent(ctx.rt, 'capacity', `lane ${name} was stale; removed`, {}, now);
+      gone.push(name);
+    }
+  }
+  return gone;
+}
+
+// ---------- autopilot ----------
+
+function gh(args, deps) {
+  const r = deps.exec('gh', args, { cwd: deps.cwd });
+  if (r.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${r.stderr.trim().slice(0, 200)}`);
+  return r.stdout;
+}
+
+export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
+  if (!ctx.identity) throw new Usage('autopilot needs the build identity: identity.github in domain settings or STAX_IDENTITY');
+  const raw = JSON.parse(gh(['pr', 'list', '--base', ctx.integration, '--state', 'open', '--json', 'number,title,body,headRefName,isDraft,author,mergeable,statusCheckRollup,headRefOid'], deps) || '[]');
+  const prs = raw.map((p) => ({ number: p.number, title: p.title, body: p.body, branch: p.headRefName, isDraft: p.isDraft, author: p.author?.login, mergeable: p.mergeable, ci: ciState(p.statusCheckRollup), head: p.headRefOid }))
+    .map((p) => ({ ...p, tickets: ticketsOf(p) }));
+  const runs = JSON.parse(gh(['run', 'list', '--branch', ctx.integration, '--event', 'push', '--limit', '1', '--json', 'status,conclusion'], deps) || '[]');
+  const devCi = runs.length === 0 ? 'green' : runs[0].status !== 'completed' ? 'running' : runs[0].conclusion === 'success' ? 'green' : 'red';
+  git(['fetch', '-q', 'origin'], deps.cwd, deps);
+  const branchInfo = (pr) => {
+    const contains = git(['merge-base', '--is-ancestor', `origin/${ctx.integration}`, `origin/${pr.branch}`], deps.cwd, deps).status === 0;
+    if (contains) return { containsDev: true, mine: [], theirs: [] };
+    const base = git(['merge-base', `origin/${ctx.integration}`, `origin/${pr.branch}`], deps.cwd, deps).stdout.trim();
+    const names = (to) => git(['diff', '--name-only', base, to], deps.cwd, deps).stdout.split('\n').filter(Boolean);
+    return { containsDev: false, mine: names(`origin/${pr.branch}`), theirs: names(`origin/${ctx.integration}`) };
+  };
+  const alertedFile = path.join(ctx.rt, 'autopilot-alerted.json');
+  const alerted = new Set(deps.exists(alertedFile) ? JSON.parse(fs.readFileSync(alertedFile, 'utf8')) : []);
+  const jobs = readJobs(ctx.rt);
+  const actions = decide({ prs, jobs, devCi, branchInfo, identity: ctx.identity, riskyPaths: ctx.s.risky_paths, alerted });
+  if (dryRun) return actions;
+  for (const a of actions) {
+    const pr = prs.find((p) => p.number === a.pr);
+    const profile = jobs.find((j) => j.pr === a.pr && j.profile)?.profile ?? 'cpu';
+    const worktree = jobs.find((j) => j.branch === a.branch && j.worktree)?.worktree ?? null;
+    if (a.type === 'alert') { alertOwner(ctx, a.text, now); alerted.add(a.key); continue; }
+    if (a.type === 'merge') {
+      const r = deps.exec('gh', ['pr', 'merge', String(a.pr), '--merge', '--delete-branch'], { cwd: deps.cwd });
+      if (r.status !== 0) { alertOwner(ctx, `merge of #${a.pr} failed: ${r.stderr.trim().slice(0, 200)}`, now); continue; }
+      appendEvent(ctx.rt, 'merge', `merged #${a.pr} (${a.tickets.join(', ')})`, { pr: a.pr, tickets: a.tickets }, now);
+      fs.appendFileSync(path.join(ctx.rt, 'to-close.txt'), `${a.tickets.join(' ')} #${a.pr} ${now.toISOString()}\n`);
+      continue;
+    }
+    const all = readJobs(ctx.rt);
+    if (a.type === 'review') {
+      const id = freeId(all, `review-${a.pr}`);
+      queueJob(ctx, { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile }, reviewBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch }, pr), now, deps);
+      appendEvent(ctx.rt, 'review', `queued verification of #${a.pr}`, { pr: a.pr }, now);
+    } else if (a.type === 'fix') {
+      const id = freeId(all, `fix-${a.pr}`);
+      const out = path.join(ctx.rt, 'out', `${a.review}.json`);
+      const reviewPath = path.join(ctx.rt, 'out', `${a.review}.txt`);
+      fs.writeFileSync(reviewPath, classifyReport(fs.readFileSync(out, 'utf8')).result);
+      queueJob(ctx, { id, kind: 'fix', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile }, fixBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, reviewPath), now, deps);
+      appendEvent(ctx.rt, 'fix', `queued a fix round for #${a.pr}`, { pr: a.pr }, now);
+    } else if (a.type === 'catchup') {
+      const id = freeId(all, `catchup-${a.pr}`);
+      queueJob(ctx, { id, kind: 'catchup', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile }, catchupBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, ctx.integration), now, deps);
+      appendEvent(ctx.rt, 'catchup', `queued a catch-up for #${a.pr}`, { pr: a.pr }, now);
+    }
+  }
+  fs.writeFileSync(alertedFile, JSON.stringify([...alerted]) + '\n');
+  return actions;
+}
+
+// ---------- cleanup ----------
+
+export function cleanup(ctx, now, deps, { apply = false } = {}) {
+  const report = { removed: [], kept: [], outputs: 0, caches: [] };
+  const jobs = readJobs(ctx.rt);
+  const busy = jobs.some((j) => j.state === 'running');
+  if (busy && apply) report.note = 'jobs are running: worktrees and caches are listed, not removed';
+  const applyHeavy = apply && !busy; // never clean caches or worktrees under a running build
+  const list = git(['worktree', 'list', '--porcelain'], deps.cwd, deps);
+  if (list.status !== 0) throw new Usage('cleanup must run inside the project repo');
+  const wts = parseWorktreeList(list.stdout);
+  const main = wts[0]?.path;
+  git(['fetch', '-q', 'origin'], deps.cwd, deps);
+  const facts = (wt) => {
+    const dirty = git(['status', '--porcelain', '--untracked-files=no'], wt.path, deps).stdout.trim() !== '';
+    const headInDev = wt.head ? git(['merge-base', '--is-ancestor', wt.head, `origin/${ctx.integration}`], deps.cwd, deps).status === 0 : false;
+    let prState = null;
+    if (wt.branch) {
+      const r = deps.exec('gh', ['pr', 'list', '--state', 'all', '--head', wt.branch, '--json', 'state', '-q', '.[0].state'], { cwd: deps.cwd });
+      prState = r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+    }
+    let unpushed = false;
+    if (!headInDev && prState !== 'MERGED' && wt.branch) {
+      const remote = git(['rev-parse', '-q', '--verify', `origin/${wt.branch}`], deps.cwd, deps);
+      unpushed = remote.status !== 0 || git(['merge-base', '--is-ancestor', wt.head, remote.stdout.trim()], deps.cwd, deps).status !== 0;
+    }
+    const inUse = deps.exec('pgrep', ['-f', wt.path], {}).status === 0;
+    return { dirty, headInDev, prState, unpushed, inUse };
+  };
+  const marked = wts.map((w, i) => ({ ...w, protected: i === 0 || w.bare || w.branch === ctx.integration }));
+  const { remove, keep } = worktreeCandidates(marked, jobs, facts);
+  report.kept = keep.map((k) => ({ path: k.wt.path, why: k.why }));
+  for (const wt of remove) {
+    if (!applyHeavy) { report.removed.push({ path: wt.path, dryRun: true }); continue; }
+    let r = git(['worktree', 'remove', wt.path], main, deps);
+    if (r.status !== 0 && /untracked|modified/.test(r.stderr)) r = git(['worktree', 'remove', '--force', wt.path], main, deps);
+    if (r.status !== 0) { report.kept.push({ path: wt.path, why: r.stderr.trim().slice(0, 120) }); continue; }
+    if (wt.branch) git(['branch', '-d', wt.branch], main, deps);
+    report.removed.push({ path: wt.path });
+  }
+  if (applyHeavy) git(['worktree', 'prune'], main, deps);
+  for (const j of staleOutputs(jobs, ctx.s.cleanup.keep_days, now)) {
+    if (!apply) { report.outputs++; continue; }
+    for (const f of [`out/${j.id}.json`, `out/${j.id}.err`, `briefs/${j.id}.md`, `jobs/${j.id}.json`]) fs.rmSync(path.join(ctx.rt, f), { force: true });
+    report.outputs++;
+  }
+  for (const c of ctx.s.cleanup.commands) {
+    const p = c.path.replace(/^~(?=\/|$)/, os.homedir());
+    const du = deps.exec('du', ['-sk', p], {});
+    const gb = du.status === 0 ? Number(du.stdout.split(/\s/)[0]) / 1048576 : 0;
+    const entry = { command: c.command, path: c.path, gb: Math.round(gb * 10) / 10, ran: false };
+    if (gb > c.max_gb && applyHeavy) {
+      const r = deps.exec('sh', ['-c', c.command], { cwd: deps.cwd });
+      entry.ran = r.status === 0;
+    }
+    report.caches.push(entry);
+  }
+  if (apply) appendEvent(ctx.rt, 'cleanup', `removed ${report.removed.length} worktrees, ${report.outputs} old outputs`, {}, now);
+  return report;
+}
+
+// ---------- status ----------
+
+export function status(ctx, now, deps) {
+  return readJobs(ctx.rt).sort((a, b) => a.created.localeCompare(b.created)).map((j) => {
+    const pidFile = path.join(ctx.rt, 'run', `${j.id}.pid`);
+    const pid = deps.exists(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : null;
+    const alive = j.state === 'running' && pidAlive(pid, deps);
+    const out = path.join(ctx.rt, 'out', `${j.id}.err`);
+    const lastActivity = deps.exists(out) ? fs.statSync(out).mtimeMs : null;
+    return { id: j.id, kind: j.kind, tickets: j.tickets, pr: j.pr, state: j.state, grade: grade(j, { alive, lastActivity, now: now.getTime() }), outcome: j.outcome, account: j.account, cost_usd: j.cost_usd };
+  });
+}
+
+// ---------- CLI ----------
+
+function parseArgs(argv) {
+  const o = { _: [], ticket: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--dry-run' || a === '--apply' || a === '--json') { o[a.slice(2).replace('-', '_')] = true; continue; }
+    if (a.startsWith('--')) {
+      const v = argv[i + 1];
+      if (v === undefined) throw new Usage(`${a} needs a value`);
+      i++;
+      const k = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      if (k === 'ticket') o.ticket.push(v);
+      else o[k] = v;
+      continue;
+    }
+    o._.push(a);
+  }
+  return o;
+}
+
+export function realDeps() {
+  return {
+    cwd: process.cwd(),
+    env: process.env,
+    platform: process.platform,
+    exists: (p) => fs.existsSync(p),
+    exec: (cmd, args, opts) => {
+      const r = spawnSync(cmd, args, { encoding: 'utf8', cwd: opts.cwd, timeout: 120000 });
+      return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error) : '') };
+    },
+    spawnDetached: (cmd, args, o) => {
+      const child = spawn(cmd, args, {
+        cwd: o.cwd,
+        env: o.env,
+        detached: true, // its own process group, so a stop kills the whole tree
+        stdio: [fs.openSync(o.stdin, 'r'), fs.openSync(o.stdout, 'w'), fs.openSync(o.stderr, 'w')],
+      });
+      child.unref();
+      return child.pid;
+    },
+  };
+}
+
+export function main(argv, deps) {
+  const o = parseArgs(argv);
+  const cmd = o._[0];
+  if (!cmd || cmd === 'help' || o.help) return { code: cmd ? 0 : 2, out: HELP };
+  const now = o.now ? new Date(o.now) : new Date();
+  const ctx = loadContext(o, deps);
+  switch (cmd) {
+    case 'queue': {
+      if (!o.kind || !KINDS.includes(o.kind)) throw new Usage(`--kind must be one of ${KINDS.join(', ')}`);
+      if (!o.id || !o.brief) throw new Usage('queue needs --id and --brief');
+      const text = fs.readFileSync(o.brief, 'utf8');
+      const job = queueJob(ctx, { id: o.id, kind: o.kind, tickets: o.ticket, pr: o.pr ? Number(o.pr) : null, branch: o.branch ?? null, worktree: o.worktree ?? null, profile: o.profile ?? 'cpu', account: o.account ?? null }, text, now, deps);
+      return { code: 0, out: `queued ${job.id}\n` };
+    }
+    case 'tick': {
+      const r = tick(ctx, now, deps);
+      return { code: 0, out: r.launched ? `launched ${r.launched}\n` : `nothing launched: ${r.why}\n` };
+    }
+    case 'autopilot': {
+      const acts = autopilot(ctx, now, deps, { dryRun: !!o.dry_run });
+      return { code: 0, out: acts.map((a) => `${a.type} ${a.pr ?? ''} ${a.text ?? ''}`.trim()).join('\n') + (acts.length ? '\n' : 'nothing to do\n') };
+    }
+    case 'status': {
+      const rows = status(ctx, now, deps);
+      if (o.json) return { code: 0, out: JSON.stringify(rows, null, 1) + '\n' };
+      const idle = isIdle(readJobs(ctx.rt), 0) ? ' (idle)' : '';
+      return { code: 0, out: rows.map((r) => `${r.id}\t${r.kind}\t${r.state}/${r.grade}\t${r.tickets.join(',')}\t${r.pr ? '#' + r.pr : ''}`).join('\n') + `\n${rows.length} jobs${idle}\n` };
+    }
+    case 'sample': {
+      const g = takeSample(ctx, now, deps);
+      return { code: g.ok ? 0 : 1, out: `${g.ok ? 'ok' : 'stop'}${g.reasons.length ? ': ' + g.reasons.join('; ') : ''}${g.warnings.length ? '\nwarning: ' + g.warnings.join('; ') : ''}\n` };
+    }
+    case 'pause': fs.writeFileSync(path.join(ctx.rt, 'pause'), now.toISOString() + '\n'); appendEvent(ctx.rt, 'decision', 'paused new launches', {}, now); return { code: 0, out: 'paused\n' };
+    case 'unpause': fs.rmSync(path.join(ctx.rt, 'pause'), { force: true }); appendEvent(ctx.rt, 'decision', 'new launches allowed', {}, now); return { code: 0, out: 'unpaused\n' };
+    case 'cancel': {
+      const j = readJob(ctx.rt, o._[1]);
+      if (!['queued', 'parked'].includes(j.state)) throw new Refused(`${j.id} is ${j.state}; only queued or parked jobs can be cancelled`);
+      j.state = 'cancelled';
+      writeJob(ctx.rt, j);
+      appendEvent(ctx.rt, 'decision', `cancelled ${j.id}`, { job: j.id }, now);
+      return { code: 0, out: `cancelled ${j.id}\n` };
+    }
+    case 'account': {
+      const [, verb, name] = o._;
+      if (!name || !ctx.s.accounts.some((a) => a.name === name)) throw new Usage(`unknown account ${name ?? ''}`);
+      const a = readAccounts(ctx.rt);
+      if (verb === 'reserve') a.reserved = [...new Set([...a.reserved, name])];
+      else if (verb === 'release') a.reserved = a.reserved.filter((x) => x !== name);
+      else if (verb === 'clear') delete a.unhealthy[name];
+      else throw new Usage('account reserve|release|clear <name>');
+      writeAccounts(ctx.rt, a);
+      appendEvent(ctx.rt, 'account', `${verb} ${name}`, {}, now);
+      return { code: 0, out: `${verb} ${name}\n` };
+    }
+    case 'lane': {
+      const [, verb, name] = o._;
+      if (verb === 'reap') return { code: 0, out: `removed: ${reapLanes(ctx, now, deps).join(', ') || 'none'}\n` };
+      if (!name || !/^[a-z0-9-]+$/.test(name) || !o.job) throw new Usage('lane take|renew|release <name> --job <id>');
+      const d = path.join(ctx.rt, 'lanes', name);
+      fs.mkdirSync(path.dirname(d), { recursive: true });
+      if (verb === 'take') {
+        if (!acquire(d, { job: o.job, pid: o.pid ? Number(o.pid) : process.ppid, purpose: o.purpose ?? '' }, now)) throw new Refused(`lane ${name} is held by ${readOwner(d)?.job ?? 'unknown'}`);
+        return { code: 0, out: `took ${name}\n` };
+      }
+      if (verb === 'renew') { renew(d, o.job, now); return { code: 0, out: `renewed ${name}\n` }; }
+      if (verb === 'release') { release(d, o.job); return { code: 0, out: `released ${name}\n` }; }
+      throw new Usage('lane take|renew|release|reap');
+    }
+    case 'cleanup': {
+      const r = cleanup(ctx, now, deps, { apply: !!o.apply });
+      return { code: 0, out: JSON.stringify(r, null, 1) + '\n' };
+    }
+    case 'runner': {
+      const pidFile = path.join(ctx.rt, 'runner.pid');
+      if (deps.exists(pidFile)) {
+        const old = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        if (old && deps.exec('kill', ['-0', String(old)], {}).status === 0) throw new Refused(`a runner already runs (pid ${old})`);
+      }
+      fs.writeFileSync(pidFile, `${process.pid}\n`);
+      return { code: -1, loop: Number(o.interval ?? 20) * 1000, ctx };
+    }
+    default:
+      throw new Usage(`unknown command ${cmd}`);
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const deps = realDeps();
+  try {
+    const r = main(process.argv.slice(2), deps);
+    if (r.code === -1) {
+      const loop = () => {
+        try {
+          const t = tick(r.ctx, new Date(), deps);
+          if (t.launched) process.stdout.write(`${new Date().toISOString()} launched ${t.launched}\n`);
+        } catch (e) {
+          process.stderr.write(`${new Date().toISOString()} tick failed: ${e.message}\n`);
+        }
+      };
+      loop();
+      setInterval(loop, r.loop);
+    } else {
+      process.stdout.write(r.out);
+      process.exitCode = r.code;
+    }
+  } catch (e) {
+    process.stderr.write(`runtime: ${e.message}\n`);
+    process.exitCode = e instanceof Usage ? 2 : e instanceof Refused ? 1 : 2;
+  }
+}
