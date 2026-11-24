@@ -15,6 +15,7 @@ docs:
   decisions: docs/decisions.md
   handoffs: work/handoffs
   digests: docs/digests
+  rules: docs/rules.md
 
 branches:
   integration: dev
@@ -25,6 +26,9 @@ worktree:
     - .env.test
     - .vscode/settings.json
 
+tickets:
+  cap_extra_pct: 10
+
 parallel_limit: 4
 
 budgets:
@@ -33,7 +37,8 @@ budgets:
   per_ticket_tokens: null
   per_day_tokens: null
 
-workday_end: "18:30"
+# Stop at the workday end is one option of guard mode; null lets runs go on under runtime.guard.
+workday_end: null
 timezone: Europe/London
 
 deploy:
@@ -52,3 +57,30 @@ roles:
     effort: high
 
 run_folder: null
+
+# The runtime's settings (runtime.md, "Settings"). Only what differs from the defaults.
+runtime:
+  max_jobs: 3
+  capacity:
+    max_load5: 30
+    min_disk_gb: 40
+  accounts:
+    - name: main
+      config_dir: "~/.claude-example-work"
+    - name: spare
+      config_dir: "~/.claude-example-spare"
+  reserved: []
+  guard:
+    mode: quiet
+    quiet_hours: "00:00-09:00"
+  risky_paths:
+    - .github/workflows/
+    - db/migrations/
+    - src/storage/
+  full_local_check: idle
+  cleanup:
+    commands:
+      - command: go clean -cache
+        path: "~/Library/Caches/go-build"
+        max_gb: 20
+    keep_days: 30

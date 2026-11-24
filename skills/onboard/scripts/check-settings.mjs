@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Checks a domain or project settings file against docs/contracts/config.md before
 // onboarding writes it: the stax YAML subset (read with scripts/lib/yaml.mjs), every key
-// known, every value of the right type, no domain-only key in a project file.
+// known, every value of the right type, no domain-only key in a project file. The `runtime:`
+// section is checked by the runtime's own code (scripts/lib/runtime/config.mjs), so a file
+// onboarding accepts is one the runtime accepts.
 //
 // Usage:
 //   node check-settings.mjs domain  <file>
@@ -13,6 +15,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
+import { validateRuntime, runtimeSettings } from '../../../scripts/lib/runtime/config.mjs';
 
 const DOMAIN_ONLY = ['identity', 'allowed', 'never_read', 'password_manager'];
 const ROLES = ['coordinator', 'worker', 'verifier', 'prototyper', 'researcher'];
@@ -39,6 +42,20 @@ const listOf = (check, what) => (v) => {
   for (const [i, item] of v.entries()) {
     const p = check(item);
     if (p) return `item ${i + 1}: ${p}`;
+  }
+  return null;
+};
+const nonNegIntOrNull = (v) => (v === null || (Number.isInteger(v) && v >= 0) ? null : 'expected a whole number of at least 0, or null');
+// The runtime's checks name their own keys ("runtime.guard.mode: ..."), so their problems are
+// passed on as they are. runtimeSettings adds what validateRuntime leaves out (an account
+// entry missing name or config_dir).
+const runtimeSection = (v) => {
+  const problems = validateRuntime(v);
+  if (problems.length) return problems;
+  try {
+    runtimeSettings(v);
+  } catch (err) {
+    return err.problems ?? [err.message];
   }
   return null;
 };
@@ -104,8 +121,10 @@ const PROJECT = {
         decisions: relOrNull,
         handoffs: relOrNull,
         digests: relOrNull,
+        rules: relOrNull,
       },
     },
+    tickets: { required: [], keys: { cap_extra_pct: nonNegIntOrNull } },
     branches: {
       required: [],
       keys: {
@@ -127,6 +146,7 @@ const PROJECT = {
       required: [],
       keys: Object.fromEntries(ROLES.map((r) => [r, { required: [], keys: { model: strOrNull, effort: strOrNull } }])),
     },
+    runtime: runtimeSection,
     run_folder: (v) => (v === null || (isStr(v) && (v.startsWith('/') || v.startsWith('~/'))) ? null : 'expected an absolute path, one starting with ~/, or null'),
   },
 };
@@ -134,7 +154,8 @@ const PROJECT = {
 function walk(value, schema, where, problems) {
   if (typeof schema === 'function') {
     const p = schema(value);
-    if (p) problems.push(`${where}: ${p}`);
+    if (Array.isArray(p)) problems.push(...p);
+    else if (p) problems.push(`${where}: ${p}`);
     return;
   }
   if (!isMap(value)) {
