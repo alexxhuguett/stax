@@ -42,6 +42,8 @@ files; the coordinator uses the CLI.
 | `tickets` | ticket ids the job works on, in order (a batch has several) |
 | `pr` | PR number or `null` |
 | `branch`, `worktree` | the branch and worktree the job uses, or `null` |
+| `own_worktree` | `true` when the runtime makes the worktree before launch and removes it after the job ends (reviews) |
+| `agent` | the agent definition it launches with (`claude --agent`), or `null`; set at queue time (`--agent`, else by kind) |
 | `profile` | `cpu`, `memory` or `light` (scheduling; unknown = `cpu`) |
 | `account` | account name from the pool, or `null` = any; once launched, the account it ran on |
 | `pinned_account` | the account named when the job was queued (`--account`), or `null`; a resume keeps only this one |
@@ -98,7 +100,15 @@ continue, do not redo committed work".
   says yes.
 - The launch is a headless session (`claude -p`) with the brief on stdin, the account's config
   directory, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (so waiting on a lane is never cut off),
-  JSON output to `out/<id>.json`, in its own process group (so a stop kills the whole tree).
+  `STAX_JOB=<id>`, JSON output to `out/<id>.json`, in its own process group (so a stop kills
+  the whole tree), and **the job's agent definition** (`--agent <agent>`). By kind: `review` ->
+  `ax:backend-verifier` or `ax:frontend-verifier` (the autopilot chooses), `research` ->
+  `ax:researcher`, `prototype` -> `ax:prototyper`, `build`/`batch`/`fix`/`catchup` ->
+  `ax:worker`; other kinds none. `queue --agent <name>` (or `none`) overrides.
+- **Review worktrees:** verifier agents cannot run `git worktree add`, so a review on a branch
+  gets `<main checkout>-wt/<job id>`, made by the runtime (`git worktree add --detach <dir>
+  origin/<branch>`) just before launch and removed (`git worktree remove --force`) when the job
+  ends. If it cannot be made the job fails and the owner is alerted; it never runs elsewhere.
 
 ## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
 - `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
@@ -193,6 +203,10 @@ Each pass, for each open PR into the integration branch by the build's identity:
    the coordinator): alert once and leave the PR alone.
 2. PR CI red: alert once.
 3. CI green, no review queued or finished: queue a `review` job, recording the PR head.
+   **Backend and frontend:** files under `runtime.frontend_paths` need the frontend verifier,
+   any other file the backend one (no frontend paths configured = backend only). A PR touching
+   both gets a backend review first, then a frontend review; it is ready only when both said
+   merge (a fix round counted as in 4 stands for the review that asked for it).
    The verdict is the **first non-empty line** of the review's report, matched exactly
    (case-insensitive, trimmed, trailing punctuation and markdown emphasis allowed): `merge`, or
    `fix first` / `fix-first`. Anything else is no verdict, never a merge. A review that finished
@@ -294,6 +308,7 @@ tests). The run folder defaults to `<config dir>/stax/runs/<project>/`.
 | `guard.quiet_hours` | `"HH:MM-HH:MM"` (`null`) |
 | `idle_interval_min` | report schedules when idle (`60`) |
 | `risky_paths` | path prefixes that force "contains the integration branch" (`[]`) |
+| `frontend_paths` | path prefixes reviewed by the frontend verifier (`[]` = backend only) |
 | `ticket_id_pattern` | regular expression for a ticket id (`[A-Z][A-Z0-9]+-\d+\|T\d+`) |
 | `full_local_check` | `idle`, `never` or `always` (`idle`) |
 | `cleanup.commands` | list of `command` and `path` and `max_gb` (`[]`) |

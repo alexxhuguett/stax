@@ -23,6 +23,7 @@ export const DEFAULTS = Object.freeze({
   guard: { mode: 'notify', quiet_hours: null },
   idle_interval_min: 60,
   risky_paths: [],
+  frontend_paths: [],
   ticket_id_pattern: '[A-Z][A-Z0-9]+-\\d+|T\\d+',
   full_local_check: 'idle',
   cleanup: { commands: [], keep_days: 30 },
@@ -85,6 +86,7 @@ const SCHEMA = obj({
   }),
   idle_interval_min: posInt,
   risky_paths: list(str),
+  frontend_paths: list(str),
   ticket_id_pattern: (v) => {
     if (typeof v !== 'string' || v === '') return 'expected a regular expression';
     try {

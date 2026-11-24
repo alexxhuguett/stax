@@ -10,6 +10,10 @@ export const PROFILES = ['cpu', 'memory', 'light'];
 const RANK = { fix: 0, catchup: 1, review: 2, build: 3, batch: 3, audit: 3, prototype: 4, research: 4, ship: 4 };
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
 
+/** The agent definition each kind launches with (`claude --agent`); a review names its own. */
+export const AGENTS = { review: 'ax:backend-verifier', research: 'ax:researcher', prototype: 'ax:prototyper', build: 'ax:worker', batch: 'ax:worker', fix: 'ax:worker', catchup: 'ax:worker' };
+export const FRONTEND_VERIFIER = 'ax:frontend-verifier';
+
 /** A new queued job record; throws on a bad field. */
 export function newJob(fields, now = new Date()) {
   const job = {
@@ -19,6 +23,10 @@ export function newJob(fields, now = new Date()) {
     pr: fields.pr ?? null,
     branch: fields.branch ?? null,
     worktree: fields.worktree ?? null,
+    // true: the runtime makes this worktree before launch and removes it after the job ends
+    // (verifier agents cannot run `git worktree add`).
+    own_worktree: fields.own_worktree ?? false,
+    agent: fields.agent !== undefined ? fields.agent : (AGENTS[fields.kind] ?? null),
     profile: fields.profile ?? 'cpu',
     account: fields.account ?? null,
     // The account named when the job was queued; a resume keeps only this one (a resume once

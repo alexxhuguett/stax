@@ -14,13 +14,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
 import { runtimeSettings, mergeSettings, machineProblems } from './lib/runtime/config.mjs';
-import { newJob, readJobs, readJob, writeJob, pickNext, pickAccount, freeId, KINDS } from './lib/runtime/jobs.mjs';
+import { newJob, readJobs, readJob, writeJob, pickNext, pickAccount, freeId, KINDS, AGENTS, FRONTEND_VERIFIER } from './lib/runtime/jobs.mjs';
 import { classifyReport, reviewVerdict } from './lib/runtime/report.mjs';
 import { briefProblems, resumingBrief } from './lib/runtime/brief.mjs';
 import { sample, gate } from './lib/runtime/capacity.mjs';
 import { isAgentCommand, grade, slept } from './lib/runtime/liveness.mjs';
 import { mayNotify, isIdle, resetDate } from './lib/runtime/schedule.mjs';
-import { decide, ciState, ticketsOf } from './lib/runtime/autopilot.mjs';
+import { decide, ciState, ticketsOf, reviewersFor } from './lib/runtime/autopilot.mjs';
 import { worktreeCandidates, parseWorktreeList, staleOutputs } from './lib/runtime/cleanup.mjs';
 import { acquire, renew, release, isStale, readOwner } from './lib/runtime/lanes.mjs';
 import { appendEvent } from './lib/runtime/events.mjs';
@@ -30,7 +30,7 @@ const HELP = `usage: node scripts/runtime.mjs <command> [options]
 
 Commands:
   queue --kind <k> --id <id> --brief <file> [--ticket <id> ...] [--pr <n>] [--branch <b>]
-        [--worktree <dir>] [--profile cpu|memory|light] [--account <name>]
+        [--worktree <dir>] [--profile cpu|memory|light] [--account <name>] [--agent <name>|none]
                      validate the brief and queue a job
   tick               one runner pass: reap ended jobs, check capacity, launch what fits
   runner [--interval <s>]
@@ -182,8 +182,17 @@ function alertOwner(ctx, text, now) {
 
 // ---------- queue ----------
 
+/** Where the runtime makes a review's worktree: next to the main checkout. */
+function reviewWorktree(ctx, id) {
+  return ctx.main ? path.join(`${ctx.main}-wt`, id) : null;
+}
+
 function queueJob(ctx, fields, briefText, now, deps) {
   const jobs = readJobs(ctx.rt);
+  // A review on a branch runs in a worktree the runtime makes (verifier agents cannot).
+  if (fields.kind === 'review' && fields.branch && !fields.worktree && reviewWorktree(ctx, fields.id)) {
+    fields = { ...fields, worktree: reviewWorktree(ctx, fields.id), own_worktree: true };
+  }
   const job = newJob({ ...fields, id: fields.id }, now);
   if (jobs.some((j) => j.id === job.id)) throw new Refused(`a job ${job.id} already exists`);
   const p = briefProblems(briefText, job, { exists: (q) => deps.exists(q) });
@@ -225,6 +234,7 @@ export function reap(ctx, now, deps) {
     }
     writeJob(ctx.rt, j);
     if (deps.exists(pidFile)) fs.rmSync(pidFile);
+    removeWorktree(ctx, j, deps); // a resume makes it again
     appendEvent(ctx.rt, 'end', `${j.id} ended: ${r.outcome}`, { job: j.id, outcome: r.outcome, cost_usd: r.cost_usd }, now);
     ended.push(j);
     if (r.outcome !== 'ok') requeue(ctx, j, r, now, deps);
@@ -253,7 +263,7 @@ function requeue(ctx, j, r, now, deps, { hold = true } = {}) {
   const text = resumingBrief(j, orig, r.outcome);
   // Only an account named at queue time carries over; otherwise any healthy account may resume it.
   const pinned = j.pinned_account ?? null;
-  const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, profile: j.profile, account: pinned, pinned_account: pinned, head: j.head ?? null, resume_of: j.resume_of ?? j.id, park_until: parkUntil, park_account: parkAccount };
+  const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, own_worktree: j.own_worktree ?? false, agent: j.agent ?? null, profile: j.profile, account: pinned, pinned_account: pinned, head: j.head ?? null, resume_of: j.resume_of ?? j.id, park_until: parkUntil, park_account: parkAccount };
   const rj = newJob({ ...fields, hold }, now);
   rj.attempts = j.attempts ?? 1;
   if (parkUntil || r.outcome === 'auth') rj.state = 'parked';
@@ -363,13 +373,33 @@ function unpark(ctx, j, now, why) {
 
 // ---------- launch ----------
 
+/** Make a job's own worktree at origin/<branch>; false (job failed, owner alerted) when git refuses. */
+function makeWorktree(ctx, job, now, deps) {
+  if (!job.own_worktree || !job.worktree || deps.exists(job.worktree)) return true;
+  git(['fetch', '-q', 'origin'], ctx.main, deps);
+  const r = git(['worktree', 'add', '--detach', job.worktree, `origin/${job.branch}`], ctx.main ?? deps.cwd, deps);
+  if (r.status === 0) return true;
+  Object.assign(job, { state: 'failed', outcome: 'error', ended: now.toISOString() });
+  writeJob(ctx.rt, job);
+  alertOwner(ctx, `${job.id}: could not make its worktree ${job.worktree} at origin/${job.branch}: ${r.stderr.trim().slice(0, 160)}`, now);
+  return false;
+}
+
+function removeWorktree(ctx, job, deps) {
+  if (!job.own_worktree || !job.worktree) return; // git refuses harmlessly when it is gone
+  git(['worktree', 'remove', '--force', job.worktree], ctx.main ?? deps.cwd, deps);
+}
+
+/** Launch a job; false when it could not start (it is then failed and the owner alerted). */
 function launch(ctx, job, account, now, deps) {
+  if (!makeWorktree(ctx, job, now, deps)) return false;
   const brief = path.join(ctx.rt, 'briefs', `${job.id}.md`);
   fs.mkdirSync(path.join(ctx.rt, 'out'), { recursive: true });
   fs.mkdirSync(path.join(ctx.rt, 'run'), { recursive: true });
   const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id };
   if (account) env.CLAUDE_CONFIG_DIR = ctx.s.accounts.find((a) => a.name === account).config_dir.replace(/^~(?=\/|$)/, os.homedir());
   const args = ['-p', '--output-format', 'json', '-n', job.id];
+  if (job.agent) args.push('--agent', job.agent);
   const pid = deps.spawnDetached('claude', args, {
     cwd: job.worktree && deps.exists(job.worktree) ? job.worktree : deps.cwd,
     env,
@@ -382,6 +412,7 @@ function launch(ctx, job, account, now, deps) {
   writeJob(ctx.rt, job);
   fs.writeFileSync(path.join(ctx.rt, 'last-launch'), now.toISOString() + '\n');
   appendEvent(ctx.rt, 'launch', `launched ${job.id}${account ? ` on ${account}` : ''}`, { job: job.id, pid }, now);
+  return true;
 }
 
 function lastSample(rt) {
@@ -413,7 +444,7 @@ export function tick(ctx, now, deps) {
   const lastLaunch = deps.exists(path.join(ctx.rt, 'last-launch')) ? new Date(fs.readFileSync(path.join(ctx.rt, 'last-launch'), 'utf8').trim()) : null;
   const pick = pickNext(jobs, withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g, paused });
   if (!pick.job) return { launched: null, why: pick.why };
-  launch(ctx, pick.job, pick.account, now, deps);
+  if (!launch(ctx, pick.job, pick.account, now, deps)) return { launched: null, why: `${pick.job.id} could not start` };
   return { launched: pick.job.id, why: null };
 }
 
@@ -447,6 +478,13 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   const raw = JSON.parse(gh(['pr', 'list', '--base', ctx.integration, '--state', 'open', '--json', 'number,title,body,headRefName,isDraft,author,mergeable,statusCheckRollup,headRefOid'], deps) || '[]');
   const prs = raw.map((p) => ({ number: p.number, title: p.title, body: p.body, branch: p.headRefName, isDraft: p.isDraft, author: p.author?.login, mergeable: p.mergeable, ci: ciState(p.statusCheckRollup), head: p.headRefOid }))
     .map((p) => ({ ...p, tickets: ticketsOf(p, ctx.s.ticket_id_pattern) }));
+  if (ctx.s.frontend_paths.length) {
+    git(['fetch', '-q', 'origin'], deps.cwd, deps);
+    for (const p of prs) {
+      const d = git(['diff', '--name-only', `origin/${ctx.integration}...origin/${p.branch}`], deps.cwd, deps);
+      p.reviewers = reviewersFor(d.status === 0 ? d.stdout.split('\n').filter(Boolean) : [], ctx.s.frontend_paths);
+    }
+  }
   const runs = JSON.parse(gh(['run', 'list', '--branch', ctx.integration, '--event', 'push', '--limit', '1', '--json', 'status,conclusion'], deps) || '[]');
   const devCi = runs.length === 0 ? 'green' : runs[0].status !== 'completed' ? 'running' : runs[0].conclusion === 'success' ? 'green' : 'red';
   git(['fetch', '-q', 'origin'], deps.cwd, deps);
@@ -475,7 +513,7 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   for (const a of actions) {
     const pr = prs.find((p) => p.number === a.pr);
     const profile = jobs.find((j) => j.pr === a.pr && j.profile)?.profile ?? 'cpu';
-    const worktree = jobs.find((j) => j.branch === a.branch && j.worktree)?.worktree ?? null;
+    const worktree = jobs.find((j) => j.branch === a.branch && j.worktree && !j.own_worktree)?.worktree ?? null; // never a review's own
     if (a.type === 'alert') { alertOwner(ctx, a.text, now); alerted.add(a.key); continue; }
     if (a.type === 'merge') {
       const r = deps.exec('gh', ['pr', 'merge', String(a.pr), '--merge', '--delete-branch'], { cwd: deps.cwd });
@@ -487,8 +525,11 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
     }
     const all = readJobs(ctx.rt);
     if (a.type === 'review') {
-      const id = freeId(all, `review-${a.pr}`);
-      queueJob(ctx, { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile, head: a.head ?? null }, reviewBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch }, pr), now, deps);
+      const frontend = a.reviewer === 'frontend';
+      const id = freeId(all, `review-${a.pr}${frontend ? '-fe' : ''}`);
+      const wt = reviewWorktree(ctx, id);
+      const fields = { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile, head: a.head ?? null, agent: frontend ? FRONTEND_VERIFIER : AGENTS.review, worktree: wt, own_worktree: Boolean(wt) };
+      queueJob(ctx, fields, reviewBrief({ ...fields, reviewer: frontend ? 'frontend' : 'backend' }, pr), now, deps);
       appendEvent(ctx.rt, 'review', `queued verification of #${a.pr}`, { pr: a.pr }, now);
     } else if (a.type === 'fix') {
       const id = freeId(all, `fix-${a.pr}`);
@@ -664,7 +705,7 @@ export function main(argv, deps) {
       if (!o.kind || !KINDS.includes(o.kind)) throw new Usage(`--kind must be one of ${KINDS.join(', ')}`);
       if (!o.id || !o.brief) throw new Usage('queue needs --id and --brief');
       const text = fs.readFileSync(o.brief, 'utf8');
-      const job = queueJob(ctx, { id: o.id, kind: o.kind, tickets: o.ticket, pr: o.pr ? Number(o.pr) : null, branch: o.branch ?? null, worktree: o.worktree ?? null, profile: o.profile ?? 'cpu', account: o.account ?? null }, text, now, deps);
+      const job = queueJob(ctx, { id: o.id, kind: o.kind, tickets: o.ticket, pr: o.pr ? Number(o.pr) : null, branch: o.branch ?? null, worktree: o.worktree ?? null, profile: o.profile ?? 'cpu', account: o.account ?? null, ...(o.agent ? { agent: o.agent === 'none' ? null : o.agent } : {}) }, text, now, deps);
       return { code: 0, out: `queued ${job.id}\n` };
     }
     case 'tick': {
@@ -734,7 +775,7 @@ export function main(argv, deps) {
       const running = readJobs(ctx.rt).filter((x) => x.state === 'running');
       const account = pickAccount(j, withReserved(ctx), healthyAccounts(ctx, now), running);
       if (account === undefined) throw new Refused(`${j.id} released but not launched: no healthy account`);
-      launch(ctx, j, account, now, deps);
+      if (!launch(ctx, j, account, now, deps)) throw new Refused(`${j.id} could not start (see alerts)`);
       return { code: 0, out: `launched ${j.id}\n` };
     }
     case 'unpark': {

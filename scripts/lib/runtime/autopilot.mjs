@@ -21,12 +21,29 @@ export function mayMergeAsIs(info, riskyPaths) {
 }
 
 const ACTIVE = new Set(['queued', 'running', 'parked']);
+const FRONTEND_AGENT = 'ax:frontend-verifier';
+const reviewerOf = (j) => (j.agent === FRONTEND_AGENT ? 'frontend' : 'backend');
+
+/**
+ * Which verifiers a PR needs, in order, from its changed files: a file under one of
+ * `runtime.frontend_paths` needs the frontend verifier, any other file the backend one. No
+ * frontend paths configured (the default) = backend only.
+ */
+export function reviewersFor(files, frontendPaths) {
+  if (!frontendPaths.length || !files.length) return ['backend'];
+  const fe = (f) => frontendPaths.some((p) => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
+  const out = [];
+  if (files.some((f) => !fe(f))) out.push('backend');
+  if (files.some(fe)) out.push('frontend');
+  return out;
+}
 const okEnded = (j) => j.state === 'finished' && j.outcome === 'ok' && j.ended;
 
 /**
  * Decide this pass's actions.
  * @param {object} input
- * @param {object[]} input.prs open PRs into the integration branch: {number, title, branch, isDraft, author, mergeable, ci, head, tickets}
+ * @param {object[]} input.prs open PRs into the integration branch: {number, title, branch, isDraft, author, mergeable, ci, head, tickets, reviewers?}
+ *   reviewers: from reviewersFor (default backend only)
  * @param {object[]} input.jobs runtime job records (reviews carry `verdict`)
  * @param {'green'|'red'|'running'} input.devCi the integration branch's latest CI
  * @param {(pr: object) => {containsDev: boolean, mine: string[], theirs: string[]}} input.branchInfo
@@ -55,10 +72,14 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
     const finished = reviews.filter(okEnded).sort((a, b) => a.ended.localeCompare(b.ended));
     const latest = finished[finished.length - 1];
     const sameHead = (h) => !h || !pr.head || h === pr.head; // an unknown head counts as the same
-    if (!latest || (!latest.verdict && !sameHead(latest.head))) {
-      if (pr.ci === 'green' && !reviews.some((j) => ACTIVE.has(j.state))) actions.push({ type: 'review', pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
-      continue;
-    }
+    const review = (reviewer) => {
+      if (pr.ci === 'green') actions.push({ type: 'review', reviewer, pr: pr.number, branch: pr.branch, tickets: pr.tickets, head: pr.head ?? null });
+    };
+    if (reviews.some((j) => ACTIVE.has(j.state))) continue; // a review under way
+    // Backend first, then frontend (runtime.md, "Autopilot"): the PR merges when both said merge.
+    const needed = pr.reviewers?.length ? pr.reviewers : ['backend'];
+    if (!latest) { review(needed[0]); continue; }
+    if (!latest.verdict && !sameHead(latest.head)) { review(reviewerOf(latest)); continue; }
     if (!latest.verdict) {
       // A finished review without a verdict is not a merge and not a reason to review the same
       // head again (that would loop); the coordinator reads it.
@@ -90,6 +111,8 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
     }
     // Fix forward: the coordinator names one PR that may merge while integration CI is red.
     const devOk = devCi === 'green' || (devCi === 'red' && fixForward === pr.number);
+    const missing = needed.find((k) => !finished.some((r) => reviewerOf(r) === k && r.verdict));
+    if (missing) { review(missing); continue; }
     if (merged || pr.ci !== 'green' || !devOk) continue;
     if (mine.some((j) => ACTIVE.has(j.state))) continue; // never merge with work queued, running or parked on the branch
     if (pr.mergeable === 'CONFLICTING' || !mayMergeAsIs(branchInfo(pr), riskyPaths)) {
