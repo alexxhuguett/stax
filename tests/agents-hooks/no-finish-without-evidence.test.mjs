@@ -130,7 +130,7 @@ test('a session started as the worker (--agent) is checked on Stop', () => {
 
 test('a verifier stopping without a verdict is blocked', () => {
   const w = world();
-  for (const agent of ['verifier', 'ax:verifier']) {
+  for (const agent of ['verifier', 'ax:verifier', 'backend-verifier', 'ax:backend-verifier', 'frontend-verifier', 'ax:frontend-verifier']) {
     const r = handle(stop(agent, w.repo), w.deps());
     assert.ok(blocked(r), agent);
     assert.match(r.reason, new RegExp(`no verdict\\.md for commit ${w.head}`));

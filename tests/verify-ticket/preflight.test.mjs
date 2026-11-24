@@ -1,4 +1,4 @@
-// Tests for preflight.mjs. Run: node --test skills/verify-ticket/scripts/preflight.test.mjs
+// Tests for skills/verify-ticket/scripts/preflight.mjs. Run: node --test tests/verify-ticket/preflight.test.mjs
 // It sits next to the script because this skill's ticket owns only skills/verify-ticket/;
 // moving it to tests/verify-ticket/ (so that scripts/check.mjs runs it) is a follow-up.
 
@@ -9,10 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkInputs, checkStamp, resolveRunFolder, ID_RE, SHA_RE } from './preflight.mjs';
-import { renderEvidenceFormat, staxVersion } from '../../make-verifier/scripts/render.mjs';
+import { checkInputs, checkStamp, resolveRunFolder, ID_RE, SHA_RE } from '../../skills/verify-ticket/scripts/preflight.mjs';
+import { renderEvidenceFormat, staxVersion } from '../../skills/make-verifier/scripts/render.mjs';
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'preflight.mjs');
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../skills/verify-ticket/scripts/preflight.mjs');
 const SHA = '3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
 const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 

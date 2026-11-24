@@ -7,6 +7,10 @@
 //   node preflight.mjs inputs <ticket id> <full commit sha>
 //       Exit 0 and "inputs: ok <id> <sha>" when both match the accepted grammar below;
 //       otherwise one usage line on stderr and exit 2. Nothing else is read or changed.
+//   node preflight.mjs review <PR number> <branch> <job id> <ticket id>...
+//       The inputs of a review job the runtime queued (its brief names them). Exit 0 and
+//       "review: ok <pr> <branch> <job> <tickets...>" when all match the grammar below;
+//       otherwise one usage line on stderr and exit 2.
 //   node preflight.mjs context
 //       Prints JSON: repo_root, project, run_folder (absolute), verify_skill,
 //       verify_skill_abs, verify_installed, integration, settings_file, warnings.
@@ -21,6 +25,11 @@
 //               scripts/evidence.mjs (/^[A-Za-z0-9][A-Za-z0-9._-]*$/) accept, so that an id
 //               accepted here is never refused when the evidence folder is created
 //   commit      SHA_RE = /^[0-9a-f]{40}$/     (full lowercase SHA, as git rev-parse prints it)
+//   PR number   PR_RE  = /^[1-9][0-9]{0,8}$/
+//   branch      BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/, with no "..", "//", "@{",
+//               no "/" or "." at the end and no ".lock" at the end (a subset of what git allows)
+//   job id      JOB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/  (the runtime's job ids)
+//   tickets     one or more ticket ids (ID_RE); a PR that names none has nothing to verify
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +47,11 @@ import {
 
 export const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
+export const PR_RE = /^[1-9][0-9]{0,8}$/;
+export const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+export const JOB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const REVIEW_USAGE =
+  'usage: verify-ticket review <PR number> <branch> <job id> <ticket id>..., for example: verify-ticket review 42 t/ACME-12-search review-acme-12 ACME-12';
 export const USAGE =
   'usage: verify-ticket <ticket id> <full 40-character lowercase commit SHA>, for example: verify-ticket ACME-12 3f2a9c1e0b7d4c5a8f6e2d1c0b9a8f7e6d5c4b3a';
 
@@ -58,6 +72,19 @@ export function checkInputs(args) {
   const [id, sha] = args;
   if (typeof id !== 'string' || !ID_RE.test(id)) return `"${shown(id)}" is not a ticket id (a letter or digit, then letters, digits, "_" and "-")`;
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return `"${shown(sha)}" is not a full 40-character lowercase commit SHA`;
+  return null;
+}
+
+/** Checks a review job's inputs against the accepted grammar. Returns null when accepted, else the reason. */
+export function checkReview(args) {
+  if (!Array.isArray(args) || args.length < 3) return `expected a PR number, a branch and a job id, got ${Array.isArray(args) ? args.length : 0} input(s)`;
+  const [pr, branch, job, ...tickets] = args;
+  if (typeof pr !== 'string' || !PR_RE.test(pr)) return `"${shown(pr)}" is not a PR number`;
+  if (typeof branch !== 'string' || !BRANCH_RE.test(branch) || /\.\.|\/\/|@\{|[/.]$|\.lock$/.test(branch)) return `"${shown(branch)}" is not a branch name`;
+  if (typeof job !== 'string' || !JOB_RE.test(job)) return `"${shown(job)}" is not a job id`;
+  if (tickets.length === 0) return 'the PR names no ticket, so there is nothing to verify against; name the ticket in the PR title';
+  for (const t of tickets) if (typeof t !== 'string' || !ID_RE.test(t)) return `"${shown(t)}" is not a ticket id (a letter or digit, then letters, digits, "_" and "-")`;
+  if (new Set(tickets).size !== tickets.length) return 'a ticket id is given twice';
   return null;
 }
 
@@ -131,6 +158,15 @@ function main(argv) {
     process.stdout.write(`inputs: ok ${rest[0]} ${rest[1]}\n`);
     return 0;
   }
+  if (cmd === 'review') {
+    const why = checkReview(rest);
+    if (why) {
+      process.stderr.write(`verify-ticket: ${why}; nothing was done. ${REVIEW_USAGE}\n`);
+      return 2;
+    }
+    process.stdout.write(`review: ok ${rest.join(' ')}\n`);
+    return 0;
+  }
   if (cmd === 'context' && rest.length === 0) {
     process.stdout.write(`${JSON.stringify(context(process.cwd()), null, 2)}\n`);
     return 0;
@@ -139,7 +175,7 @@ function main(argv) {
     process.stdout.write(`${checkStamp(path.resolve(rest[0])).line}\n`);
     return 0;
   }
-  process.stderr.write('preflight: usage: preflight.mjs inputs <ticket id> <full sha> | context | stamp <verify skill folder>\n');
+  process.stderr.write('preflight: usage: preflight.mjs inputs <ticket id> <full sha> | review <pr> <branch> <job id> <ticket id>... | context | stamp <verify skill folder>\n');
   return 2;
 }
 

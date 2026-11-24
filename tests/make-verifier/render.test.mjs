@@ -361,7 +361,8 @@ describe('re-run: diff before writing (P6)', () => {
     assert.match(r.stdout, /new {7}evidence-format\.md\n {4}\+ # Evidence format/, 'a new evidence-format.md is shown in full');
     assert.doesNotMatch(r.stdout, /\+ #!\/usr\/bin\/env node/, 'the fixed helpers script is not dumped');
     assert.match(r.stdout, /installed SKILL\.md: none/);
-    assert.match(r.stdout, /diff: 4 file\(s\) would change/);
+    assert.match(r.stdout, /new {7}sides\.md\n {4}\+ # Backend, frontend and the rules list/, 'a new sides.md is shown in full');
+    assert.match(r.stdout, /diff: 5 file\(s\) would change/);
   });
 
   test('the diff says whether the installed skill is still draft', () => {
@@ -419,5 +420,76 @@ describe('re-run: diff before writing (P6)', () => {
   test('diffDirs is usable as a module too', () => {
     const a = stage(loadSpec('cli-tool'));
     assert.equal(diffDirs(a, a).changed, 0);
+  });
+});
+
+describe('sides.md and the rules list (backend and frontend verifiers)', () => {
+  const sides = (spec) => renderSkill(spec)['sides.md'];
+  const full = () => ({
+    ...loadSpec('web-app'),
+    rules: 'docs/rules.md',
+    backend: { paths: ['src/server/'], repeat: 'npx vitest run {targets}', runs: 5 },
+    frontend: { paths: ['src/app/'], languages: ['en', 'pt-BR'], design: 'design/', demo: { command: 'npm run start -- --fake-model', ready_url: 'http://localhost:{port}/' } },
+  });
+
+  test('a verify.json from before the three keys still renders, and says they are not set up', () => {
+    const text = sides(loadSpec('web-app'));
+    for (const k of ['rules', 'backend', 'frontend']) assert.match(text, new RegExp(`verify\\.json has no \`${k}\``), k);
+    assert.ok(!Object.hasOwn(JSON.parse(renderSkill(loadSpec('web-app'))['verify.json']), 'rules'));
+  });
+
+  test('the full answers render every part, and SKILL.md links sides.md', () => {
+    const files = renderSkill(full());
+    assert.match(files['SKILL.md'], /\[sides\.md\]\(sides\.md\)/);
+    const text = files['sides.md'];
+    assert.match(text, /`docs\/rules\.md` in the repo/);
+    assert.match(text, /other people's agents included/);
+    assert.match(text, /helpers\.mjs exec -- "npx vitest run \{targets\}"`, 5 times/);
+    assert.match(text, /`en`, `pt-BR`/);
+    assert.match(text, /take the runtime's `demo` lane first/);
+    assert.match(text, /http:\/\/localhost:\{port\}\//);
+    assert.doesNotMatch(text, /\{\{|\}\}/);
+    assert.deepEqual(JSON.parse(files['verify.json']).frontend.languages, ['en', 'pt-BR']);
+  });
+
+  test('null means the project has no such side, or no rules list by the owner\'s choice', () => {
+    const text = sides({ ...loadSpec('cli-tool'), rules: null, backend: null, frontend: null });
+    assert.match(text, /no rules list \(the owner chose none\)/);
+    assert.match(text, /This project has no backend side\./);
+    assert.match(text, /This project has no frontend side\./);
+  });
+
+  test('bad side answers are refused with the field named', () => {
+    const bad = [
+      [{ rules: '/etc/rules.md' }, /rules: must be a path inside the repo/],
+      [{ rules: 'docs/rules.txt' }, /rules: the rules list is a Markdown file/],
+      [{ backend: { paths: [], repeat: 'npm test', runs: 5 } }, /backend\.repeat: must use \{targets\}/],
+      [{ backend: { paths: [], repeat: null, runs: 1 } }, /backend\.runs/],
+      [{ backend: { paths: ['../x'], repeat: null, runs: 3 } }, /backend\.paths\[0\]/],
+      [{ backend: { paths: [], repeat: null } }, /backend: missing key "runs"/],
+      [{ frontend: { paths: [], languages: [], design: null, demo: null } }, /frontend\.languages: name at least one/],
+      [{ frontend: { paths: [], languages: ['English'], design: null, demo: null } }, /frontend\.languages\[0\]/],
+      [{ frontend: { paths: [], languages: ['en'], design: null, demo: { command: 'npm start', ready_url: 'http://localhost:3000/' } } }, /frontend\.demo\.ready_url: must use \{port\}/],
+      [{ frontend: { paths: [], languages: ['en'], design: null, demo: { command: 'npm start', ready_url: 'localhost:{port}' } } }, /frontend\.demo\.ready_url: must be an http/],
+      [{ frontend: { paths: [], languages: ['en'], design: null, demo: { command: 'TOKEN=abc12345xyz npm start', ready_url: 'http://localhost:{port}/' } } }, /looks like it contains/],
+    ];
+    for (const [extra, re] of bad) assert.throws(() => renderSkill({ ...full(), ...extra }), re, JSON.stringify(extra));
+    const noPortEnv = { ...loadSpec('cli-tool'), frontend: { paths: [], languages: ['en'], design: null, demo: { command: 'npm start', ready_url: 'http://localhost:{port}/' } } };
+    assert.throws(() => renderSkill(noPortEnv), /\{port\}/);
+  });
+
+  test('rules writes the skeleton once and never replaces a rules list', () => {
+    const repo = tmp('rules');
+    const r = render('rules', '--to', 'docs/rules.md', '--repo', repo);
+    assert.equal(r.status, 0, r.stderr);
+    const text = fs.readFileSync(path.join(repo, 'docs/rules.md'), 'utf8');
+    for (const h of ['## Data', '## Privacy', '## Statistics', '## Domain']) assert.ok(text.includes(h), h);
+    assert.match(text, /other people's agents included/);
+    fs.writeFileSync(path.join(repo, 'docs/rules.md'), 'owner edits\n');
+    const again = render('rules', '--to', 'docs/rules.md', '--repo', repo);
+    assert.equal(again.status, 2);
+    assert.match(again.stderr, /already exists/);
+    assert.equal(fs.readFileSync(path.join(repo, 'docs/rules.md'), 'utf8'), 'owner edits\n');
+    for (const bad of ['../rules.md', '/tmp/rules.md', 'docs/rules.txt']) assert.equal(render('rules', '--to', bad, '--repo', repo).status, 2, bad);
   });
 });

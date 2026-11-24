@@ -2,7 +2,8 @@
 
 Two safety hooks (P3, P4, W5, W7):
 
-- **verifier-cant-edit**: the verifier writes only its own evidence folder. Its edits
+- **verifier-cant-edit**: the verifier (any of the three verifier agents) writes only its
+  own evidence folder. Its edits
   to source, and shell commands that would change files elsewhere, are blocked.
 - **no-finish-without-evidence**: a worker can't stop without a committed hand-off note
   in the [`handoff.md`](../../docs/contracts/handoff.md) format, and a verifier can't
@@ -18,7 +19,7 @@ Every other agent, and the main conversation, is let through without any check.
 | Hook | Event | Matcher | Command |
 |---|---|---|---|
 | verifier-cant-edit | `PreToolUse` | `^(Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|PowerShell)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/verifier-cant-edit.mjs"` |
-| no-finish-without-evidence | `SubagentStop` | `^(ax:)?(worker\|verifier)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/stop-entry.mjs"` |
+| no-finish-without-evidence | `SubagentStop` | `^(ax:)?(worker\|verifier\|backend-verifier\|frontend-verifier)$` | `node "${CLAUDE_PLUGIN_ROOT}/hooks/agents/stop-entry.mjs"` |
 | no-finish-without-evidence | `Stop` | none | same command |
 
 - The `PreToolUse` matcher is anchored so that tools such as `BashOutput` stay out.
@@ -57,8 +58,8 @@ read on 2026-11-10:
   carries `agent_type`; for Claude Code's internal agents (prompt suggestions, `/btw`)
   it is the session's own agent name, or an empty string.
 
-So the hooks treat `verifier` and `ax:verifier` as the verifier, `worker` and
-`ax:worker` as the worker (`constants.mjs`), and anything else (absent, `null`, `""`,
+So the hooks treat `verifier`, `backend-verifier` and `frontend-verifier` (bare or with
+`ax:`) as the verifier, `worker` and `ax:worker` as the worker (`constants.mjs`), and anything else (absent, `null`, `""`,
 other names) as another agent. An `agent_type` that is present but not a string is a
 malformed payload.
 

@@ -1,6 +1,6 @@
 # Commands
 
-The shell commands for steps 1 to 4 and 12 of the skill, in order. Run them from the root
+The shell commands for steps 1 to 5 and 11 of the skill, in order. Run them from the root
 of the checkout under test. Shell variables do not carry over between commands, so each
 block sets what it needs again from the values you noted. Values in `<angle brackets>`
 come from earlier steps.
@@ -11,6 +11,8 @@ come from earlier steps.
 <!-- cc:end -->
 
 ## Step 1: guard
+
+### Ticket launch
 
 ```sh
 PRE inputs <ID> <COMMIT>      # exit 2 + one usage line: stop, do nothing else
@@ -40,6 +42,31 @@ git status --porcelain        # must print nothing: no local changes
 <!-- cc:end -->
 - Ticket state comes from the `get <ID>` verb, never from reading a ticket file, so that
   a tracker other than plain files works the same.
+
+### Review job
+
+```sh
+PRE review <PR> <BR> <JOB> <ID>      # one ticket id per ticket the brief names; exit 2: stop
+```
+
+```sh
+gh pr view <PR> --json state,headRefName,headRefOid,baseRefName
+```
+
+- Go on only when `state` is `OPEN` and `headRefName` is `BR`; `headRefOid` is `COMMIT`.
+  Otherwise stop: the PR changed or closed after the job was queued.
+- `PRE review` refusing because the PR names no ticket is still a report: the first words
+  are `fix first`, then "the PR names no ticket; name it in the PR title", so that the
+  runtime's flow gets a verdict it can act on.
+- Each ticket: `get <ID>` must find it (any state); one that is missing is a stop.
+- Your checkout is the one the brief says (`git worktree add` of the PR's head, detached,
+  outside the main checkout), and you remove it when done, after cleanup. Check it with
+  the four git commands above, against `COMMIT`.
+<!-- cc:begin -->
+- As a verifier agent, the verifier-cant-edit hook refuses `git worktree add` and
+  `git worktree remove`: then ask the launcher for a checkout detached at `COMMIT`
+  instead, as for a ticket launch.
+<!-- cc:end -->
 
 ## Step 2: context and stamp
 
@@ -72,15 +99,43 @@ EVIDENCE create --run-folder "<run_folder>" --ticket <ID> --commit <COMMIT>
   substitution or a variable: the command hooks block git with either in it. For the
   same reason, run a git block and a `PRE` or `EVIDENCE` block as separate calls, since
   the plugin path in those is a variable.
-- `ROUND` is 1 when the ticket's milestone log (from `get`) has no `verdict` line, else
-  2. `PREV` is the full SHA in the bundle pointer of the latest `verdict` line
-  (`bundle evidence/<ID>/<sha>/`). A third round that the coordinator granted is still
-  written as round 2 (the format allows only 1 or 2), and the Header says "extra round".
+- `ROUND` is 1 when the ticket's milestone log (from `get`) has no `verdict` line and
+  `<run_folder>/evidence/<ID>/` holds no verdict, else 2. `PREV` is the full SHA in the
+  bundle pointer of the latest `verdict` line (`bundle evidence/<ID>/<sha>/`), else the
+  folder name of the latest verdict there. A round above 2 exists only when the launch
+  brief carries the round gate's `round:` and `granted_by:` lines (`EVIDENCE rounds`);
+  copy both into `verdict.md`. A review job that finds two failed verdicts and no grant
+  reports `fix first` with "round 3 needs a grant (W7: two failed rounds block the
+  ticket)" and writes no bundle.
+- As `frontend-verifier`, when the backend verifier's bundle for `COMMIT` exists, skip
+  `create` and use that folder; never `--replace` it.
 - `create` prints the bundle folder: that is `BUNDLE`. It refuses a folder that already
   exists. Add `--replace` only when the launch brief says this is a re-run on the same
   commit, otherwise an earlier verdict is erased.
 
-## Step 12: finish
+## Step 5: CI
+
+```sh
+gh pr checks <PR> --required
+gh api repos/{owner}/{repo}/commits/<COMMIT>/check-runs --jq '.check_runs[] | [.name, .status, .conclusion, .html_url] | @tsv'
+```
+
+The first needs the PR (review job); the second works for any commit on the code host.
+Write each required job, its result and link to `BUNDLE/logs/ci.txt`. Checks on another
+commit than `COMMIT` do not count. No result at all: run the formal checks yourself.
+
+## Merged state
+
+```sh
+git fetch origin
+git merge-base --is-ancestor origin/<integration> <COMMIT>     # exit 0: contains it
+git rev-parse --short origin/<integration>
+```
+
+Exit 1 means the branch does not contain the latest integration branch
+([backend.md](backend.md), section 5).
+
+## Step 11: finish
 
 ```sh
 EVIDENCE finish "<BUNDLE>"                  # scrubs every text file, validates, prints the summary
