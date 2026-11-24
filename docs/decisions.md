@@ -844,8 +844,9 @@ backlog B13).
   table, the other added database tests in CI.
 - A reviewed, green branch that falls behind with overlapping files gets a small catch-up job:
   merge `dev` in, targeted tests, push.
-- After every merge the coordinator watches CI on `dev`; if it goes red, it reverts the breaking
-  merge at once and stops merging until `dev` is green (replaces W8's "one fix ticket first").
+- After every merge the coordinator watches CI on `dev`; if it goes red, merging stops until
+  `dev` is green, and the breaking merge is reverted at once, except as set out in "When `dev`
+  goes red: revert or fix forward" (2026-11-24) below.
 - Still one merge at a time, but a second may follow while `dev` CI runs when the two share no
   files.
 
@@ -1144,3 +1145,50 @@ page left out a new kind of work for a day; a teammate's agent and others asked 
 questions; laptop sleep made checks run 15 to 20 minutes late and a timeout never fired; a
 password-manager prompt timed out with the owner away; a forced quit of Docker left a stuck
 compose project.
+
+## 2026-11-24: Lessons from the field-run logs (decided by the owner unless marked)
+
+**When `dev` goes red: revert or fix forward** (the owner left this rule to the coordinator):
+- Merging stops at once.
+- **Fix forward** only when the break is in tests or CI alone (no product behaviour wrong), the
+  cause is known, and the fix is small (a few lines). The fix PR is opened at once and goes
+  through review and CI like any other; if `dev` is not green within an hour, revert.
+- **Otherwise revert** the breaking merge at once, and the ticket gets a fix round.
+- *Why:* the one `dev` break of the run (a new CI job ran database tests for the first time,
+  and two tests did not know a table another PR had added) was fixed forward with six lines of
+  tests, and `dev` was green 27 minutes later. Reverting would have removed either the new CI
+  coverage or a 66-file feature batch, both correct.
+
+**A job's result counts only if it ended normally.** A report that is an API or network error,
+empty, or cut off is not a finished job (not a finished fix round, review or build): the job is
+requeued with a RESUMING brief. *Why:* after a network drop, the autopilot counted builders'
+error reports as finished fix rounds (the fourth autopilot bug).
+
+**Priority in the queue:** fix rounds first, then catch-up jobs, then reviews, then new builds:
+open PRs finish before new work starts. *Why:* from review to merge took a median of 15 minutes
+without a fix round and 96 with one; 14 of 34 reviewed PRs needed one.
+
+**The tracker is the source of truth for ticket state.** Parking, unparking, claiming and
+closing change the tracker first; the runtime's queue follows it, never the other way round.
+*Why:* an unparked job refused to start because the tracker still said "parked".
+
+**The coordinator can hand over.** Any session (on any account) can take over coordination by
+reading the runtime's state and the runbook; the handover is logged. The owner can take an
+account out of the pool (reserve it for themselves) at any time. *Why:* mid-run the
+coordinator moved from one account's session to another's, which worked because everything was
+in files; the owner then reserved one subscription for their own use.
+
+**Split a large ticket by files to start it early.** When a large ticket would wait on files
+that running work holds, the coordinator may split it into parts by file, so the first part
+starts now (within the parent's cap). *Why:* the run's last big ticket started early this way.
+
+**When the machine idles, input is the limit.** When nothing is queued, the coordinator says so
+and asks for what unblocks work (decisions, feedback, approvals); in guard mode it may fill idle
+time with kinds of safe work the owner approved in advance (audits, report-only sweeps).
+*Why:* something ran in only about 19% of the machine samples; after the parent's tickets were
+done the machine sat idle while work waited on decisions and new tickets.
+
+**Confirmed by the data:** CI as the full gate held up (after the push rule changed, 5 of 148
+PR CI runs and 1 of 45 `dev` runs failed); 18 runs were cancelled by newer pushes, which draft
+PRs and batches reduce. The event log went almost silent for the last days because the
+coordinator wrote it by hand, which is why events come from the runtime.
