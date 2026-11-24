@@ -33,7 +33,7 @@ runtime:
   let nextPid = 1000;
   const deps = {
     cwd: dir,
-    env: {},
+    env: { CLAUDE_CONFIG_DIR: path.join(dir, 'cfg') }, // never the real config dir
     platform: 'darwin',
     exists: (p) => fs.existsSync(p),
     exec: (cmd, args) => {
@@ -179,7 +179,8 @@ test('autopilot: green PR gets a verification job; merge verdict merges and reco
 });
 
 test('the CLI exits 2 on bad usage and prints help', () => {
-  const r = spawnSync(process.execPath, [SCRIPT, 'frobnicate', '--runtime-dir', fs.mkdtempSync(path.join(os.tmpdir(), 'stax-cli-'))], { encoding: 'utf8' });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-cli-'));
+  const r = spawnSync(process.execPath, [SCRIPT, 'frobnicate', '--runtime-dir', tmpDir], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: path.join(tmpDir, 'cfg') } });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /unknown command frobnicate/);
   const h = spawnSync(process.execPath, [SCRIPT, 'help'], { encoding: 'utf8' });

@@ -203,6 +203,36 @@ run can always be measured.
 ## Settings
 Under `runtime:` in project settings (`config.md`). All optional; defaults in parentheses.
 
+**Where they are read from**, later layers overriding earlier ones key by key (mappings merge,
+lists and values replace):
+1. Built-in defaults (the table below).
+2. `defaults` in `<config dir>/stax/domain.yml` (`<config dir>` = `$CLAUDE_CONFIG_DIR`, else
+   `~/.claude`).
+3. The project file, the first that exists: `<main checkout>/.stax/config.yml` (the main
+   checkout is found from any worktree, so a ticket branch's copy is never read), else
+   `<config dir>/stax/projects/<repo>.yml`; when both exist the first wins and a warning names
+   the other. `--config <file>` replaces this step.
+4. **The machine layer**, `<config dir>/stax/machine.yml`: machine limits live here, never in
+   a committed file. It holds `version: 1` and `runtime:` with only `capacity`, `accounts`,
+   `reserved` and `slots`, validated like the rest; any other key is an error. Its values
+   override the project's for those keys.
+
+```yaml
+# <config dir>/stax/machine.yml
+version: 1
+runtime:
+  capacity:
+    max_load5: 30
+  slots:
+    cpu: 1
+  accounts:
+    - name: main
+      config_dir: ~/.claude-main
+```
+
+`identity` comes from `domain.yml` (a project file given with `--config` may set it, for
+tests). The run folder defaults to `<config dir>/stax/runs/<project>/`.
+
 | Key | Value |
 |---|---|
 | `max_jobs` | builders and other non-review jobs at once (`4`) |

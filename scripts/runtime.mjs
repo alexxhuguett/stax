@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
-import { runtimeSettings } from './lib/runtime/config.mjs';
+import { runtimeSettings, mergeSettings, machineProblems } from './lib/runtime/config.mjs';
 import { newJob, readJobs, readJob, writeJob, pickNext, freeId, KINDS } from './lib/runtime/jobs.mjs';
 import { classifyReport, reviewVerdict } from './lib/runtime/report.mjs';
 import { briefProblems, resumingBrief } from './lib/runtime/brief.mjs';
@@ -52,7 +52,9 @@ Commands:
   cleanup [--apply]  list (or remove) merged worktrees, old outputs and oversized caches
 
 Options:
-  --config <file>        project settings (default: <repo>/.stax/config.yml if present)
+  --config <file>        project settings, instead of the lookup (<main checkout>/.stax/config.yml,
+                         else <config dir>/stax/projects/<repo>.yml); domain defaults and
+                         <config dir>/stax/machine.yml still apply
   --runtime-dir <dir>    state folder (default: <run folder>/runtime)
   --now <iso>            the current time (tests)
 `;
@@ -66,40 +68,71 @@ function git(args, cwd, deps) {
   return deps.exec('git', args, { cwd });
 }
 
+/** The Claude config dir: `$CLAUDE_CONFIG_DIR`, else `~/.claude` (config.md, "Where a session is"). */
+function configDirOf(deps) {
+  return deps.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+function readYamlFile(f) {
+  try {
+    return parseYaml(fs.readFileSync(f, 'utf8')) ?? {};
+  } catch (e) {
+    throw new Usage(`${f}: ${e.message}`);
+  }
+}
+
+/**
+ * Settings and state folder. Lookup order (config.md): built-in defaults, `defaults` in
+ * `<config dir>/stax/domain.yml`, then the first project file that exists: the main checkout's
+ * `.stax/config.yml` (found from any worktree), else `<config dir>/stax/projects/<repo>.yml`;
+ * key by key. `--config` replaces the project file. Last, `<config dir>/stax/machine.yml` sets
+ * the machine keys (runtime.md, "Settings").
+ */
 export function loadContext(opts, deps) {
-  let data = {};
+  const warnings = [];
+  const configDir = configDirOf(deps);
+  const domainFile = path.join(configDir, 'stax', 'domain.yml');
+  const domain = deps.exists(domainFile) ? readYamlFile(domainFile) : {};
+  let main = null;
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], deps.cwd, deps);
+  if (common.status === 0 && common.stdout.trim()) main = path.dirname(common.stdout.trim());
   let configFile = opts.config ?? null;
   if (!configFile) {
-    const top = git(['rev-parse', '--show-toplevel'], deps.cwd, deps);
-    if (top.status === 0) {
-      const f = path.join(top.stdout.trim(), '.stax', 'config.yml');
-      if (deps.exists(f)) configFile = f;
-    }
+    const found = [
+      main ? path.join(main, '.stax', 'config.yml') : null,
+      main ? path.join(configDir, 'stax', 'projects', `${path.basename(main)}.yml`) : null,
+    ].filter((f) => f && deps.exists(f));
+    configFile = found[0] ?? null;
+    if (found.length === 2) warnings.push(`${found[0]} wins over ${found[1]}`);
   }
-  if (configFile) data = parseYaml(fs.readFileSync(configFile, 'utf8')) ?? {};
+  const project = configFile ? readYamlFile(configFile) : {};
+  const data = mergeSettings(domain && typeof domain.defaults === 'object' && domain.defaults !== null ? domain.defaults : {}, project ?? {});
+  const machineFile = path.join(configDir, 'stax', 'machine.yml');
+  const machine = deps.exists(machineFile) ? readYamlFile(machineFile) : null;
+  const mp = machineProblems(machine);
+  if (mp.length) throw new Usage(`${machineFile}: ${mp.join('; ')}`);
+  let section = Object.hasOwn(data, 'runtime') ? data.runtime : null;
+  if (machine?.runtime) section = mergeSettings(section ?? {}, machine.runtime);
   let s;
   try {
-    s = runtimeSettings(Object.hasOwn(data, 'runtime') ? data.runtime : null);
+    s = runtimeSettings(section);
   } catch (e) {
-    throw new Usage(`${configFile}: ${e.message}`);
+    throw new Usage(`${configFile ?? domainFile}${machine?.runtime ? ` (with ${machineFile})` : ''}: ${e.message}`);
   }
   const integration = data.branches?.integration ?? 'dev';
   let rt = opts.runtimeDir;
   if (!rt) {
     let runFolder = data.run_folder ? data.run_folder.replace(/^~(?=\/|$)/, os.homedir()) : null;
     if (!runFolder) {
-      let project = data.project ?? null;
-      if (!project) {
-        const r = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], deps.cwd, deps);
-        if (r.status !== 0) throw new Usage('not in a git repo: pass --runtime-dir or --config with "project"');
-        project = path.basename(path.dirname(r.stdout.trim()));
-      }
-      runFolder = path.join(deps.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'stax', 'runs', project);
+      const project = data.project ?? (main ? path.basename(main) : null);
+      if (!project) throw new Usage('not in a git repo: pass --runtime-dir or --config with "project"');
+      runFolder = path.join(configDir, 'stax', 'runs', project);
     }
     rt = path.join(runFolder, 'runtime');
   }
   fs.mkdirSync(rt, { recursive: true });
-  return { s, rt, integration, timezone: data.timezone ?? null, identity: data.identity?.github ?? deps.env.STAX_IDENTITY ?? null };
+  const identity = project?.identity?.github ?? domain?.identity?.github ?? deps.env.STAX_IDENTITY ?? null;
+  return { s, rt, main, integration, warnings, timezone: data.timezone ?? null, identity };
 }
 
 // ---------- accounts ----------
@@ -456,6 +489,7 @@ export function realDeps() {
     cwd: process.cwd(),
     env: process.env,
     platform: process.platform,
+    warn: (text) => process.stderr.write(`runtime: warning: ${text}\n`),
     exists: (p) => fs.existsSync(p),
     exec: (cmd, args, opts) => {
       const r = spawnSync(cmd, args, { encoding: 'utf8', cwd: opts.cwd, timeout: 120000 });
@@ -480,6 +514,7 @@ export function main(argv, deps) {
   if (!cmd || cmd === 'help' || o.help) return { code: cmd ? 0 : 2, out: HELP };
   const now = o.now ? new Date(o.now) : new Date();
   const ctx = loadContext(o, deps);
+  for (const w of ctx.warnings) deps.warn?.(`settings: ${w}`);
   switch (cmd) {
     case 'queue': {
       if (!o.kind || !KINDS.includes(o.kind)) throw new Usage(`--kind must be one of ${KINDS.join(', ')}`);

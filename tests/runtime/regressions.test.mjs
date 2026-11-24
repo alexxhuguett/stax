@@ -20,6 +20,8 @@ import { DEFAULTS, validateRuntime } from '../../scripts/lib/runtime/config.mjs'
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../scripts/runtime.mjs');
 const T = (m) => `2026-11-24T${m}:00.000Z`;
+/** The environment of a spawned CLI: the fake machine's config dir, never the real one. */
+const envOf = (m) => { const e = { ...process.env, CLAUDE_CONFIG_DIR: m.configDir }; delete e.STAX_JOB; return e; };
 const ME = 'builder';
 const pr = (extra = {}) => ({ number: 31, title: 'ACME-7', branch: 't/a', isDraft: false, author: ME, mergeable: 'MERGEABLE', ci: 'green', head: 'abc', tickets: ['ACME-7'], ...extra });
 const job = (id, kind, extra = {}) => ({ id, kind, pr: 31, branch: 't/a', state: 'finished', outcome: 'ok', verdict: null, resume_of: null, head: null, created: T('10:00'), ended: T('10:20'), ...extra });
@@ -146,11 +148,11 @@ test('3: with no accounts configured, "account clear session" clears the session
 test('A6/4: a lane taken through a shell is not reaped as stale right after', () => {
   const m = fakeMachine();
   const rt = path.join(m.dir, 'rt-real');
-  const take = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${SCRIPT}" lane take slot-cpu-1 --job build-a --config "${m.config}" --runtime-dir "${rt}"; true`], { encoding: 'utf8' });
+  const take = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${SCRIPT}" lane take slot-cpu-1 --job build-a --config "${m.config}" --runtime-dir "${rt}"; true`], { encoding: 'utf8', env: envOf(m) });
   assert.match(take.stdout, /took slot-cpu-1/);
   const owner = JSON.parse(fs.readFileSync(path.join(rt, 'lanes/slot-cpu-1/owner.json'), 'utf8'));
   assert.equal(owner.pid, null);
-  const reap = spawnSync(process.execPath, [SCRIPT, 'lane', 'reap', '--config', m.config, '--runtime-dir', rt], { encoding: 'utf8' });
+  const reap = spawnSync(process.execPath, [SCRIPT, 'lane', 'reap', '--config', m.config, '--runtime-dir', rt], { encoding: 'utf8', env: envOf(m) });
   assert.match(reap.stdout, /removed: none/);
 });
 
@@ -174,7 +176,7 @@ test('4: lane take with no --job and no STAX_JOB is bad usage', () => {
 test('lane release and renew by a non-owner exit 1 (refused)', () => {
   const m = fakeMachine();
   const rt = path.join(m.dir, 'rt-real');
-  const cli = (...a) => spawnSync(process.execPath, [SCRIPT, 'lane', ...a, '--config', m.config, '--runtime-dir', rt], { encoding: 'utf8' });
+  const cli = (...a) => spawnSync(process.execPath, [SCRIPT, 'lane', ...a, '--config', m.config, '--runtime-dir', rt], { encoding: 'utf8', env: envOf(m) });
   assert.equal(cli('take', 'test-cpu-1', '--job', 'build-a').status, 0);
   const rel = cli('release', 'test-cpu-1', '--job', 'build-b');
   assert.equal(rel.status, 1, rel.stderr);

@@ -10,6 +10,9 @@ export const BRIEF = 'Build ACME-7 on branch t/acme-7-x. Read the ticket, write 
 
 export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclusion: 'success' }], gitResults = {}, accounts = true, timezone = null, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-reg-'));
+  // Never read the real config dir: domain.yml, projects/ and machine.yml live in a temp one.
+  const configDir = path.join(dir, 'cfg');
+  fs.mkdirSync(configDir);
   const rt = path.join(dir, 'rt');
   const config = path.join(dir, 'config.yml');
   fs.writeFileSync(config, 'version: 1\n' + (timezone ? `timezone: ${timezone}\n` : '') + 'identity:\n  github: builder\nruntime:\n  launch_gap_s: 0\n'
@@ -17,11 +20,13 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
   const alive = new Set();
   const spawned = [];
   const calls = [];
-  const state = { prs, df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 1 104857600 10% /\n' };
+  const killed = [];
+  const slept = [];
+  const state = { stubborn: new Set(), prs, df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 1 104857600 10% /\n' };
   let nextPid = 1000;
   const deps = {
     cwd: dir,
-    env,
+    env: { CLAUDE_CONFIG_DIR: configDir, ...env },
     platform: 'darwin',
     exists: (p) => fs.existsSync(p),
     exec: (cmd, args) => {
@@ -43,6 +48,11 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
       }
       return { status: 1, stdout: '', stderr: `unexpected ${cmd}` };
     },
+    killGroup: (pid, signal) => {
+      killed.push(pid);
+      if (!state.stubborn.has(pid) || signal === 'SIGKILL') alive.delete(pid);
+    },
+    sleep: (ms) => { slept.push(ms); },
     spawnDetached: (cmd, args, o) => {
       const pid = nextPid++;
       alive.add(pid);
@@ -57,5 +67,8 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
     alive.delete(s.pid);
     fs.writeFileSync(s.o.stdout, JSON.stringify(report));
   };
-  return { dir, rt, deps, cli, alive, spawned, calls, config, state, finish };
+  const killedSignals = [];
+  const kg = deps.killGroup;
+  deps.killGroup = (pid, signal) => { killedSignals.push([pid, signal]); kg(pid, signal); };
+  return { dir, rt, deps, cli, alive, spawned, calls, config, state, finish, configDir, gitResults, killed, killedSignals, slept };
 }

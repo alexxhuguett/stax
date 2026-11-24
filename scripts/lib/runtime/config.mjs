@@ -120,3 +120,39 @@ export function runtimeSettings(section) {
   }
   return merge(DEFAULTS, section ?? {});
 }
+
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Layer `over` on `base` (config.md, "Lookup order"): mappings merge key by key; lists and
+ * values replace. Keys are set as own properties, so a `__proto__` key never changes a prototype.
+ */
+export function mergeSettings(base, over) {
+  if (!isMap(base) || !isMap(over)) return over === undefined ? base : over;
+  const out = {};
+  const put = (k, v) => Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+  for (const k of Object.keys(base)) put(k, base[k]);
+  for (const k of Object.keys(over)) put(k, Object.hasOwn(base, k) ? mergeSettings(base[k], over[k]) : over[k]);
+  return out;
+}
+
+/** The only keys the machine layer may set (runtime.md, "Settings"). */
+export const MACHINE_KEYS = ['capacity', 'accounts', 'reserved', 'slots'];
+
+/** Problems in `<config dir>/stax/machine.yml`: `version: 1` and `runtime:` with machine keys only. */
+export function machineProblems(data) {
+  if (data === null) return [];
+  if (!isMap(data)) return ['expected a mapping'];
+  const p = [];
+  for (const k of Object.keys(data)) {
+    if (k !== 'version' && k !== 'runtime') p.push(`${k}: not a machine setting (only runtime.${MACHINE_KEYS.join(', runtime.')})`);
+  }
+  if (Object.hasOwn(data, 'version') && data.version !== 1) p.push('version: expected 1');
+  const r = data.runtime;
+  if (r === undefined || r === null) return p;
+  if (!isMap(r)) return [...p, 'runtime: expected a mapping'];
+  for (const k of Object.keys(r)) {
+    if (!MACHINE_KEYS.includes(k)) p.push(`runtime.${k}: not a machine setting (only runtime.${MACHINE_KEYS.join(', runtime.')})`);
+  }
+  return [...p, ...validateRuntime(r)];
+}
