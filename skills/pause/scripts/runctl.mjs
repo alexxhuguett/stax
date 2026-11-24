@@ -4,10 +4,10 @@
 // resume note, and which tickets are in flight, judged from heartbeats only.
 //
 // Command line (exit 0 ok, 1 failure with a message on stderr, 2 bad usage or input):
-//   node runctl.mjs args pause|resume|stop
-//       Reads the command's argument text on stdin. pause and resume accept no
-//       argument ("args: ok"); stop accepts none ("args: whole run") or exactly one
-//       ticket id, STOP_ID_RE ("args: one ticket <id>"). The two stop outputs can never
+//   node runctl.mjs args pause|resume|stop|clean
+//       Reads the command's argument text on stdin. pause and clean accept no
+//       argument ("args: ok"); stop and resume accept none ("args: whole run") or exactly
+//       one ticket id, STOP_ID_RE ("args: one ticket <id>"). The two outputs can never
 //       be confused. Anything else: one usage line on stderr, nothing on stdout, exit 2.
 //   node runctl.mjs fit <id> --slots <file|->
 //       Whether /ax:resume may continue paused ticket <id> now, from a fresh slot
@@ -58,7 +58,8 @@ const INFLIGHT_STATES = new Set(['in progress', 'verifying', 'paused', 'blocked'
 
 export const USAGE = {
   pause: 'usage: /ax:pause, with no arguments',
-  resume: 'usage: /ax:resume, with no arguments',
+  resume: 'usage: /ax:resume [<ticket id>], nothing to resume the whole run, or one ticket id (uppercase letters, digits, "_" and "-", with a digit) to resume one ticket, for example: /ax:resume ACME-12',
+  clean: 'usage: /ax:clean, with no arguments',
   stop: 'usage: /ax:stop [<ticket id>], nothing to stop the whole run, or one ticket id (uppercase letters, digits, "_" and "-", with a digit) to stop one ticket, for example: /ax:stop ACME-12',
 };
 
@@ -71,14 +72,14 @@ export function shown(v) {
 }
 
 /**
- * Checks a command's argument text. Returns { ok: 'ok' } (pause, resume),
- * { ok: 'whole-run' } or { ok: 'ticket', id } (stop), or { reason }.
+ * Checks a command's argument text. Returns { ok: 'ok' } (pause, clean),
+ * { ok: 'whole-run' } or { ok: 'ticket', id } (stop, resume), or { reason }.
  */
 export function checkArgs(command, text) {
-  if (!Object.hasOwn(USAGE, command)) throw new InputError(`unknown command "${shown(command)}"; expected pause, resume or stop`);
+  if (!Object.hasOwn(USAGE, command)) throw new InputError(`unknown command "${shown(command)}"; expected pause, resume, stop or clean`);
   if (typeof text !== 'string') return { reason: 'no argument text' };
   const t = text.replace(/\n$/, '').replace(/^ +| +$/g, '');
-  if (command !== 'stop') return t === '' ? { ok: 'ok' } : { reason: `it takes no arguments, got "${shown(t)}"` };
+  if (command !== 'stop' && command !== 'resume') return t === '' ? { ok: 'ok' } : { reason: `it takes no arguments, got "${shown(t)}"` };
   if (t === '') return { ok: 'whole-run' };
   const words = t.split(/ +/);
   if (words.length > 1 && words.every((w) => ID_RE.test(w))) return { reason: `expected at most one ticket id, got ${words.length}` };
@@ -263,7 +264,7 @@ export function main(argv, { stdin = () => fs.readFileSync(0, 'utf8'), now = () 
   const [cmd, ...rest] = argv;
   try {
     if (cmd === 'args') {
-      if (rest.length !== 1) throw new InputError('usage: runctl.mjs args pause|resume|stop (argument text on stdin)');
+      if (rest.length !== 1) throw new InputError('usage: runctl.mjs args pause|resume|stop|clean (argument text on stdin)');
       const r = checkArgs(rest[0], stdin());
       if (r.reason) {
         err(`${rest[0]}: ${r.reason}. ${USAGE[rest[0]]}`);

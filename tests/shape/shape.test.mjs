@@ -1,6 +1,4 @@
-// Tests for shape.mjs. Run: node --test skills/shape/scripts/shape.test.mjs
-// It sits next to the script because this skill's ticket owns only skills/shape/;
-// moving it to tests/shape/ (so that scripts/check.mjs runs it) is a follow-up.
+// Tests for skills/shape/scripts/shape.mjs. Run: node --test tests/shape/shape.test.mjs
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,11 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkInput, checkPlanFolder, doneWhenProblems, CHILD_REF_RE } from './shape.mjs';
+import { checkInput, checkPlanFolder, doneWhenProblems, CHILD_REF_RE, ticketCap, capLine } from '../../skills/shape/scripts/shape.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.join(HERE, 'shape.mjs');
-const TP = path.resolve(HERE, '../../../scripts/tickets-plain.mjs');
+const SCRIPT = path.resolve(HERE, '../../skills/shape/scripts/shape.mjs');
+const TP = path.resolve(HERE, '../../scripts/tickets-plain.mjs');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'shape-test-'));
 const run = (args, cwd) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
@@ -295,7 +293,7 @@ test('R1: an open ticket in another wave that lands before approval is caught on
   fs.writeFileSync(cb, childBody({ owns: ['src/reports/export/'], blocked: [] }));
   tp(['create', '--id', 'ACME-41', '--parent', 'ACME-40', '--title', 'Export button', '--wave', '1', '--size', 'S', '--risk', 'normal', '--taste', 'false', '--owns', 'src/reports/export/', '--surface', 'reports page', '--body-file', cb, '--dir', dir]);
   // parallel-safety alone (different waves) passes it ...
-  const ps = spawnSync(process.execPath, [path.resolve(HERE, '../../../scripts/parallel-safety.mjs'), '--tickets', dir], { encoding: 'utf8' });
+  const ps = spawnSync(process.execPath, [path.resolve(HERE, '../../scripts/parallel-safety.mjs'), '--tickets', dir], { encoding: 'utf8' });
   assert.equal(ps.status, 0, ps.stdout + ps.stderr);
   // ... and the plan check on the real folder stops it.
   const r = run(['plan', dir, '--parent', 'ACME-40']);
@@ -309,4 +307,31 @@ test('the Children id pattern follows the tickets.md id grammar', () => {
   for (const w of ['Wave', '0', '12', 'and', 'a.1', '']) assert.ok(!CHILD_REF_RE.test(w), w);
   const dir = stage([GOOD[0]], { parentBody: '## Goal\nSearch.\n\n## Children\nWave 0: ACME-21. Wave 1: AB2-9.\n\n## Done when\n1. Merged.\n' });
   assert.deepEqual(checkPlanFolder(dir).problems, ['ACME-20: "Children" names AB2-9, which is not a child ticket of ACME-20 in this folder']);
+});
+
+// ---------------------------------------------------------------------------
+// The hard cap per parent (tickets.md, "Hard cap per parent")
+
+test('cap: the approved set plus the extra percentage, rounded up', () => {
+  assert.equal(ticketCap(20, 10), 22);
+  assert.equal(ticketCap(11, 10), 13);
+  assert.equal(ticketCap(10, 0), 10);
+  assert.equal(ticketCap(1), 2);
+  assert.equal(capLine(20, 10), 'cap 22: 20 approved + 10%');
+  assert.throws(() => ticketCap(0), /at least one child/);
+  assert.throws(() => ticketCap(5, -1), /cap_extra_pct/);
+});
+
+test('cap command line: one valid and one invalid input', () => {
+  let r = run(['cap', '11']);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, 'cap 13: 11 approved + 10%\n');
+  r = run(['cap', '20', '--extra-pct', '25']);
+  assert.equal(r.stdout, 'cap 25: 20 approved + 25%\n');
+  for (const bad of [[], ['0'], ['x'], ['5', '--extra-pct'], ['5', '--extra-pct', '-1'], ['5', '6'], ['05']]) {
+    r = run(['cap', ...bad]);
+    assert.equal(r.status, 2, bad.join(' '));
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^shape: cap: /);
+  }
 });

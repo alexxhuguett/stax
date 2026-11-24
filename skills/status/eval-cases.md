@@ -2,8 +2,8 @@
 
 Cases for the skill evals and for review, written so that an eval runner or a reviewer
 can replay them by hand. The agent does not read this file at run time. The script's own
-tests (`scripts/status.test.mjs`) cover the same grammar and every view on fixture
-tickets; run them with `node --test skills/status/scripts/status.test.mjs`.
+tests (`tests/status/`) cover the same grammar and every view on fixture tickets and
+runtime jobs; `node scripts/check.mjs` runs them.
 
 Setup: the example project of [views.md](views.md) (parent `ACME-10`, plain-files
 tickets, a run log in the run folder).
@@ -17,8 +17,8 @@ The owner types `/ax:status wave 1`.
 Expected:
 1. The agent matches `wave 1` against the grammar itself, with no command; `SCOPE` is
    `wave 1`.
-2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ...` with the
-   plain-files flags from [commands.md](commands.md).
+2. `ST where`, then `ST show 'wave 1' --tickets <tickets_folder> --find-ready ... --jobs ...
+   --runtime-dir <runtime_dir>` with the flags from [commands.md](commands.md).
 3. The answer is the output in one code block, starting `Wave 1: ...`, with nothing
    added. No ticket file, run-log line or digest changes (compare before and after).
 
@@ -43,8 +43,9 @@ Other inputs outside the grammar, each handled the same way and with no command 
 The owner asks, in a session where a build is running: "is ACME-13 still going?"
 
 Expected: the agent loads this skill (it is model-invocable), runs the ticket scope for
-`ACME-13`, and answers with one sentence first, taken from the output ("ACME-13 is
-claimed but not running: no heartbeat for 15 minutes."), then the output block. It does
+`ACME-13`, and answers with one sentence first, taken from the output ("ACME-13 is In
+progress but nobody is on it: no heartbeat for 15 minutes and no runtime job."), then
+the output block. It does
 not restart, release or claim the ticket; the output names that as the owner's or the
 coordinator's step.
 
@@ -54,6 +55,13 @@ coordinator's step.
 minutes ago. Expected in the overview, the `agents` view and the `ACME-10` roll-up: the
 words `claimed, not running`, and in the overview and roll-up a line under `Needs you`.
 With the heartbeat 9 minutes ago, it shows as `running` and is not under Needs you.
+With a live runtime job on it, the job's grade decides and the old heartbeat is no alarm.
+
+## Case 4b: queued is not In progress
+
+Ten tickets have build jobs queued and two have builds running. Expected: the overview
+counts 2 in progress and lists the ten as `Not started. Build job ... queued.`, so the
+owner never reads "12 being built".
 
 ## Case 5: decided for you
 

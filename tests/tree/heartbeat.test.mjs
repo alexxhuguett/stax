@@ -67,27 +67,27 @@ test('every view: running only from a heartbeat at most 10 minutes old; the rest
   const wave = await show('wave 1', opts);
   const agents = await show('agents', opts);
   for (const [name, view] of [['overview', over], ['roll-up', roll], ['wave', wave]]) {
-    const needs = view.split('\nIn flight\n')[0];
-    const flight = view.split('\nIn flight\n')[1] ?? '';
+    const needs = view.split(/\nIn progress \([0-9]+\)\n/)[0];
+    const flight = view.split(/\nIn progress \([0-9]+\)\n/)[1] ?? '';
     for (const id of RUNNING) {
-      assert.match(flight, new RegExp(`- ${id} T ${id}: running \\(t/x\\)`), `${name}: ${id}`);
+      assert.match(flight, new RegExp(`- ${id} T ${id}: In progress\\. Running \\(t/x\\)`), `${name}: ${id}`);
       assert.ok(!needs.includes(`- ${id} T ${id}:`), `${name}: ${id} is not flagged`);
     }
     for (const id of NOT) {
-      assert.match(flight, new RegExp(`- ${id} T ${id}: claimed, not running\\. `), `${name}: ${id}`);
+      assert.match(flight, new RegExp(`- ${id} T ${id}: In progress\\. Claimed, not running: `), `${name}: ${id}`);
       assert.match(needs, new RegExp(`- ${id} T ${id}: claimed, not running\\. .* from t/x; restart or release it\\.`), `${name}: ${id} flagged`);
-      assert.doesNotMatch(flight, new RegExp(`- ${id} T ${id}: running`), `${name}: ${id}`);
+      assert.doesNotMatch(flight, new RegExp(`- ${id} T ${id}: In progress\\. Running`), `${name}: ${id}`);
     }
   }
   assert.match(agents, new RegExp(`^Agents at 12:00Z: ${RUNNING.length} workers running, ${NOT.length} claimed, not running, 0 tickets verifying\\.`));
   for (const id of NOT) assert.match(agents, new RegExp(`- ${id} T ${id}: claimed, not running\\. `), `agents: ${id}`);
   for (const id of RUNNING) {
     assert.match(agents, new RegExp(`- ${id} T ${id}: running \\(t/x\\)`), `agents: ${id}`);
-    assert.match(await show(id, opts), new RegExp(`^${id} T ${id}: in progress, running\\.\\n`), `ticket view: ${id}`);
+    assert.match(await show(id, opts), new RegExp(`^${id} T ${id}: In progress\\. Running \\(t/x\\)`), `ticket view: ${id}`);
   }
   for (const id of NOT) {
     const v = await show(id, opts);
-    assert.match(v, new RegExp(`^${id} T ${id}: in progress, claimed, not running\\.\\nNeeds you: `), `ticket view: ${id}`);
+    assert.match(v, new RegExp(`^${id} T ${id}: In progress\\. Claimed, not running: .*\\nStored state: in progress\\.\\nNeeds you: `), `ticket view: ${id}`);
   }
   assert.match(await show('H11', opts), /Needs you: no heartbeat for 11 min from t\/x/);
   assert.match(await show('HFY', opts), /Needs you: heartbeat in the future \(2027-11-11 12:00Z\), so not a real one/);

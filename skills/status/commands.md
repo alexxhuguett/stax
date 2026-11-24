@@ -6,6 +6,7 @@ set `ST` in every command that uses it; otherwise it runs an empty command.
 <!-- cc:begin -->
 ```sh
 ST="${CLAUDE_SKILL_DIR}/scripts/status.mjs"
+RT="${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs"
 ```
 <!-- cc:end -->
 
@@ -21,12 +22,12 @@ usage: /ax:status [scope]
   (nothing)     one-screen overview
   <ticket id>   one ticket: state, worker, last milestones, evidence   (ACME-12)
   <parent id>   roll-up of a parent ticket's children                  (ACME-10)
-  agents        running workers and verifiers
+  agents        runtime jobs, queue, accounts, capacity, lanes, workers
   wave <n>      roll-up of one wave                                    (wave 2)
   digest        the latest morning digest, and "Decided for you" since it
 ```
 
-A matched value holds only `[A-Za-z0-9 _-]`, so it is safe in single quotes in step 5.
+A matched value holds only `[A-Za-z0-9 _-]`, so it is safe in single quotes in step 6.
 `node "$ST" scope '<value>'` checks the same grammar for direct callers and tests.
 
 ## Step 2: find the project
@@ -39,14 +40,14 @@ Run it from the project's repo or any of its worktrees: the script resolves the 
 checkout itself, so every worktree reads the same tickets and run log. Use its `main`
 and `tickets_folder` values as literal paths in the next commands; never compute them
 with git inside a command substitution, which the command hooks block. The fields used
-next are `adapter`, `adapter_file`, `adapter_found`, `tickets_folder`, `space`, `github`
-and `digests`.
+next are `adapter`, `adapter_file`, `adapter_found`, `tickets_folder`, `space`, `github`,
+`digests`, `settings_file` and `runtime_dir`.
 
 ## Step 4: the ticket flags
 
 Copy the commands from `adapter_file`'s Tickets table. For the two built-in adapters they are
 the following; put the values from `where` in place of the angle brackets, quoted. The
-result is `<ticket flags>` for step 5, written out in full (no shell arrays: the command
+result is `<ticket flags>` for step 6, written out in full (no shell arrays: the command
 hooks cannot read them and block the call).
 
 **plain-files** (the default). `TP` is the plugin's tickets script; when the project is
@@ -85,15 +86,34 @@ READY="node '$TG' find-ready --repo '<space>' --trust '<github>'"
 The GitHub adapter prints JSON by default. A company adapter: copy its `get` and
 `find ready` rows the same way, adding whatever its rows say makes the output JSON.
 
-## Step 5: render
+## Step 5: the runtime flags
+
+The runtime reports which jobs run, from their process and lease activity (never from a
+pattern match on process names, since pids are reused). Pass it the runtime folder from
+`where`, so the runtime and status read the same folder from any worktree, and the
+settings file when `where` names one:
 
 ```sh
-node "$ST" show ''        <ticket flags> --find-ready "$READY"   # overview
-node "$ST" show 'ACME-12' <ticket flags> --find-ready "$READY"   # one ticket, or a subtree's roll-up
-node "$ST" show 'agents'  <ticket flags> --find-ready "$READY"
-node "$ST" show 'wave 2'  <ticket flags> --find-ready "$READY"
-node "$ST" show 'digest'                                        # no ticket flags needed
+JOBS="node '$RT' status --json --runtime-dir '<runtime_dir>' --config '<settings_file>'"
+SAMPLE="node '$RT' sample --runtime-dir '<runtime_dir>' --config '<settings_file>'"
 ```
+
+Leave out `--config '<settings_file>'` when `settings_file` is `null`. `<runtime flags>`
+is `--jobs "$JOBS" --runtime-dir '<runtime_dir>'`; for `agents` add `--sample "$SAMPLE"`.
+`sample` exits 1 when the capacity gate says stop: that is an answer, shown as printed.
+
+## Step 6: render
+
+```sh
+node "$ST" show ''        <ticket flags> --find-ready "$READY" <runtime flags>   # overview
+node "$ST" show 'ACME-12' <ticket flags> --find-ready "$READY" <runtime flags>   # one ticket, or a subtree's roll-up
+node "$ST" show 'agents'  <ticket flags> --find-ready "$READY" <runtime flags> --sample "$SAMPLE"
+node "$ST" show 'wave 2'  <ticket flags> --find-ready "$READY" <runtime flags>
+node "$ST" show 'digest'                                                         # no other flags
+```
+
+Without `--jobs` the views still render, from ticket heartbeats alone; the skill always
+passes it, so that a running job is never missed.
 
 Exit codes: 0 printed the view; 1 a failure, with one message on stderr naming the file
 or ticket (stop and show it); 2 the argument or an option is outside the grammar.

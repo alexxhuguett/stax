@@ -1,6 +1,4 @@
-// Tests for status.mjs. Run: node --test skills/status/scripts/status.test.mjs
-// It sits next to the script because this skill's ticket owns only skills/status/; moving it
-// to tests/status/ (so that scripts/check.mjs runs it) is a follow-up.
+// Tests for skills/status/scripts/status.mjs. Run: node --test tests/status/status.test.mjs
 // Tickets are read through the real plain-files script (scripts/tickets-plain.mjs) from a
 // temporary folder, so the `get` and `find ready` rows are exercised as the skill runs them.
 
@@ -14,11 +12,11 @@ import { fileURLToPath } from 'node:url';
 import {
   parseScope, parseRunLog, dfyRule, decidedForYou, liveness, parseChildren, digestFiles, show, waitsFor, readBudget,
   NOT_RUNNING_MS, USAGE,
-} from './status.mjs';
+} from '../../skills/status/scripts/status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPT = path.join(HERE, 'status.mjs');
-const TP = path.resolve(HERE, '..', '..', '..', 'scripts', 'tickets-plain.mjs');
+const SCRIPT = path.resolve(HERE, '..', '..', 'skills', 'status', 'scripts', 'status.mjs');
+const TP = path.resolve(HERE, '..', '..', 'scripts', 'tickets-plain.mjs');
 const NOW = Date.UTC(2026, 10, 10, 12, 0); // 2026-11-10T12:00Z
 const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ax-status-'));
@@ -123,7 +121,7 @@ test('invalid input reads nothing: no adapter command runs', () => {
   const r = run('show', 'wave x', '--get', `touch '${mark}' {id}`, '--find-ready', `touch '${mark}'`, '--run-folder', dir);
   assert.equal(r.status, 2);
   assert.equal(fs.existsSync(mark), false);
-  assert.match(r.stderr, /agents +running workers and verifiers/);
+  assert.match(r.stderr, /agents +runtime jobs, queue, accounts, capacity, lanes, workers/);
 });
 
 // ---------------------------------------------------------------------------
@@ -244,16 +242,18 @@ test('budget: a malformed line fails loudly with its line number', () => {
 // ---------------------------------------------------------------------------
 // Views, end to end through the plain-files script
 
-test('overview: outcome first, needs you, in flight, next up, run-log problems', async () => {
+test('overview: outcome first, needs you, rows by word, next up, run-log problems', async () => {
   const { opts } = fixture();
   const out = await show('', opts);
   const lines = out.split('\n');
   assert.equal(lines[0], 'Status at 12:00Z');
-  assert.equal(lines[1], 'ACME-10 Orders search: 1 of 7 done, 2 in flight, 1 blocked, 3 left.');
+  assert.equal(lines[1], 'ACME-10 Orders search: 1 of 7 done, 2 in progress, 0 in review, 0 built, 4 not started, 1 blocked.');
   assert.ok(out.includes('Needs you\n- ACME-13 Export: claimed, not running. No heartbeat for 15 min from t/x; restart or release it.'));
   assert.ok(out.includes('- ACME-14 Filters: blocked. CSV or XLSX export?'));
   assert.ok(out.includes('- ACME-15 Table flicker: proposed, waiting for approval, since 2026-11-09.'));
-  assert.ok(out.includes('- ACME-12 Search box: running (t/x), heartbeat 5 min ago.'));
+  assert.ok(out.includes('In progress (2)\n- ACME-12 Search box: In progress. Running (t/x), heartbeat 5 min ago.'));
+  // Blocked before it started: the word of where its work is, with the mark (tickets.md).
+  assert.ok(!out.includes('- ACME-14 Filters: In progress'));
   assert.ok(out.includes('Next up (1 ready)\n- ACME-17 Sorting'));
   assert.ok(out.includes('- ticket field names no ticket in the tracker: line 7'));
   assert.ok(out.includes('- timestamp is not YYYY-MM-DDTHH:MMZ (UTC): line 9'));
@@ -263,7 +263,7 @@ test('overview: outcome first, needs you, in flight, next up, run-log problems',
 test('ticket view: state, worker, evidence, milestones', async () => {
   const { opts } = fixture();
   const t13 = await show('ACME-13', opts);
-  assert.match(t13, /^ACME-13 Export: in progress, claimed, not running\.\nNeeds you: no heartbeat for 15 min from t\/x; restart or release it\./);
+  assert.match(t13, /^ACME-13 Export: In progress\. Claimed, not running: no heartbeat for 15 min \(t\/x\)\.\nStored state: in progress\.\nNeeds you: no heartbeat for 15 min from t\/x; restart or release it\./);
   assert.ok(t13.includes('Worker: t/x, claimed 09:00Z, last heartbeat 15 min ago, lease until 13:00Z.'));
   const t11 = await show('ACME-11', opts);
   assert.ok(t11.includes('Evidence: evidence/ACME-11/b2c4e6f8a0b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9/ (in the run folder)'));
@@ -273,11 +273,11 @@ test('ticket view: state, worker, evidence, milestones', async () => {
 test('parent and wave roll-ups', async () => {
   const { opts } = fixture();
   const p = await show('ACME-10', opts);
-  assert.match(p, /^ACME-10 Orders search \(in progress\): 1 of 7 done, 2 in flight, 1 blocked, 3 left\./);
-  assert.ok(p.includes('- ACME-16 Paging: waits for ACME-13 (in progress).'));
+  assert.match(p, /^ACME-10 Orders search \(in progress\): 1 of 7 done, 2 in progress, 0 in review, 0 built, 4 not started, 1 blocked\./);
+  assert.ok(p.includes('Not started (4)\n- ACME-17 Sorting: Not started. Ready.\n- ACME-14 Filters: Not started, blocked. CSV or XLSX export?\n- ACME-15 Table flicker: Not started. Proposed, not approved yet.\n- ACME-16 Paging: Not started. Waits for ACME-13 (in progress).'));
   assert.ok(p.includes('Done (1): ACME-11'));
   const w = await show('wave 2', opts);
-  assert.match(w, /^Wave 2: 0 of 4 done, 0 in flight, 1 blocked, 3 left\./);
+  assert.match(w, /^Wave 2: 0 of 4 done, 0 in progress, 0 in review, 0 built, 4 not started, 1 blocked\./);
   await assert.rejects(show('wave 7', opts), /no ticket in wave 7/);
 });
 
@@ -335,7 +335,7 @@ test('parent roll-up reads its own Children even when nothing else names it', as
   fs.writeFileSync(path.join(dir, 'B1.md'), ticket('B1', child('Blocked child', 'blocked', { wave: 5, parent: 'P2', blocked_reason: '"needs the owner"' })));
   fs.writeFileSync(path.join(dir, 'B2.md'), ticket('B2', child('Stale worker', 'in progress', { wave: 5, parent: 'P2', ...claim('2026-11-10T09:00Z') })));
   const out = await show('P2', opts);
-  assert.match(out, /^P2 Parent two \(in progress\): 0 of 2 done, 1 in flight, 1 blocked, 0 left\./);
+  assert.match(out, /^P2 Parent two \(in progress\): 0 of 2 done, 1 in progress, 0 in review, 0 built, 1 not started, 1 blocked\./);
   assert.ok(out.includes('- B2 Stale worker: claimed, not running. No heartbeat for 3 h from t/x; restart or release it.'));
   assert.ok(out.includes('- B1 Blocked child: blocked. needs the owner.'));
   assert.ok(!out.includes('Needs you: nothing'));
@@ -362,7 +362,7 @@ const fakeOpts = (records, fail, logLines = []) => {
 test('a child the parent names but get cannot read is counted and listed as unreadable', async () => {
   const records = { JP2: rec('JP2', { state: 'in progress', parent: null, wave: 0 }, '## Children\nWave 8: JA8, JX8.\n'), JA8: rec('JA8', { state: 'approved', wave: 8 }) };
   const out = await show('JP2', fakeOpts(records, { JX8: 'permission denied reading JX8' }));
-  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 2 done, 0 in flight, 1 left, 1 unreadable\./);
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 2 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 unreadable\./);
   assert.ok(out.includes('- unreadable ticket JX8: get failed: permission denied reading JX8'));
   assert.ok(out.includes("- JX8 (listed in JP2's ## Children, no readable ticket)"));
 });
@@ -383,7 +383,7 @@ test('a heartbeat more than 2 minutes in the future is not running, and flagged'
   assert.ok(agents.includes('- A7 J A7: running (t/w), on it 1 h, heartbeat under 1 min ago.'));
   const roll = await show('JP2', opts);
   assert.ok(roll.includes('- A6 J A6: claimed, not running. Heartbeat in the future (2027-11-10 12:00Z), so not a real one from t/w; restart or release it.'));
-  assert.match(await show('A6', opts), /^A6 J A6: in progress, claimed, not running\.\nNeeds you: heartbeat in the future/);
+  assert.match(await show('A6', opts), /^A6 J A6: In progress\. Claimed, not running: heartbeat in the future .*\nStored state: in progress\.\nNeeds you: heartbeat in the future/);
 });
 
 test('a claim with a missing or unreadable heartbeat is claimed, not running', async () => {
@@ -423,7 +423,7 @@ test('every child the Children section names appears: a mismatched parent and a 
   fs.writeFileSync(path.join(dir, 'B1.md'), ticket('B1', child('Fine child', 'merged', { parent: 'P2' })));
   fs.writeFileSync(path.join(dir, 'B5.md'), ticket('B5', child('Mismatched', 'blocked', { parent: 'P9', blocked_reason: '"parent field mismatch"' })));
   const out = await show('P2', opts);
-  assert.match(out, /^P2 Parent two \(in progress\): 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+  assert.match(out, /^P2 Parent two \(in progress\): 1 of 3 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked, 1 unreadable\./);
   assert.ok(out.includes('- B5 Mismatched: blocked. parent field mismatch.'));
   assert.ok(out.includes('- B5 Mismatched: named in P2\'s Children, but its parent field is P9.'));
   assert.ok(out.includes("- B4 (listed in P2's ## Children, no readable ticket)"));
@@ -436,7 +436,7 @@ test('a Children line outside the grammar is flagged in the roll-up, and the val
     JA1: rec('JA1', { state: 'approved' }),
   };
   const out = await show('JP2', fakeOpts(records));
-  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 1 done, 0 in flight, 1 left\./);
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 1 done, 0 in progress, 0 in review, 0 built, 1 not started\./);
   assert.ok(out.includes('- JP2 ## Children, line 3: "JA2 to JA4" is outside the accepted grammar (Wave N: id, id–id.)'));
 });
 
@@ -453,7 +453,7 @@ test('an id is fetched once, so an unreadable child is listed and counted once',
   const out = await show('JP2', opts);
   const gets = calls.filter((c) => c.startsWith('GET '));
   assert.deepEqual(gets.toSorted(), [...new Set(gets)].toSorted());
-  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 3 done, 0 in flight, 2 left, 1 unreadable\./);
+  assert.match(out, /^JP2 J JP2 \(in progress\): 0 of 3 done, 0 in progress, 0 in review, 0 built, 2 not started, 1 unreadable\./);
   assert.equal(out.split('\n').filter((l) => l === "- JX3 (listed in JP2's ## Children, no readable ticket)").length, 1);
   assert.equal(out.split('\n').filter((l) => l === '- unreadable ticket JX3: get failed: permission denied reading JX3').length, 1);
 });
@@ -492,7 +492,7 @@ test('probe: a range with different digit widths (C1–C010) is flagged, never r
 test('probe: "## children" after the real heading is flagged and its ids are still looked up', async () => {
   const { opts } = folder({ 'P1.md': P('## Children\nC1.\n\n## children\nC2.\n'), 'C1.md': K('merged', 'P1') });
   const roll = await show('P1', opts);
-  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in progress, 0 in review, 0 built, 0 not started, 1 unreadable\./);
   assert.ok(roll.includes('- P1 line 21: heading "## children" is not exactly "## Children"'));
   assert.ok(roll.includes("- C2 (listed in P1's ## Children, no readable ticket)"));
 });
@@ -500,7 +500,7 @@ test('probe: "## children" after the real heading is flagged and its ids are sti
 test('probe: "## Children (more)" is flagged, and a blocked child under it shows', async () => {
   const { opts } = folder({ 'P1.md': P('## Children\nC1.\n\n## Children (more)\nC2.\n'), 'C1.md': K('merged', 'P1'), 'C2.md': K('blocked', 'P1', { blocked_reason: '"needs the owner"' }) });
   const roll = await show('P1', opts);
-  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 1 blocked, 0 left\./);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked\./);
   assert.ok(roll.includes('- P1 line 21: heading "## Children (more)" is not exactly "## Children"'));
   assert.ok(roll.includes('- C2 Child blocked: blocked. needs the owner.'));
   assert.ok((await show('', opts)).includes('- C2 Child blocked: blocked. needs the owner.'));
@@ -513,13 +513,13 @@ test('probe: a grandchild, missing or blocked, shows in the parent view and the 
     'X2.md': K('blocked', 'E1', { blocked_reason: '"grandchild question"' }),
   });
   const roll = await show('P1', opts);
-  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 3 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked, 1 unreadable\./);
   assert.ok(roll.includes('- X2 Child blocked: blocked. grandchild question.'));
   assert.ok(roll.includes("- X1 (listed in E1's ## Children, no readable ticket)"));
   const over = await show('', opts);
-  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 1 of 3 done, 0 in flight, 1 blocked, 0 left, 1 unreadable.'));
+  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 1 of 3 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked, 1 unreadable.'));
   assert.ok(over.includes("- X1 (listed in E1's ## Children, no readable ticket)"));
-  assert.match(await show('E1', opts), /^E1 Middle \(merged\): 0 of 2 done, 0 in flight, 1 blocked, 0 left, 1 unreadable\./);
+  assert.match(await show('E1', opts), /^E1 Middle \(merged\): 0 of 2 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked, 1 unreadable\./);
 });
 
 test('probe: the overview shows a Children line outside the grammar under Needs you', async () => {
@@ -537,7 +537,7 @@ test('probe: C2.MD in the folder is named, and the child it should be is missing
   assert.ok(over.includes(`- unreadable ticket ${path.join(dir, 'notes.txt')}: not a ticket file (exactly <id>.md, lower-case .md)`));
   assert.ok(over.includes(`- unreadable ticket ${path.join(dir, 'stray')}: not a ticket file (exactly <id>.md, lower-case .md)`));
   const roll = await show('P1', opts);
-  assert.match(roll, /1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+  assert.match(roll, /1 of 2 done, 0 in progress, 0 in review, 0 built, 0 not started, 1 unreadable\./);
   assert.ok(roll.includes("- C2 (listed in P1's ## Children, no readable ticket)"));
   assert.ok(roll.includes('C2.MD: not a ticket file'));
 });
@@ -545,7 +545,7 @@ test('probe: C2.MD in the folder is named, and the child it should be is missing
 test('probe: a child linked only by its parent field is found by reading every ticket', async () => {
   const { opts } = folder({ 'P1.md': P('## Children\nC1.\n'), 'C1.md': K('merged', 'P1'), 'C2.md': K('blocked', 'P1', { blocked_reason: '"only my parent field links me"' }) });
   const roll = await show('P1', opts);
-  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in flight, 1 blocked, 0 left\./);
+  assert.match(roll, /^P1 Parent one \(in progress\): 1 of 2 done, 0 in progress, 0 in review, 0 built, 1 not started, 1 blocked\./);
   assert.ok(!roll.includes('Counts may be short'));
 });
 
@@ -553,7 +553,7 @@ test('probe: _C2 named in Children and first in the run log is still flagged', a
   const { opts } = folder({ 'P1.md': P('## Children\nC1, _C2.\n'), 'C1.md': K('merged', 'P1') }, ['2026-11-10T08:00Z started _C2 worker']);
   const roll = await show('P1', opts);
   assert.ok(roll.includes("- _C2 (listed in P1's ## Children, no readable ticket)"));
-  assert.match(roll, /1 of 2 done, 0 in flight, 0 left, 1 unreadable\./);
+  assert.match(roll, /1 of 2 done, 0 in progress, 0 in review, 0 built, 0 not started, 1 unreadable\./);
 });
 
 test('probe: huge ranges are flagged at once, with no unbounded loop', async () => {
@@ -575,7 +575,7 @@ test('whole tree: everything merged, at every depth, shows clear', async () => {
     'X2.md': K('merged', 'E1'),
   });
   const roll = await show('P1', opts);
-  assert.match(roll, /^P1 Parent one \(in progress\): 5 of 5 done, 0 in flight, 0 left\.\n\nNeeds you: nothing\./);
+  assert.match(roll, /^P1 Parent one \(in progress\): 5 of 5 done, 0 in progress, 0 in review, 0 built, 0 not started\.\n\nNeeds you: nothing\./);
   const over = await show('', opts);
-  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 5 of 5 done, 0 in flight, 0 left.\n\nNeeds you: nothing.'));
+  assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 5 of 5 done, 0 in progress, 0 in review, 0 built, 0 not started.\n\nNeeds you: nothing.'));
 });

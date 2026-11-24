@@ -1,6 +1,6 @@
 ---
 name: explore
-description: 'Explores one open question by building rival prototypes: a short interview (at most 5 questions, one at a time, skippable with "go"), then 2 or 3 genuinely different prototypes built in parallel in throwaway worktrees, a one-page note per prototype and a side-by-side comparison saved as Markdown files that /ax:shape can take as input. Never merges. Use when the owner types "explore", "try a few ways to", "prototype some options for" or "spike", or when a large or unclear piece of work needs options before it is shaped.'
+description: 'Explores one open question by building rival prototypes: a short interview (at most 5 questions, one at a time, skippable with "go"), then 2 or 3 genuinely different prototypes built as runtime jobs in throwaway worktrees, a one-page note per prototype and a side-by-side comparison saved as Markdown files that /ax:shape can take as input. A quick decision form ("decide: <decision> | <option> | <option>") skips the interview and builds one page with a switcher between the options and made-up data, for a product decision that blocks a ticket. Never merges; only the owner chooses. Use when the owner types "explore", "try a few ways to", "prototype some options for" or "spike", when a large or unclear piece of work needs options before it is shaped, or when the build coordinator needs the owner to choose between options.'
 argument-hint: '<question>'
 disable-model-invocation: true
 ---
@@ -10,11 +10,16 @@ disable-model-invocation: true
 Explore mode (decisions W1, W2): from one open question to 2 or 3 working prototypes the
 owner can try and compare, so the choice is made from code instead of opinions. Explore
 proposes; the owner picks. It never merges, pushes, opens a PR or creates tickets.
+Prototypers and researchers run as **runtime jobs** (kinds `prototype` and `research`),
+not as subagents of this session, so the runtime's capacity gate, accounts and budgets
+apply and a crash of this session does not lose them (decision 2026-11-24, "A shared
+runtime under every command").
 
 Read before the steps that use them: [interview.md](interview.md) (what to ask, how),
 [prototype-brief.md](prototype-brief.md) (the brief each prototyper gets, and the note
-template), [comparison.md](comparison.md) (the comparison layout) and
-[commands.md](commands.md) (paths, branches, worktrees, saving the notes).
+template), [comparison.md](comparison.md) (the comparison layout),
+[commands.md](commands.md) (paths, branches, worktrees, queueing, saving the notes) and,
+for the quick decision form, [decision-form.md](decision-form.md).
 
 ## Accepted input
 
@@ -23,8 +28,10 @@ template), [comparison.md](comparison.md) (the comparison layout) and
 The question as typed: `$ARGUMENTS` <!-- cc -->
 
 Accepted: anything with at least one character that is not whitespace, once leading and
-trailing whitespace is removed. An empty or whitespace-only argument prints this line and
-stops, with nothing read, asked or launched, so a stray command never starts prototypes:
+trailing whitespace is removed. Text that starts with `decide:` (any case) is the quick
+decision form: follow [decision-form.md](decision-form.md) instead of the steps below.
+An empty or whitespace-only argument prints this line and stops, with nothing read,
+asked or queued, so a stray command never starts prototypes:
 
 <!-- cc:begin -->
 ```text
@@ -56,9 +63,9 @@ Fixed paths, so `/ax:shape` and a later session can find them (details in comman
    because a prototype needs a repo to branch from.
 3. **Read just enough context:** the start-here note and decision log if they exist, and
    the code the question touches. When the question depends on facts outside the repo (a
-   library, an API, current practice), launch one `researcher` subagent with the question
-   and use its sourced answer. Stop reading once you can name the approaches, so the
-   owner is not kept waiting.
+   library, an API, current practice), queue one `research` job with the question
+   (commands.md, "Research job") and use its sourced answer. Stop reading once you can
+   name the approaches, so the owner is not kept waiting.
 4. **Interview** (interview.md): at most 5 questions, **one per message**, each with your
    recommended answer, then wait. Skip anything the question or the code already
    answers. "go" at any point ends the interview and takes your recommendations for the
@@ -69,21 +76,17 @@ Fixed paths, so `/ax:shape` and a later session can find them (details in comman
 6. **Choose the slug and letters** (commands.md, "Names"), and check that no
    `proto/<slug>-<letter>` branch exists yet, so a new round never overwrites an older
    prototype.
-7. **Launch one `prototyper` per approach, all in one message**, each in its own
-   throwaway worktree, with the brief from prototype-brief.md filled in. Launching them
-   together keeps them parallel; one by one triples the wait.
-<!-- cc:begin -->
-   - Use the `Agent` tool with `subagent_type: prototyper`, `isolation: worktree` and
-     `run_in_background: true`.
-<!-- cc:end -->
+7. **Queue one `prototype` job per approach** (commands.md, "Queue the prototypes"):
+   make its worktree and branch, write its brief from prototype-brief.md, and queue it.
+   Queue them all before waiting; the runtime runs them side by side as capacity allows.
 8. **While they run,** tell the owner in two lines what is being built and roughly how
-   long, then wait. Answer questions, but start no other work in the repo, so nothing
-   lands on a branch a prototype is reading.
-9. **Check each report** against prototype-brief.md, "What comes back": branch name,
-   commit, note, how to try it. Confirm the branch points at the reported commit
-   (commands.md, "Check a prototype"). A missing or failed prototype is reported as
-   missing, with its reason; never fill in its note yourself, so a guess is never shown
-   as a result.
+   long, then wait, checking `/ax:status agents` now and then. Answer questions, but <!-- cc -->
+   start no other work in the repo, so nothing lands on a branch a prototype is reading.
+9. **Check each result** once its job is `finished` with outcome `ok` (commands.md,
+   "Check a prototype"): the branch has a commit on the current integration branch and
+   the note file `proto-note.md` with every section of the template. A job that failed,
+   or ended without the note, is reported as a failed prototype with its reason; never
+   fill in its note yourself, so a guess is never shown as a result.
 10. **Save the notes** (commands.md, "Save the notes"): one file per prototype, then
     `comparison.md`, each through the `write note` verb and re-read. Copy screenshots out
     of the worktrees first, because removed worktrees take uncommitted files with them.
@@ -111,9 +114,9 @@ The next command after a pick is `/ax:shape <note path>`. <!-- cc -->
 
 - **Never merge, push, open a PR, create tickets or write decisions.** Explore only
   proposes; Shape and Build act, after the owner chooses.
-- **Subagents report back to this chat only** (W11): no messages to the owner, the
-  tracker or a code host. The owner steers Explore here, so a side channel would be
-  missed.
+- **Prototype and research jobs report only through their branch and their job
+  result** (W11): no messages to the owner, the tracker or a code host, so nothing
+  reaches the owner that Explore did not check.
 - **Report losses plainly.** Every note says where its approach loses; a comparison with
   no downside for your pick is not finished.
 - **Outcome first, plain words** in every message to the owner: what happened, then what
@@ -126,7 +129,7 @@ Owner: `/ax:explore How should support staff find an order?` (output trimmed): <
 ```text
 interview -> 3 questions asked, owner typed "go" at the 4th
 approaches-> a search box on the list, b dedicated search page, c command palette
-launch    -> 3 prototypers, proto/order-search-a..c from dev
+queue     -> 3 prototype jobs, proto/order-search-a..c from dev
 notes     -> docs/explore/2026-11-11-order-search/{a-list-search,b-search-page,c-palette}.md
              docs/explore/2026-11-11-order-search/comparison.md
 owner     -> pick b

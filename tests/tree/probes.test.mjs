@@ -171,7 +171,7 @@ test('controls: a clean tree and forms that are not headings stay clear in both'
     const r = await both(s, ['P1', 'E1']);
     assert.equal(r.clear, true, `ship: ${name}\n${r.ship}`);
     for (const view of [r.over, ...r.rolls]) assert.match(view, /Needs you: nothing\./, `status: ${name}\n${view}`);
-    assert.match(r.rolls[0], /^P1 T P1 \(in progress\): 5 of 5 done, 0 in flight, 0 left\./);
+    assert.match(r.rolls[0], /^P1 T P1 \(in progress\): 5 of 5 done, 0 in progress, 0 in review, 0 built, 0 not started\./);
   }
 });
 

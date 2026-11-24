@@ -46,7 +46,9 @@ so a near miss is never guessed into a reference.
    branch>...<branch>` and the files it touches), the start-here note (`read
    start-here`), the decision log, and the project settings through the internal
    `tickets` skill's steps 1 to 4 (tracker, tickets folder, docs location). Stop on its
-   messages: a project with no tracker set up needs onboarding first.
+   messages: a project with no tracker set up needs onboarding first. Facts from outside
+   the repo (a library, an API) come from a `research` job queued in the runtime
+   (commands.md, "Research"), never from a guess.
 4. **List the open decisions** (interview.md, "Open decisions to look for"). Leave out
    whatever the prototype, the decision log or the settings already settle, so the
    owner is never asked twice.
@@ -100,14 +102,18 @@ so a near miss is never guessed into a reference.
        parallel-safety alone misses overlaps across waves; on any finding stop, leave
        the tickets `proposed` and show the lines, so a colliding ticket never becomes
        ready;
-    6. `set state` each ticket to `approved`, actor `owner`, the parent first.
+    6. `set state` each ticket to `approved`, actor `owner`, the parent first;
+    7. **set the parent's ticket cap:** `node "$SHAPE" cap <children approved>
+       [--extra-pct <tickets.cap_extra_pct>]` and record its line on the parent with
+       `log milestone <parent> decision "<line>"`, actor `coordinator` (commands.md, "Ticket
+       cap"), so no follow-up, finding or audit grows the plan past it unseen.
     Every write goes through the `tickets` skill's adapter rows, never a raw tracker or
     docs call, so the lock, re-read and actor rules hold.
-15. **On save as proposed:** steps 14.1 to 14.5 only; the tickets stay `proposed` and
+15. **On save as proposed:** steps 14.1 to 14.5 only (the cap is set at approval); the tickets stay `proposed` and
     show up as a Shape plan waiting for approval. **On drop:** write nothing and give
     the staging folder path.
 16. **Report** in at most 10 lines: the parent id, children per wave, the note's path,
-    decisions added, states, and the next command (below). Do not commit; with plain
+    decisions added, states, the ticket cap, and the next command (below). Do not commit; with plain
     files and a repo docs location, name the changed files so the owner or the build
     run commits them together.
 
