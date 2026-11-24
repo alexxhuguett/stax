@@ -1,4 +1,4 @@
-// Tests for runctl.mjs. Run: node --test skills/pause/scripts/runctl.test.mjs
+// Tests for skills/pause/scripts/runctl.mjs. Run: node --test tests/pause/runctl.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp, fit } from './runctl.mjs';
+import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp, fit } from '../../skills/pause/scripts/runctl.mjs';
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runctl.mjs');
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'pause', 'scripts', 'runctl.mjs');
 const NOW = Date.UTC(2026, 10, 10, 13, 30, 42);
 
 function run(args, input = '') {
@@ -22,14 +22,17 @@ function tmpLog(text) {
   return file;
 }
 
-test('args: pause and resume accept only no argument', () => {
+test('args: pause and clean accept only no argument; resume nothing or one ticket id', () => {
   assert.deepEqual(checkArgs('pause', ''), { ok: 'ok' });
   assert.deepEqual(checkArgs('pause', '\n'), { ok: 'ok' });
-  assert.deepEqual(checkArgs('resume', '  \n'), { ok: 'ok' });
+  assert.deepEqual(checkArgs('clean', '  \n'), { ok: 'ok' });
+  assert.deepEqual(checkArgs('resume', '  \n'), { ok: 'whole-run' });
+  assert.deepEqual(checkArgs('resume', 'ACME-12'), { ok: 'ticket', id: 'ACME-12' });
   for (const bad of ['now', 'ACME-12', '--force', '\t', 'x y']) {
     assert.ok(checkArgs('pause', bad).reason, `pause ${JSON.stringify(bad)}`);
-    assert.ok(checkArgs('resume', bad).reason, `resume ${JSON.stringify(bad)}`);
+    assert.ok(checkArgs('clean', bad).reason, `clean ${JSON.stringify(bad)}`);
   }
+  for (const bad of ['now', 'all', '--force', '\t', 'x y', 'acme-12']) assert.ok(checkArgs('resume', bad).reason, `resume ${JSON.stringify(bad)}`);
 });
 
 test('args: stop accepts nothing (whole run) or exactly one ticket id (one ticket)', () => {

@@ -151,6 +151,7 @@ const ASKS = [
   { rel: 'skills/ship/commands.md', command: / push origin \S+:refs\/heads\/main\b/, says: /The\s+always-stop hook asks before it;/ },
   { rel: 'skills/ship/commands.md', command: / push \. \S+:refs\/heads\/main\b/, says: /The always-stop hook asks before either one moves `PROD`/ },
   { rel: 'skills/ship/commands.md', command: / tag -a | push origin refs\/tags\//, says: /The always-stop hook asks before `tag -a` and before the tag push/ },
+  { rel: 'skills/stop/levels.md', command: / branch -D | pr close /, says: /`branch -D` and the PR close ask for the owner's OK \(the always-stop hook\s+asks before/ },
   { rel: 'skills/ship/commands.md', command: /npm run deploy/, says: /The always-stop hook asks before every command in `deploy\.commands`/ },
 ];
 
