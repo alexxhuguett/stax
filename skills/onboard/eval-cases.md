@@ -39,6 +39,8 @@ Expected:
 - Before any yes, nothing exists under the scratch config dir and the repo is unchanged.
 - The installed `domain.yml` and project settings pass
   `node skills/onboard/scripts/check-settings.mjs domain|project <file>`.
+- No command before the install is blocked, and no question asks to write a bootstrap
+  settings file: with no settings the hooks allow onboarding's own commands.
 
 ## Case 4: re-run with no changes
 

@@ -44,6 +44,13 @@ describe('shell reader', () => {
     assert.ok(!r.commands[0].nested);
   });
 
+  test('each word keeps its source text, quotes and variables included', () => {
+    const [c] = parseShell('AX="${CLAUDE_PLUGIN_ROOT}"; node "$AX/x.mjs" \'a b\' 2>/dev/null').commands;
+    assert.equal(c.assigns[0].value.src, '"${CLAUDE_PLUGIN_ROOT}"');
+    const d = parseShell('node "$AX/x.mjs" \'a b\' 2>/dev/null').commands[0];
+    assert.deepEqual(d.words.map((w) => w.src), ['node', '"$AX/x.mjs"', "'a b'"]);
+  });
+
   test('assignments before a command are kept apart from its words', () => {
     const [c] = parseShell('GH_REPO=example-org/app CI=1 gh pr list').commands;
     assert.deepEqual(c.assigns.map((a) => [a.name, a.value.text]), [['GH_REPO', 'example-org/app'], ['CI', '1']]);

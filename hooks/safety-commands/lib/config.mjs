@@ -16,6 +16,14 @@ export class ConfigError extends Error {
   }
 }
 
+/** No project settings file at all (not a broken one): the bootstrap list applies. */
+export class MissingSettingsError extends ConfigError {
+  constructor(message) {
+    super(message);
+    this.name = 'MissingSettingsError';
+  }
+}
+
 export const DEFAULT_BRANCHES = Object.freeze({ integration: 'dev', production: 'main' });
 
 // Keys that only domain.yml may set; a project file that sets them would widen what
@@ -67,8 +75,8 @@ export function findProject(cwd, deps) {
  * Load project settings for the session folder.
  * Returns { integration, production, deployCommands, source }.
  * Outside a git repo there is no project, so the built-in defaults apply.
- * Inside a repo, missing settings are an error: without them the hook can't know the
- * project's deploy commands.
+ * Inside a repo, missing settings throw MissingSettingsError: without them the hook can't
+ * know the project's deploy commands. A file that is there but wrong throws ConfigError.
  */
 export function loadProjectSettings(cwd, deps) {
   const project = findProject(cwd, deps);
@@ -84,7 +92,7 @@ export function loadProjectSettings(cwd, deps) {
     text = deps.readFile(userFile);
   }
   if (text === null) {
-    throw new ConfigError(
+    throw new MissingSettingsError(
       `no project settings for "${project.name}": looked for ${repoFile} and ${userFile}; run /ax:onboard to create them`,
     );
   }

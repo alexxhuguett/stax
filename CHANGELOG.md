@@ -58,6 +58,10 @@ that runs the output.
   can answer; merging a PR and anything aimed at the production branch still ask.
 - Findings from other people's agents are checked by the coordinator and, once
   confirmed, built as normal tickets without a per-ticket approval.
+- **A repo without stax settings** no longer blocks every shell command: always-stop
+  allows onboarding's read-only commands (and the plugin's own scripts) until settings
+  exist, so `/ax:onboard` no longer asks to write a bootstrap settings file first. Its
+  settings read uses `check-settings.mjs read` instead of `node -e`.
 - **Machine settings** (`<config dir>/stax/machine.yml`): capacity limits, the account
   pool, reserved accounts and test slots live there, never in a committed project file;
   onboarding writes them there.

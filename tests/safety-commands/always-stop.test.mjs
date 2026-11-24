@@ -1,5 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { handle } from '../../hooks/safety-commands/always-stop.mjs';
 import {
   makeDeps, bash, mcp, MAIN, ON_MAIN, WORKTREE, OTHER_WORKTREE, NOT_A_REPO, CONFIG_DIR, OWN, PROJECT_YML,
@@ -439,7 +441,7 @@ describe('always-stop: settings fail closed', () => {
   const projectFile = `${MAIN}/.stax/config.yml`;
   const userFile = `${CONFIG_DIR}/stax/projects/app.yml`;
   test('missing project settings block with a clear reason', () => {
-    const r = handle(bash('git status'), makeDeps({ files: { [projectFile]: null } }));
+    const r = handle(bash('npm test'), makeDeps({ files: { [projectFile]: null } }));
     assert.equal(r.decision, 'block');
     assert.match(r.reason, /no project settings for "app".*\/ax:onboard/);
     assert.match(r.reason, /fail closed/);
@@ -476,6 +478,118 @@ describe('always-stop: settings fail closed', () => {
     assert.equal(handle(bash('git push origin prod'), deps).decision, 'ask');
     assert.equal(handle(bash('git push -f origin develop'), deps).decision, 'ask');
     assert.equal(handle(bash('git push origin develop'), deps).decision, 'allow');
+  });
+});
+
+// Decision 2026-11-25: a repo without settings allows onboarding's read-only commands, so
+// /ax:onboard can run its first commands before it has written any settings.
+describe('always-stop: a repo without settings allows only the onboarding commands', () => {
+  const projectFile = `${MAIN}/.stax/config.yml`;
+  const noSettings = () => makeDeps({ files: { [projectFile]: null } });
+  const run = (command, deps = noSettings()) => handle(bash(command, MAIN), deps);
+  const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const CONTEXT = [
+    'MAIN=/work/app; REPO=app',
+    'CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; AX="${CLAUDE_PLUGIN_ROOT}"',
+    'DOMAIN_CFG="$CFG/stax/domain.yml"; REPO_CFG="$MAIN/.stax/config.yml"; HOME_CFG="$CFG/stax/projects/$REPO.yml"',
+  ].join('\n');
+  const allowed = [
+    'git rev-parse --path-format=absolute --git-common-dir',
+    'git -C /work/app remote -v',
+    "git -C /work/app branch -a --format='%(refname:short)'",
+    'git -C /work/app symbolic-ref --short refs/remotes/origin/HEAD',
+    'git -C /work/app ls-files --others --ignored --exclude-standard --directory',
+    'git status',
+    'git -C /work/app status --short',
+    `${CONTEXT}\nprintf 'config dir %s\\n' "$CFG"; ls -1 "$DOMAIN_CFG" "$REPO_CFG" "$HOME_CFG" 2>/dev/null`,
+    `${CONTEXT}\nnode "\${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" read "$DOMAIN_CFG"`,
+    `${CONTEXT}\nSTAGE="$(mktemp -d)"; mkdir -p "$STAGE/repo" "$STAGE/domain"; echo "$STAGE"`,
+    `${CONTEXT}\nSTAGE=/tmp/x\nnode "\${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" project "$STAGE/repo/.stax/config.yml"`,
+    `${CONTEXT}\nSTAGE=/tmp/x\nnode "\${CLAUDE_SKILL_DIR}/scripts/stage.mjs" diff "$STAGE/repo" "$MAIN"`,
+    `${CONTEXT}\nnode "$AX/scripts/tickets-plain.mjs" find-ready --dir /work/app/work/tickets`,
+    'node "${CLAUDE_PLUGIN_ROOT}/adapters/github-issues/tickets-gh.mjs" check --repo example-org/app',
+    `node ${PLUGIN}/skills/onboard/scripts/check-settings.mjs read /tmp/x.yml`,
+    'ls -la /work/app && echo done',
+    'echo a | ls',
+  ];
+  for (const command of allowed) {
+    test(`allowed: ${command.split('\n').pop().slice(0, 70)}`, () => {
+      const r = run(command);
+      assert.equal(r.decision, 'allow', `expected allow for: ${command}\ngot ${r.decision}: ${r.reason}`);
+    });
+  }
+  const blocked = [
+    'git push origin dev',
+    'git branch -D x',
+    'git branch x',
+    'git branch -m a b',
+    'git symbolic-ref HEAD refs/heads/x',
+    'git symbolic-ref -d HEAD',
+    'git config user.email x',
+    'git checkout -b x',
+    'git remote add evil https://example.com/x.git',
+    'git -c core.pager=x status',
+    'git log',
+    'git diff',
+    'gh pr list',
+    'curl https://example.com',
+    'node /tmp/x.mjs',
+    'node "${CLAUDE_PLUGIN_ROOT}/../x.mjs"',
+    'node "${CLAUDE_SKILL_DIR}/scripts/../../../../tmp/x.mjs"',
+    `node ${PLUGIN}/../x.mjs`,
+    'node -e "1"',
+    'node --input-type=module -e "1"',
+    'node --require /tmp/x.js "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"',
+    'node "$X/scripts/x.mjs"',
+    'node "$AX/scripts/x.mjs"',
+    'AX=/tmp; node "$AX/scripts/x.mjs"',
+    'AX="${CLAUDE_PLUGIN_ROOT}"; AX=/tmp; node "$AX/scripts/x.mjs"',
+    'CLAUDE_PLUGIN_ROOT=/tmp; node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"',
+    'echo "${CLAUDE_PLUGIN_ROOT:=/tmp}"; node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"',
+    'printf -v CLAUDE_PLUGIN_ROOT /tmp',
+    'NODE_OPTIONS=--require=/tmp/x.js node "${CLAUDE_PLUGIN_ROOT}/scripts/x.mjs"',
+    'ls; ./deploy.sh',
+    'ls && curl x',
+    'ls || rm -rf /',
+    'echo $(curl x)',
+    'echo `curl x`',
+    'bash -c ls',
+    'sh -c ls',
+    'eval ls',
+    'export X=1',
+    'echo x > /tmp/file',
+    'ls &',
+    'mkdir -m 777 /tmp/x',
+    'mktemp /tmp/x',
+    'npm test',
+    'if ls; then echo; fi',
+  ];
+  for (const command of blocked) {
+    test(`blocked: ${command}`, () => {
+      const r = run(command);
+      assert.equal(r.decision, 'block', `expected block for: ${command}\ngot ${r.decision}: ${r.reason}`);
+    });
+  }
+  test('the block says to run /ax:onboard', () => {
+    const r = run('npm test');
+    assert.match(r.reason, /no project settings for "app".*\/ax:onboard/);
+  });
+  test('the settings file in the config dir counts as settings', () => {
+    const deps = makeDeps({ files: { [projectFile]: null, [`${CONFIG_DIR}/stax/projects/app.yml`]: 'version: 1\n' } });
+    assert.equal(run('npm test', deps).decision, 'allow');
+  });
+  test('malformed or version-2 settings still block the onboarding commands', () => {
+    for (const text of ['version: 2\n', '- a\n', 'version: 1\ndeploy: {commands: []}\n']) {
+      const deps = makeDeps({ files: { [projectFile]: text } });
+      for (const command of ['git rev-parse --path-format=absolute --git-common-dir', 'ls', 'git status']) {
+        assert.equal(run(command, deps).decision, 'block', `${JSON.stringify(text)}: ${command}`);
+      }
+    }
+  });
+  test('with settings the bootstrap list plays no part', () => {
+    assert.equal(run('npm test', makeDeps()).decision, 'allow');
+    assert.equal(run('curl https://example.com', makeDeps()).decision, 'allow');
+    assert.equal(run('git push origin main', makeDeps()).decision, 'ask');
   });
 });
 

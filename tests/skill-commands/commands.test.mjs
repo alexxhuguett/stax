@@ -228,6 +228,32 @@ describe('every shell block passes the command and content hooks', () => {
   });
 });
 
+// Decision 2026-11-25: in a repo without settings the always-stop hook allows onboarding's
+// read-only commands, so /ax:onboard runs before any settings exist. Every block of the
+// onboard skill's commands.md must pass then, alone and (blocks without git, which runs on
+// its own) after the Context values.
+describe('onboarding runs in a repo without settings', () => {
+  const rel = 'skills/onboard/commands.md';
+  const blocks = all.filter((b) => b.rel === rel);
+  const context = blocks.find((b) => b.body.startsWith('MAIN='));
+  const noSettings = () => makeDeps({ files: { [`${MAIN}/.stax/config.yml`]: null } });
+  test('the Context block is found', () => {
+    assert.ok(context, 'no Context block starting with MAIN=');
+  });
+  test('no block runs node -e', () => {
+    for (const b of blocks) assert.doesNotMatch(b.body, /node\s+(--[a-z-]+=\S+\s+)*-e\b/, `${rel}:${b.line}`);
+  });
+  for (const b of blocks) {
+    test(`${rel}:${b.line}: ${b.body.split('\n')[0].slice(0, 70)}`, () => {
+      const withContext = /\bgit\b/.test(b.body) ? [] : [`${fill(context.body)}\nSTAGE=/tmp/stax-stage\n${fill(b.body)}`];
+      for (const command of [fill(b.body), ...withContext]) {
+        const r = alwaysStop(bash(command, MAIN), noSettings());
+        assert.equal(r.decision, 'allow', `always-stop without settings on:\n${command}\n${r.reason}`);
+      }
+    });
+  }
+});
+
 // Claude Code replaces `$ARGUMENTS` (also `${ARGUMENTS}` and `$ARGUMENTS[N]`) with the
 // typed text, and in a SKILL.md also the positional `$N`, so a block holding one runs
 // whatever was typed. Reference files are read as they are, so `$2` in an awk program
