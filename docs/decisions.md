@@ -1194,3 +1194,26 @@ done the machine sat idle while work waited on decisions and new tickets.
 PR CI runs and 1 of 45 `dev` runs failed); 18 runs were cancelled by newer pushes, which draft
 PRs and batches reduce. The event log went almost silent for the last days because the
 coordinator wrote it by hand, which is why events come from the runtime.
+
+## 2026-11-24: Pause, stop, resume and clean (owner; revises W6 /pause and W11's stop levels)
+
+- **`/ax:pause`:** the slow, clean exit when there is time: no new launches; running jobs reach a
+  checkpoint and commit; `/ax:resume` continues later.
+- **`/ax:stop`:** instant and resumable, for leaving in a hurry or a laptop about to die. It
+  stops new launches and kills every running job's process group at once (no checkpoint, no
+  commits, no merges). Claims, worktrees with their uncommitted files, branches and PRs are kept;
+  `/ax:resume` relaunches each job from its worktree. Kill, never freeze: a frozen process keeps
+  its memory and is lost anyway if the machine dies.
+- **`/ax:stop <ticket>`:** instant and final for one ticket, for when that one job is what
+  threatens the machine. Its job is killed at once and everything else keeps running; its queued
+  jobs are cancelled, its claim released, its worktree, local branch and open PR closed, and the
+  ticket goes back to ready, to be rebuilt from scratch later. Not resumable. A ticket inside a
+  batch is dropped from the batch; the shared branch is kept.
+- **`/ax:resume [<ticket>]`:** works after a pause or a stop, for all or one ticket.
+- **`/ax:clean`:** for a paused or stopped run the owner will not continue: cancels its jobs,
+  releases claims, puts tickets back to ready, and removes worktrees only after the owner confirms
+  the list of those holding uncommitted work.
+
+**Why:** the owner needs a slow exit and a fast one that loses nothing, plus a way to sacrifice
+one ticket when that is what keeps the machine alive. In field run 1 every interruption was
+recovered by resuming from the worktree; freezing never freed memory.
