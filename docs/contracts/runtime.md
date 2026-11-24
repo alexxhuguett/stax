@@ -154,7 +154,10 @@ continue, do not redo committed work".
   checkout, the `run_folder` read from the unreadable project file by a tolerant line scan,
   and the default `<config dir>/stax/runs/<main checkout's name>/runtime`; then any other
   registered folder, for its running jobs whose worktree is one of this repo's only (that
-  folder is not paused). When none holds a running job the command exits 1 ("settings
+  folder is not paused; `stop --ticket` and `kill` there touch only this repo's jobs and
+  report the others as `skipped` or refuse). Only the folder from the repo's own settings is
+  registered, never one given with `--runtime-dir`, and a job counts as running only while
+  its recorded pid is alive. When none holds a running job the command exits 1 ("settings
   unreadable; no running jobs found in <folders>; pass --runtime-dir"), never a silent
   success.
 - `stop`: writes the pause file and ends every running job's process group at once: `SIGTERM`,

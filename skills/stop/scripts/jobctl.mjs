@@ -209,10 +209,12 @@ function looseStop(cmd, o, lc, deps) {
     return { paused: true, settings_unreadable: true, stopped, not_stopped: [] };
   }
   const id = o._[0];
-  const out = { ticket: id, settings_unreadable: true, kills: [], cancelled: [], batch: [], branches: [], worktrees: [], prs: [], shared_prs: [] };
+  const out = { ticket: id, settings_unreadable: true, kills: [], cancelled: [], batch: [], branches: [], worktrees: [], prs: [], shared_prs: [], skipped: [] };
   for (const f of lc.folders) {
     const running = new Set(readJobs(f.rt).filter((j) => j.state === 'running').map((j) => j.id));
-    const rep = stopTicket({ ...lc, rt: f.rt }, id, now, deps.runtime);
+    // In another repo's folder only this repo's jobs (the folder's filter); the rest is skipped.
+    const rep = stopTicket({ ...lc, rt: f.rt }, id, now, deps.runtime, f.filter);
+    out.skipped.push(...rep.skipped);
     for (const j of rep.cancelled) (running.has(j) ? out.kills : out.cancelled).push(j);
     out.branches.push(...rep.branches);
     out.worktrees.push(...rep.worktrees);

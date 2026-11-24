@@ -140,6 +140,12 @@ export function loadContextLoose(opts, deps) {
   }
 }
 
+/** The pid recorded for a job in a runtime folder, or null. */
+function pidIn(rt, id) {
+  const f = path.join(rt, 'run', `${id}.pid`);
+  return fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8').trim()) : null;
+}
+
 /** `<config dir>/stax/runtimes.json`: main checkout's absolute path -> its runtime folder. */
 function registryFile(deps) {
   return path.join(configDirOf(deps), 'stax', 'runtimes.json');
@@ -187,9 +193,10 @@ function scanRunFolder(file) {
  * Returns { folders: [{rt, filter}], tried }.
  */
 function looseFolders(opts, deps, main) {
+  // Running means a live process: a `running` record whose pid is gone does not count.
   const running = (rt, filter) => {
     try {
-      return readJobs(rt).some((j) => j.state === 'running' && (!filter || filter(j)));
+      return readJobs(rt).some((j) => j.state === 'running' && (!filter || filter(j)) && pidAlive(pidIn(rt, j.id), deps));
     } catch {
       return false;
     }
@@ -258,7 +265,9 @@ export function loadContext(opts, deps) {
     rt = path.join(runFolder, 'runtime');
   }
   fs.mkdirSync(rt, { recursive: true });
-  register(main, rt, deps);
+  // Only the folder the repo's own settings give (run_folder or the default): an explicit
+  // --runtime-dir is someone's choice for one command and never becomes the repo's entry.
+  if (!opts.runtimeDir) register(main, rt, deps);
   const identity = project?.identity?.github ?? domain?.identity?.github ?? deps.env.STAX_IDENTITY ?? null;
   const b = data.budgets && typeof data.budgets === 'object' ? data.budgets : {};
   const bp = budgetProblems(b);
@@ -504,9 +513,11 @@ export function stopAll(ctx, now, deps, filter = null) {
 }
 
 /** `stop --ticket`: end and cancel one ticket's jobs; what the skill must clean up. Final. */
-export function stopTicket(ctx, ticket, now, deps) {
-  const rep = { cancelled: [], worktrees: [], branches: [], prs: [] };
+export function stopTicket(ctx, ticket, now, deps, filter = null) {
+  const rep = { cancelled: [], worktrees: [], branches: [], prs: [], skipped: [] };
   for (const j of readJobs(ctx.rt).filter((x) => hasTicket(x, ticket))) {
+    // Another repo's folder (settings unreadable): only this repo's jobs; the rest is reported.
+    if (filter && !filter(j)) { if (['running', 'queued', 'parked', 'stopped'].includes(j.state)) rep.skipped.push(j.id); continue; }
     if (j.state === 'running') stopProcess(ctx, j, deps);
     else if (!['queued', 'parked', 'stopped'].includes(j.state)) continue;
     Object.assign(j, { state: 'cancelled', ended: j.ended ?? now.toISOString() });
@@ -1049,8 +1060,8 @@ export function main(argv, deps) {
     case 'stop': {
       if (o.ticket.length > 1) throw new Usage('stop [--ticket <id>]');
       if (o.ticket.length && ctx.loose) {
-        const rep = { cancelled: [], worktrees: [], branches: [], prs: [] };
-        for (const f of ctx.folders) for (const [k, v] of Object.entries(stopTicket({ ...ctx, rt: f.rt }, o.ticket[0], now, deps))) rep[k].push(...v);
+        const rep = { cancelled: [], worktrees: [], branches: [], prs: [], skipped: [] };
+        for (const f of ctx.folders) for (const [k, v] of Object.entries(stopTicket({ ...ctx, rt: f.rt }, o.ticket[0], now, deps, f.filter))) rep[k].push(...v);
         return { code: 0, out: JSON.stringify(rep, null, 1) + '\n' };
       }
       if (o.ticket.length) return { code: 0, out: JSON.stringify(stopTicket(ctx, o.ticket[0], now, deps), null, 1) + '\n' };
@@ -1071,8 +1082,15 @@ export function main(argv, deps) {
       if (!o._[1]) throw new Usage('kill <job id>');
       if (ctx.loose) {
         // Settings unreadable: the folder that holds this job running.
-        const f = ctx.folders.find((x) => readJobs(x.rt).some((j) => j.id === o._[1] && j.state === 'running'));
-        if (!f) throw new Refused(`settings unreadable; no running job ${o._[1]} found in ${ctx.folders.map((x) => x.rt).join(', ')}; pass --runtime-dir`);
+        // Only this repo's job: in another repo's folder the folder's filter must accept it.
+        const has = (x, ok) => readJobs(x.rt).some((j) => j.id === o._[1] && j.state === 'running' && (ok ? !x.filter || x.filter(j) : x.filter && !x.filter(j)));
+        const f = ctx.folders.find((x) => has(x, true));
+        if (!f) {
+          const other = ctx.folders.find((x) => has(x, false));
+          throw new Refused(other
+            ? `settings unreadable; ${o._[1]} in ${other.rt} is not this repo's job (its worktree is elsewhere); not killed; pass --runtime-dir to kill it on purpose`
+            : `settings unreadable; no running job ${o._[1]} found in ${ctx.folders.map((x) => x.rt).join(', ')}; pass --runtime-dir`);
+        }
         ctx.rt = f.rt;
       }
       const j = readJob(ctx.rt, o._[1]);

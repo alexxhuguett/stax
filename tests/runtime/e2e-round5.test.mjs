@@ -36,9 +36,11 @@ const registry = (m) => JSON.parse(fs.readFileSync(path.join(m.deps.env.CLAUDE_C
 const stopLoose = (m) => runtimeMain(['stop', '--config', m.config], m.deps);
 
 test('(a) a successful load registers the runtime folder; with unreadable settings stop uses it', () => {
-  const alt = path.join(fakeMachine().dir, 'elsewhere', 'runtime');
-  const { m, main, dir } = repoMachine({ rt: alt });
-  runtimeMain(['status', '--config', m.config, '--runtime-dir', alt], m.deps);
+  const runFolder = path.join(fakeMachine().dir, 'elsewhere');
+  const alt = path.join(runFolder, 'runtime');
+  const { m, main, dir } = repoMachine({ rt: alt, runFolder });
+  runtimeMain(['status', '--config', m.config], m.deps); // the repo's own settings name the folder
+  fs.writeFileSync(m.config, fs.readFileSync(m.config, 'utf8').replace(/^run_folder: .*\n/m, '')); // only the registry knows it now
   assert.equal(registry(m)[main], alt);
   breakSettings(m);
   assert.equal(stopLoose(m).code, 0);
@@ -74,7 +76,8 @@ test('unreadable settings: running jobs of this repo in other registered folders
   // Its processes are alive on this machine too.
   m.deps.exec = ((orig) => (cmd, args, o = {}) => (cmd === 'ps' && other.alive.has(Number(args[1])) ? { status: 0, stdout: 'claude -p', stderr: '' } : orig(cmd, args, o)))(m.deps.exec);
   const reg = path.join(m.deps.env.CLAUDE_CONFIG_DIR, 'stax', 'runtimes.json');
-  fs.writeFileSync(reg, JSON.stringify({ ...JSON.parse(fs.readFileSync(reg, 'utf8')), '/some/other/main': other.rt }));
+  fs.mkdirSync(path.dirname(reg), { recursive: true });
+  fs.writeFileSync(reg, JSON.stringify({ [main]: m.rt, '/some/other/main': other.rt }));
   breakSettings(m);
   assert.equal(stopLoose(m).code, 0);
   const states = Object.fromEntries(readJobs(other.rt).map((j) => [j.id, j.state]));
@@ -83,8 +86,10 @@ test('unreadable settings: running jobs of this repo in other registered folders
 });
 
 test('jobctl stop-all with unreadable settings: stops via the registry, one settings warning', async () => {
-  const { m, dir, warnings } = repoMachine();
-  runtimeMain(['status', '--config', m.config, '--runtime-dir', dir], m.deps);
+  const runFolder = path.join(fakeMachine().dir, 'jrun');
+  const { m, dir, warnings } = repoMachine({ rt: path.join(runFolder, 'runtime'), runFolder });
+  runtimeMain(['status', '--config', m.config], m.deps);
+  fs.writeFileSync(m.config, fs.readFileSync(m.config, 'utf8').replace(/^run_folder: .*\n/m, ''));
   breakSettings(m);
   const r = await jobctl(['stop-all', '--config', m.config], { runtime: m.deps });
   assert.deepEqual(r.stopped.map((j) => j.id), ['build-acme-7']);
