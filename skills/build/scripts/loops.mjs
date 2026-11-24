@@ -16,7 +16,8 @@
 //       output appended to <run>/loops/runner.log and autopilot.log (--interval: seconds
 //       between autopilot passes, default 60). Prints "runner: ..." and "autopilot: ..."
 //       lines saying what runs after a moment (a loop that refused is "did not start").
-//       Exit 0, 1 when a loop did not start, 2 on bad usage.
+//       Exit 0, 1 when a loop did not start or the build identity (identity.github) is not
+//       set (then nothing starts), 2 on bad usage.
 //   node loops.mjs status --run <dir>
 //       The same two lines without starting anything. Exit 0 when both run, else 1.
 //   node loops.mjs stop-autopilot --run <dir>
@@ -214,6 +215,19 @@ export function realDeps() {
       }
     },
     sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    // The runtime's lookup of the build identity: the project file given with --config, then
+    // domain.yml in the config dir, then STAX_IDENTITY.
+    identity: (o) => {
+      const dig = (f) => {
+        try {
+          return parseYaml(fs.readFileSync(f, 'utf8'))?.identity?.github ?? null;
+        } catch {
+          return null;
+        }
+      };
+      const cfgDir = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME ?? '', '.claude');
+      return (o.config ? dig(o.config) : null) ?? dig(path.join(cfgDir, 'stax', 'domain.yml')) ?? process.env.STAX_IDENTITY ?? null;
+    },
     spawnDetached: (cmd, args, { cwd, log }) => {
       const fd = fs.openSync(log, 'a');
       const child = spawn(cmd, args, { cwd, detached: true, stdio: ['ignore', fd, fd], env: process.env });
@@ -229,6 +243,11 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, d
     o = parse(argv);
     switch (o.cmd) {
       case 'ensure': {
+        // The autopilot handles only PRs by the build's login; without it every pass would fail.
+        if (!deps.identity(o)) {
+          stderr.write('build loops: no build identity: set identity.github in <config dir>/stax/domain.yml (or STAX_IDENTITY); no loop was started\n');
+          return 1;
+        }
         const r = ensure(o, deps);
         stdout.write(`${r.lines.join('\n')}\n`);
         return r.ok ? 0 : 1;

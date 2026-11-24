@@ -103,6 +103,21 @@ function readYamlFile(f) {
  * key by key. `--config` replaces the project file. Last, `<config dir>/stax/machine.yml` sets
  * the machine keys (runtime.md, "Settings").
  */
+/**
+ * Problems with the USD caps of `budgets` (config.md): a number above 0, an integer or a quoted
+ * decimal ("2.5", the YAML subset quotes decimals), or null. The same rule as onboarding's check.
+ */
+export function budgetProblems(b) {
+  const out = [];
+  for (const k of ['per_ticket_usd', 'per_day_usd']) {
+    const v = b?.[k];
+    if (v === undefined || v === null) continue;
+    const ok = (Number.isInteger(v) && v > 0) || (typeof v === 'string' && /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(v) && Number(v) > 0);
+    if (!ok) out.push(`budgets.${k}: expected a number above 0 (a decimal is quoted, "2.5"), or null`);
+  }
+  return out;
+}
+
 export function loadContext(opts, deps) {
   const warnings = [];
   const configDir = configDirOf(deps);
@@ -148,7 +163,10 @@ export function loadContext(opts, deps) {
   fs.mkdirSync(rt, { recursive: true });
   const identity = project?.identity?.github ?? domain?.identity?.github ?? deps.env.STAX_IDENTITY ?? null;
   const b = data.budgets && typeof data.budgets === 'object' ? data.budgets : {};
-  const budgets = { per_ticket_usd: b.per_ticket_usd ?? null, per_day_usd: b.per_day_usd ?? null };
+  const bp = budgetProblems(b);
+  if (bp.length) throw new Usage(`${configFile ?? domainFile}: ${bp.join('; ')}`);
+  const usd = (v) => (v === null || v === undefined ? null : Number(v));
+  const budgets = { per_ticket_usd: usd(b.per_ticket_usd), per_day_usd: usd(b.per_day_usd) };
   return { s, rt, main, integration, warnings, timezone: data.timezone ?? null, identity, budgets };
 }
 
@@ -222,6 +240,31 @@ function pidAlive(pid, deps) {
   return r.status === 0 && isAgentCommand(r.stdout);
 }
 
+/**
+ * The last line of a fix round's or catch-up's report, `Pushed: <full SHA>` or `Pushed: none`:
+ * the SHA, `none`, or null when the last line is not that.
+ */
+export function pushedLine(result) {
+  const last = String(result ?? '').trim().split('\n').pop().trim();
+  const m = /^Pushed:\s*([0-9a-f]{40}|none)$/.exec(last);
+  return m ? m[1] : null;
+}
+
+/**
+ * The head a fix round or catch-up left, credited only when it is the branch head on origin:
+ * the SHA its report says it pushed, or with `Pushed: none` the head it was queued against. A
+ * push that landed while it ran (by hand or another job) makes it null, so the autopilot
+ * reviews again instead of crediting that push to the round.
+ */
+function leftHead(ctx, j, result, deps) {
+  const said = pushedLine(result);
+  if (said === null) return null;
+  const remote = remoteHead(ctx, j.branch, deps);
+  if (!remote) return null;
+  if (said === 'none') return j.head && j.head === remote ? remote : null;
+  return said === remote ? remote : null;
+}
+
 /** The branch's head on origin (full SHA), or null when it cannot be read. */
 function remoteHead(ctx, branch, deps) {
   const r = git(['ls-remote', 'origin', `refs/heads/${branch}`], ctx.main ?? deps.cwd, deps);
@@ -244,7 +287,7 @@ export function reap(ctx, now, deps) {
       if (j.kind === 'review') j.verdict = reviewVerdict(r.result);
       // The head a fix round or catch-up left on the code host: the autopilot accepts the round
       // only while the PR is still at that head (any other push needs a new review).
-      if ((j.kind === 'fix' || j.kind === 'catchup') && j.branch) j.left_head = remoteHead(ctx, j.branch, deps);
+      if ((j.kind === 'fix' || j.kind === 'catchup') && j.branch) j.left_head = leftHead(ctx, j, r.result, deps);
     } else if (r.outcome === 'empty' && !deps.exists(outFile)) {
       j.state = 'dead';
     } else {
@@ -262,17 +305,25 @@ export function reap(ctx, now, deps) {
   return ended;
 }
 
+/** Outcomes that are not failures of the work, so they never count toward max_attempts. */
+const NOT_FAILURES = ['auth', 'limit', 'stopped'];
+/** Outcomes of a job that ended badly on its own (a dead job's is `empty`). */
+const FAILURES = ['network', 'error', 'empty'];
+
 function requeue(ctx, j, r, now, deps, { hold = true } = {}) {
   // A job that keeps failing is never relaunched without end: after `max_attempts` resumes of
   // one original job it fails for good and the owner hears once. Usage limits, expired logins
   // and the owner's own stop are not failures of the work, so they do not count.
   const root = j.resume_of ?? j.id;
-  if (!['auth', 'limit', 'stopped'].includes(r.outcome)) {
-    const resumes = readJobs(ctx.rt).filter((x) => x.resume_of === root).length;
-    if (resumes >= ctx.s.max_attempts) {
+  if (!NOT_FAILURES.includes(r.outcome)) {
+    // The failures of this work so far: the original and its resumes that ended with an outcome
+    // other than auth, limit or stopped (this one included).
+    const chain = readJobs(ctx.rt).filter((x) => x.id === root || x.resume_of === root);
+    const failures = chain.filter((x) => FAILURES.includes(x.outcome)).length;
+    if (failures > ctx.s.max_attempts) {
       Object.assign(j, { state: 'failed' });
       writeJob(ctx.rt, j);
-      alertOwner(ctx, `${root}: gave up after ${resumes} resumes (last: ${r.outcome}); its tickets need the coordinator`, now);
+      alertOwner(ctx, `${root}: gave up after ${failures - 1} resumes that failed too (last: ${r.outcome}); its tickets need the coordinator`, now);
       return null;
     }
   }
@@ -330,6 +381,7 @@ const PAUSE = (ctx) => path.join(ctx.rt, 'pause');
 /** `stop`: pause, end every running agent, mark those jobs stopped (resumable). */
 export function stopAll(ctx, now, deps) {
   fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
+  clearReleased(ctx);
   const stopped = [];
   for (const j of readJobs(ctx.rt)) {
     if (j.state === 'running') {
@@ -364,7 +416,20 @@ export function stopTicket(ctx, ticket, now, deps) {
 }
 
 /** `resume [--ticket]`: each stopped job becomes a RESUMING job; with a ticket the rest stays paused. */
+/** `released.txt`: tickets resumed alone while the run stays paused (one id per line). */
+function readReleased(ctx) {
+  const f = path.join(ctx.rt, 'released.txt');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : [];
+}
+function clearReleased(ctx) {
+  fs.rmSync(path.join(ctx.rt, 'released.txt'), { force: true });
+}
+
 export function resumeStopped(ctx, ticket, now, deps) {
+  // A ticket resumed alone is released even when it has no job (only an open PR), so the
+  // autopilot handles its PR while the rest stays paused; pause and stop clear the list.
+  if (ticket && !readReleased(ctx).includes(ticket)) fs.appendFileSync(path.join(ctx.rt, 'released.txt'), `${ticket}\n`);
+  if (!ticket) clearReleased(ctx);
   if (!ticket) fs.rmSync(PAUSE(ctx), { force: true });
   const out = [];
   for (const j of readJobs(ctx.rt).filter((x) => hasTicket(x, ticket))) {
@@ -514,6 +579,10 @@ function budgetHold(ctx, jobs, now) {
   const alerted = new Set(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
   const once = (key, text) => { if (!alerted.has(key)) { alerted.add(key); alertOwner(ctx, text, now); } };
   const costed = jobs.filter((j) => typeof j.cost_usd === 'number' && j.ended);
+  // A job that ended with no cost in its report is spend the caps cannot see: say so once each.
+  for (const j of jobs.filter((x) => x.ended && x.started && typeof x.cost_usd !== 'number')) {
+    once(`unknown-${j.id}`, `${j.id}: its cost is unknown (no cost in its report); the budget caps do not count it`);
+  }
   const today = localDay(now, ctx.timezone);
   if (dayCap != null) {
     const spent = costed.filter((j) => localDay(new Date(j.ended), ctx.timezone) === today).reduce((a, j) => a + j.cost_usd, 0);
@@ -599,10 +668,11 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   // (`resume --ticket` released their jobs, hold: false), whose PRs go on: review, fix, catch-up
   // and merge. Otherwise a ticket resumed alone could never be reviewed or merged.
   const paused = deps.exists(PAUSE(ctx));
-  const released = new Set(jobs.filter((j) => j.hold === false).flatMap((j) => j.tickets ?? []));
+  const released = new Set([...jobs.filter((j) => j.hold === false).flatMap((j) => j.tickets ?? []), ...readReleased(ctx)]);
   if (paused) actions = actions.filter((a) => a.type === 'alert' || (a.tickets ?? []).some((t) => released.has(t)));
   const hold = paused ? { hold: false } : {}; // jobs queued for a released ticket launch while paused
   actions.paused = paused;
+  actions.released = paused ? [...released].sort() : [];
   if (dryRun) return actions;
   for (const a of actions) {
     const pr = prs.find((p) => p.number === a.pr);
@@ -816,7 +886,7 @@ export function main(argv, deps) {
     case 'autopilot': {
       if (o.loop) return { code: -1, what: 'autopilot', loop: Number(o.interval ?? 60) * 1000, ctx, ...singleInstance(ctx, 'autopilot', deps) };
       const acts = autopilot(ctx, now, deps, { dryRun: !!o.dry_run });
-      return { code: 0, out: (acts.paused ? 'paused: alerts only\n' : '') + acts.map((a) => `${a.type} ${a.pr ?? ''} ${a.text ?? ''}`.trim()).join('\n') + (acts.length ? '\n' : 'nothing to do\n') };
+      return { code: 0, out: (acts.paused ? `paused: alerts only${acts.released.length ? `, except released tickets ${acts.released.join(', ')}` : ''}\n` : '') + acts.map((a) => `${a.type} ${a.pr ?? ''} ${a.text ?? ''}`.trim()).join('\n') + (acts.length ? '\n' : 'nothing to do\n') };
     }
     case 'status': {
       const rows = status(ctx, now, deps);
@@ -846,6 +916,7 @@ export function main(argv, deps) {
     }
     case 'pause': {
       fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
+      clearReleased(ctx);
       for (const j of readJobs(ctx.rt).filter((x) => x.hold === false)) writeJob(ctx.rt, { ...j, hold: true }); // a pause holds everything
       appendEvent(ctx.rt, 'decision', 'paused new launches', {}, now);
       return { code: 0, out: 'paused\n' };

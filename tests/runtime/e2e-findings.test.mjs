@@ -59,7 +59,7 @@ test('A: the reaper records the branch head a fix or catch-up job left', () => {
   fs.writeFileSync(b, 'Fix round for ACME-7, PR #31 on branch t/a: fix the review findings, push, report in full at the end.');
   m.cli('queue', '--kind', 'fix', '--id', 'fix-31', '--brief', b, '--pr', '31', '--branch', 't/a', '--ticket', 'ACME-7');
   m.cli('tick');
-  m.finish('fix-31', { result: 'fixed', is_error: false });
+  m.finish('fix-31', { result: 'fixed\nPushed: 0123456789abcdef0123456789abcdef01234567', is_error: false });
   m.cli('tick');
   assert.equal(readJobs(m.rt).find((j) => j.id === 'fix-31').left_head, '0123456789abcdef0123456789abcdef01234567');
 });

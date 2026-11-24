@@ -39,6 +39,8 @@ const strOrNull = (v) => (v === null || isStr(v) ? null : 'expected a string or 
 const rel = (v) => (isRel(v) ? null : 'expected a repo-relative path without ".."');
 const relOrNull = (v) => (v === null ? null : rel(v));
 const capOrNull = (v) => (v === null || (Number.isInteger(v) && v > 0) ? null : 'expected a whole number above 0, or null');
+// USD caps may also be a quoted decimal ("12.5"), as the runtime and the budget script read them.
+const usdOrNull = (v) => (v === null || (Number.isInteger(v) && v > 0) || (typeof v === 'string' && /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(v) && Number(v) > 0) ? null : 'expected a number above 0 (a decimal is quoted, "12.5"), or null');
 const listOf = (check, what) => (v) => {
   if (!Array.isArray(v)) return `expected a list of ${what} (write [] for none)`;
   for (const [i, item] of v.entries()) {
@@ -138,7 +140,7 @@ const PROJECT = {
     parallel_limit: (v) => (v === null || (Number.isInteger(v) && v >= 1) ? null : 'expected a whole number of at least 1'),
     budgets: {
       required: [],
-      keys: { per_ticket_usd: capOrNull, per_day_usd: capOrNull, per_ticket_tokens: capOrNull, per_day_tokens: capOrNull },
+      keys: { per_ticket_usd: usdOrNull, per_day_usd: usdOrNull, per_ticket_tokens: capOrNull, per_day_tokens: capOrNull },
     },
     workday_end: (v) => (v === null || (typeof v === 'string' && HHMM_RE.test(v)) ? null : 'expected "HH:MM" (quoted) or null'),
     timezone: (v) => (v === null || (isStr(v) && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/.test(v)) ? null : 'expected an IANA name such as Europe/London'),

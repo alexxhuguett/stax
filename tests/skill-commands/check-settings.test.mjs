@@ -124,3 +124,8 @@ describe('check-settings: command line', () => {
     assert.equal(run(['project']).status, 2);
   });
 });
+
+test('budgets: USD caps accept a quoted decimal, like the runtime', () => {
+  assert.deepEqual(checkSettings('project', { version: 1, budgets: { per_day_usd: '12.5', per_ticket_usd: 3 } }), []);
+  assert.equal(checkSettings('project', { version: 1, budgets: { per_day_usd: 'lots' } }).length, 1);
+});

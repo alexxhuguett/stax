@@ -70,7 +70,7 @@ on it. Lines are only appended; cleanup may truncate the file.
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
 | `outcome` | `ok`, `auth`, `limit`, `network`, `error`, `empty`, or `null` |
 | `verdict` | a finished review's `merge` or `fix`, else `null` |
-| `left_head` | a `fix` or `catchup` job that ended ok: its branch's head on origin when the reaper saw it end (`git ls-remote`), else `null` |
+| `left_head` | a `fix` or `catchup` job that ended ok: the head its report's last line names (`Pushed: <full SHA>`), when that is still the branch head on origin (`git ls-remote`); with `Pushed: none`, the head it was queued against when origin is still there; else `null` (a push that landed while it ran is never credited to it) |
 
 **Priority** when several jobs fit: `fix` > `catchup` > `review` > `build`/`batch`/`audit` >
 `prototype`/`research`/`ship`; then oldest first. Open PRs finish before new work starts.
@@ -99,8 +99,8 @@ error. Anything else is not a finished job (not a finished fix round, review or 
 - `network`, `error`, `empty`: a `RESUMING` job is queued for the same worktree.
 - A process that ended with no report is `dead`; it gets a `RESUMING` job too. Dead jobs never
   pin a worktree.
-- **At most `runtime.max_attempts` resumes per original job** (default 3; usage limits, expired
-  logins and the owner's stop do not count): after that the job ends `failed`, the owner is
+- **At most `runtime.max_attempts` resumes per original job** (default 3): only ends with an
+  outcome other than `auth`, `limit` or `stopped` count (the original's and each resume's); after that the job ends `failed`, the owner is
   alerted once ("gave up after N resumes"), and no new job is queued, so a job that keeps
   failing is never relaunched without end.
 
@@ -134,7 +134,9 @@ continue, do not redo committed work".
 - **Budgets** (the project's `budgets.per_day_usd` and `budgets.per_ticket_usd`, config.md)
   are enforced at launch from the `cost_usd` of ended jobs: when today's total (in the
   project's `timezone`) reaches the day cap, nothing new launches until tomorrow; when a
-  ticket's total reaches its cap, that ticket's queued and parked jobs wait. One alert each.
+  ticket's total reaches its cap, that ticket's queued and parked jobs wait. One alert each,
+  and one per ended job whose report gave no cost, since the caps cannot count it. The caps
+  are numbers above 0 (a decimal quoted, `"2.5"`); any other value is refused as bad settings.
 
 ## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
 - `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
@@ -221,8 +223,10 @@ pool account may use it. `unpark <id>` puts one parked job back in the queue.
 per interval), one instance per run folder: `autopilot.pid`, which counts only while that pid's
 command line is this script's autopilot loop (the runner's `runner.pid` works the same way).
 **While the pause file exists the autopilot only alerts**: no reviews, fix rounds, catch-ups
-or merges, except for PRs naming a ticket the owner resumed alone (`resume --ticket`, whose
-jobs are released, `hold: false`): those go on as usual, and the jobs queued for them are
+or merges, except for PRs naming a ticket the owner resumed alone (`resume --ticket`: its jobs
+are released, `hold: false`, and the ticket is listed in `<runtime>/released.txt`, even with
+no job, only an open PR; `pause` and `stop` clear the list): those go on as usual, the pass
+prints `paused: alerts only, except released tickets <ids>`, and the jobs queued for them are
 released too, so a ticket resumed alone can still be reviewed and merged.
 
 A PR's tickets: a first body line `Tickets: A, B` (batches write it) is the list; else the ids

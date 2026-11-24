@@ -87,3 +87,8 @@ Needs the owner: <question, recommended answer>   (only when blocked)
 ```
 Say anything not done or not verified plainly; a report that sounds finished when it is
 not leads to a merge of unfinished work.
+
+**A fix round or catch-up** ends its report with one more line, the very last:
+`Pushed: <full SHA of the head you pushed>` or `Pushed: none`. The runtime credits the round
+only with that head, and only while it is still the branch head on origin; without the line,
+or with another head, the PR is reviewed again.

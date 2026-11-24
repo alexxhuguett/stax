@@ -33,6 +33,7 @@ function fake() {
       return pid;
     },
     sleep: () => {},
+    identity: () => 'builder',
   };
   const refuse = new Set();
   return { run, procs, spawned, killed, deps, refuse };
@@ -163,4 +164,13 @@ test('ensure reports what actually runs: a loop that refused to start is not "st
   f.refuse.clear();
   assert.equal(main(['ensure', '--run', f.run, '--main', '/work/app'], { stdout: err, deps: f.deps }), 0);
   assert.match(err.text, /runner: started, pid 5002\nautopilot: running, pid 5001/);
+});
+
+test('ensure without the build identity starts nothing and exits 1 with what to set', () => {
+  const f = fake();
+  f.deps.identity = () => null;
+  const err = capture();
+  assert.equal(main(['ensure', '--run', f.run, '--main', '/work/app'], { stdout: capture(), stderr: err, deps: f.deps }), 1);
+  assert.match(err.text, /identity\.github/);
+  assert.equal(f.spawned.length, 0);
 });

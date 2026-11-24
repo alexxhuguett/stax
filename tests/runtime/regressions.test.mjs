@@ -199,10 +199,10 @@ test('A5/5: a parked-then-resumed catch-up does not block the next catch-up or i
   assert.equal(orig.outcome, 'limit');
   // the resume runs and finishes; the branch moved on and still conflicts with new work
   m.cli('tick', '--now', T('11:15'));
-  m.gitResults['ls-remote'] = { status: 0, stdout: 'def\trefs/heads/t/acme-7-x\n', stderr: '' }; // the head it left
-  m.finish('catchup-31-r1', { result: 'merged dev in, pushed', is_error: false });
+  m.gitResults['ls-remote'] = { status: 0, stdout: 'dddddddddddddddddddddddddddddddddddddddd\trefs/heads/t/acme-7-x\n', stderr: '' }; // the head it left
+  m.finish('catchup-31-r1', { result: 'merged dev in\nPushed: dddddddddddddddddddddddddddddddddddddddd', is_error: false });
   m.cli('tick', '--now', T('11:30'));
-  m.state.prs = [{ ...ghPr, headRefOid: 'def' }];
+  m.state.prs = [{ ...ghPr, headRefOid: 'dddddddddddddddddddddddddddddddddddddddd' }];
   assert.match(m.cli('autopilot', '--now', T('12:00')).out, /catchup 31/);
   const all = readJobs(m.rt).filter((j) => j.id !== 'catchup-31-2');
   assert.equal(isIdle(all, 0), true);

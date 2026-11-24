@@ -7,6 +7,12 @@ process you did not start. Test locally only what you changed, inside a test slo
 "\${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" lane take <slot>\`; it is held by this job, from
 \`STAX_JOB\`; \`lane release <slot>\` after, pass or fail); CI is the full gate.`;
 
+// The runtime credits this job with a head only from this line, and only while it is still the
+// branch head on origin, so a push that lands while the job runs is never taken for its work.
+const PUSHED = `Its last line is exactly
+\`Pushed: <full SHA of the head you pushed, from git rev-parse HEAD after the push>\`, or
+\`Pushed: none\` when you pushed nothing.`;
+
 export function reviewBrief(job, pr) {
   const side = job.reviewer === 'frontend'
     ? `You are the frontend verifier: drive every "done when" item in the real app, take side-by-side
@@ -55,7 +61,7 @@ export function fixBrief(job, reviewPath) {
 
 ${COMMON}
 
-Your final message: each finding and its fix with file:line, the push and the CI result.
+Your final message: each finding and its fix with file:line, the push and the CI result. ${PUSHED}
 `;
 }
 
@@ -73,6 +79,6 @@ change to a risky path. Do not merge any PR.
 
 ${COMMON}
 
-Your final message: what overlapped, how it was resolved, the push and the CI result.
+Your final message: what overlapped, how it was resolved, the push and the CI result. ${PUSHED}
 `;
 }

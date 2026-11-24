@@ -75,8 +75,8 @@ project settings make skills point to `/ax:onboard`.
 | `branches.production` | `main` | reached only through `/ax:ship` |
 | `worktree.copy` | `[]` | untracked repo-relative files copied into each ticket worktree, never committed |
 | `parallel_limit` | `4` | the planning width: how many tickets of a wave `parallel-safety` checks for overlap at once. The cap on jobs running at once is `runtime.max_jobs` (reviews: `runtime.max_reviews`); onboarding sets both to the same value |
-| `budgets.per_ticket_usd` | `null` | cap per ticket; `null` = no cap |
-| `budgets.per_day_usd` | `null` | cap per day |
+| `budgets.per_ticket_usd` | `null` | cap per ticket, a number above 0 (a decimal quoted: `"12.5"`); `null` = no cap |
+| `budgets.per_day_usd` | `null` | cap per day, same values; the runtime enforces both at launch (runtime.md, "Launching") |
 | `budgets.per_ticket_tokens` | `null` | optional token cap per ticket |
 | `budgets.per_day_tokens` | `null` | optional token cap per day |
 | `tickets.cap_extra_pct` | `10` | hard cap per parent: the approved set plus this percentage (`tickets.md`, "Hard cap per parent"); an integer ≥ 0 |
