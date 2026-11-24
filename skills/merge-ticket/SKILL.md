@@ -1,150 +1,92 @@
 ---
 name: merge-ticket
-description: 'The coordinator''s merge step inside an active /ax:build run: merges one verified ticket into the integration branch by checking the merge checklist, rebasing the verified commit in a scratch worktree, re-running the checks and fast-forwarding, then records the state, applies the hand-off note and deletes the ticket branch and worktrees; conflicts go back to the worker. Use when the build coordinator has a ticket in verifying with a verifier verdict on its exact commit. Not for merging by hand outside a build run.'
+description: 'The merge rules of an active /ax:build run and the coordinator''s manual merge path: merge the integration branch into a ticket branch, never rebase; catch up only on overlap, a conflict or a risky path; CI is the gate; one merge at a time; after a merge watch integration CI, and when it goes red stop merging and fix forward or revert. Use when the build coordinator must merge one reviewed PR by hand (a fix-forward PR while the integration branch is red, or a project with no code host) or revert a breaking merge. The autopilot does routine merges. Not for merging by hand outside a build run.'
 user-invocable: false
-argument-hint: '<ticket id>'
+argument-hint: '<PR number or ticket id>'
 ---
 
 # Merge ticket
 
-The coordinator's merge of **one** verified ticket into the integration branch (W8), one
-ticket at a time, so each rebase starts from a base no other merge is about to change.
+The rules every merge into the integration branch follows (decision 2026-11-24, "Field
+run 1 debrief: merging, the push gate and batches"), and the coordinator's manual path.
+The autopilot (`runtime.mjs autopilot`, kept running by `/ax:build`) does the routine with <!-- cc -->
+the same rules: review on green CI, fix rounds, catch-ups and merges. You use this skill
+only for what it holds back: a fix-forward PR while the integration branch is red, a
+revert, or a project with no code host.
 
-**Never**, whatever the step says: resolve a conflict or edit code (the worker does);
-commit to, rebase or push the worker's branch; force-push, reset or rewrite the
-integration branch (fixes are new commits or reverts, because other workers build on it);
-touch the production branch (only Ship reaches it). A step that seems to need one of these
-stops and reports instead.
+**Never**, whatever the step says: resolve a conflict or edit code (a worker does);
+rebase, force-push, reset or rewrite any branch (fixes are new commits or reverts,
+because other work builds on them); merge an unreviewed PR or one with red CI; touch the
+production branch (only Ship reaches it). A step that seems to need one stops and reports.
 
-In Claude Code, Ship is `/ax:ship` and the build run is `/ax:build`. <!-- cc -->
-
-Tickets, docs and the code host are reached only through the generic verbs; git is used
+Tickets, docs and the code host are reached through the generic verbs; git is used
 directly for the local steps, with the exact commands in [commands.md](commands.md).
+
+## The rules
+
+1. **Merge the integration branch in, never rebase.** A branch that must catch up gets a
+   merge commit of `origin/INT`, pushed without force, so a review stays valid for its
+   commits and nobody's history is rewritten.
+2. **Catch up only when needed.** A branch catches up only when its files overlap what is
+   new on `INT`, or the code host reports a conflict. A branch that shares no file with
+   the new `INT` commits merges as it is, with no re-check.
+3. **Risky paths are the exception.** When the branch or the new `INT` commits touch a
+   path in `runtime.risky_paths` (CI config, migrations, the storage layer), the branch
+   must contain `INT` and pass CI on that before it merges: two PRs that were each green
+   once broke `INT` together this way (a new table, and a new CI job running database tests).
+4. **CI is the gate.** PR CI green on the exact head, and integration CI green and
+   finished, before a merge. Nobody re-runs the full suite locally to merge.
+5. **One merge at a time;** a second may follow while integration CI runs only when the
+   two share no files.
+6. **Watch integration CI after every merge.** Red: merging stops at once, then fix
+   forward or revert ([red-integration.md](red-integration.md)).
 
 ## Names
 
-- `ID`: the ticket id. `INT`: `branches.integration` in the project settings (`dev`).
-- `BR`: the ticket branch, the ticket's `claimed_by` (still set while it is `verifying`).
-- `MAIN`: the main checkout; tickets (plain files) and shared docs are committed there.
-- `REMOTE`: `origin`. A repo with no remote is a "local merge": skip every push, every
-  `git ls-remote` and `CI status`.
-<!-- cc:begin -->
-- `RUN`: the run folder (`<claude config dir>/stax/runs/<project>/`, or `run_folder` in
-  the project settings), where the run log and the evidence bundles live.
-<!-- cc:end -->
-- `C`: the full 40-character SHA of the head of `BR`, the commit the worker handed off.
-- `BASE`: the head of `INT` the rebase starts from. `R`: the rebased commit that lands.
+- `INT`: `branches.integration` in the project settings (`dev`). `MAIN`: the main checkout.
+- `RUN`: the run folder. `RTM` is `node "${CLAUDE_PLUGIN_ROOT}/scripts/runtime.mjs" --runtime-dir RUN/runtime`. <!-- cc -->
+- `N`: the PR number; `BR`: its branch; `H`: its head commit (full SHA). Its tickets are
+  the ids on the PR's title or the first line of its body (a batch names several).
+- No code host (a "local merge"): `BR` is the ticket branch, the ticket's `claimed_by`.
 
-## Steps
+## Steps (a manual merge)
 
-1. **Active build run, then dev green.** Read `RUN/run-log.md`. Of its run-level lines
-   (`run-start`, `run-end`, and `paused`, `resumed`, `stopped` with ticket `-`), the
-   last must be `run-start` or `resumed`. If the file is missing or the last is another
-   one, stop with `merge-ticket: no active build run; merges happen only inside a
-   build run`, so a misfired load never merges anything. Then call `CI status` on `INT`;
-   `pass` or `none` goes on. On `fail`, or when the run log's last `dev-broken` line has
-   no later `dev-fixed`, follow [dev-broken.md](dev-broken.md) and merge only its fix
-   ticket, otherwise a second merge lands on a broken base. On `pending`, stop and
-   retry on the next pass, so that a break is pinned to one merge.
-2. **Read the ticket.** `get ID`. Its state must be `verifying`; anything else means it
-   is mid fix round, blocked or already merged, so stop and say which.
-3. **Pin the commit.** Fetch, then set `C` to the head of `BR` on the remote. Read
-   `RUN/evidence/ID/C/verdict.md`. If it is missing, the worker pushed after the verdict
-   or no verifier ran on `C`: stop and start a verifier on `C`, never merge an
-   unverified commit.
-4. **Merge checklist.** Go through every item of [checklist.md](checklist.md) and note
-   pass or the reason it stops. Any stop ends the run with the ticket left in
-   `verifying` and a run-log line saying why, so the next pass doesn't retry blindly.
-   The checklist also decides the outcome: `merged` or `taste pending`.
-5. **Evidence on the ticket.** If the ticket has no `verdict` milestone naming `C` (short
-   or full SHA), call `attach evidence ID` with the bundle path and the summary built from
-   `verdict.md` (format in [checklist.md](checklist.md)), so the ticket says what was
-   verified before it says merged.
-6. **Sync `INT` in `MAIN`.** `MAIN` must have `INT` checked out and no uncommitted
-   changes outside the tickets folder; otherwise stop, because the fast-forward in step
-   9 could fail halfway. Fast-forward `MAIN`'s `INT` to the remote's; if they have
-   diverged, stop and report (never reset). Set `BASE` to `MAIN`'s `INT` head.
-7. **Rebase in a scratch worktree.** Remove any leftover `stax-merge-` worktree from an
-   interrupted run (it is scratch and detached). Add one detached at `C`, copy in the
-   `worktree.copy` files with the helper and rebase onto `BASE`. Never check out `BR`
-   there: the worker's branch stays as verified. On a conflict go to **Conflicts** below.
-8. **Re-run the checks** in the scratch worktree: the commands the verifier's
-   `## Formal checks` section names, else the formal-checks step of the project's
-   verify skill. If neither names a command, stop and ask the owner; never guess one.
-   If a check fails, run the same check on `BASE` in a second scratch worktree: failing
-   there too means dev is broken ([dev-broken.md](dev-broken.md)); passing there means
-   the ticket breaks on the new base, so treat it like a conflict (send the output back).
-9. **Land it.** Set `R` to the scratch head. Push `R` to `INT` on the remote as a plain
-   push: git refuses anything but a fast-forward, which is exactly the guarantee wanted.
-   If it is refused, fetch: when the remote `INT` moved, remove the scratch worktree and
-   go back to step 6; when it still equals `BASE`, the host refuses direct pushes, so
-   stop and report instead of retrying. Then fast-forward `MAIN`'s `INT` to `R`. With no
-   remote, only the fast-forward.
-10. **Record.** With actor `coordinator`:
-    - outcome `merged`: `set state ID merged`, reason `<R short> on INT`;
-    - outcome `taste pending`: `set state ID "taste pending"`, reason
-      `merged into INT as <R short>, waiting for the owner`;
-    - over an accepted FAIL, the reason adds `merged over the round-<n> FAIL as the owner
-      decided in advance (<where recorded>); follow-up <id>`.
-    Append the run-log line `<ts> merged ID <R short> on INT (base <BASE short>)`,
-    adding `, taste pending` when flagged. The base is what a revert needs later.
-11. **Apply the hand-off note** (`<docs.handoffs>/ID.md`, now on `INT`), so shared docs
-    never drift from merged code (W10):
-    - each doc in `## Docs to update`: read it, then one `write note` with the whole new
-      content per note, gathering every change to that note from this hand-off first;
-      if the re-read differs, the write was lost: write again once, then stop and report;
-    - each item in `## Follow-ups`: `create` it as [checklist.md](checklist.md) says
-      (state `proposed`), unless a ticket already covers it; log `proposed <new id>
-      follow-up from ID`;
-    - each item in `## Decisions that can't be built as written`: run-log
-      `needs-decision ID <the decision> - recommended: <the note's alternative>`.
-12. **Commit the bookkeeping** (plain-files tickets or repo docs only). In `MAIN`, stage
-    by name only the ticket file, the files of tickets created in step 11 and the docs
-    written in step 11 (never `git add -A`, which would sweep in locks and other
-    tickets' half-written state), commit `Merge ID` and push `INT` (plain push).
-13. **Clean up**, in this order, so nothing that still holds unmerged work is deleted:
-    - remove the scratch worktree;
-    - check that `INT` holds every commit of `C` (`git cherry` prints nothing or only
-      `-` lines); if not, stop: the branch has work that did not land;
-    - delete `BR` on the remote, then every worktree of the ticket (on `BR`, or detached
-      at a commit that has a folder under `RUN/evidence/ID/`), then the local `BR`; a
-      worktree locked by a running agent is left alone and reported.
-14. **Report** in at most 5 lines: `ID merged as <R short>` (or taste pending, with the
-    taste items to try), docs written, tickets proposed, anything skipped and why.
-    A merge frees no worker slot (the worker stopped when it handed off); free slots
-    come only from `/ax:build`'s `SLOTS`, never from merge events.
-
-## Conflicts
-
-The coordinator never resolves a conflict, because it never writes code (P3).
-
-1. Before aborting, save the list of conflicting files and the conflict hunks to a file
-   in a temporary folder outside the repo; then abort the rebase and remove the scratch
-   worktree. Aborting first loses the conflict the worker needs to see.
-2. **Every conflicting file is inside the ticket's `owns`:** leave `ID` in `verifying`
-   (it holds no worker slot), append `failed ID merge conflict rebasing <C short> onto
-   <BASE short>: <files>` (no conflict event exists; `failed` is the closest) and report
-   the saved file's path. Never set state or restart the worker here: `/ax:build`
-   relaunches it through its "Recount, then launch" (pause guard and `SLOTS --for ID`
-   first, then `set state ID "in progress"`, reason `rebase conflict: <files>`), so a
-   conflict never starts a worker over the limit or after a pause. A new verifier then
-   runs on the new commit; the conflict does not count as a failed verification round.
-3. **Any conflicting file is outside `owns`:** another ticket's change meets this one,
-   and only the owner or a re-plan settles who owns it. `set state ID blocked` (reason
-   `conflict with <other ticket> in <files>`) and append `needs-decision ID <files>
-   conflict with <other ticket> - recommended: <which ticket should own the file>`.
-4. A failing check from step 8 that passes on `BASE` takes route 2 with the failing
-   check's output attached instead of the hunks, logged as `failed ID merge check fails
-   rebasing <C short> onto <BASE short>: <check>`.
+1. **Active build run.** Read `RUN/run-log.md`; of its run-level lines (`run-start`,
+   `run-end`, and `paused`, `resumed`, `stopped` with ticket `-`), the last must be
+   `run-start` or `resumed`; else stop with `merge-ticket: no active build run; merges
+   happen only inside a build run`, so a misfired load merges nothing.
+2. **Integration CI.** `CI status` on `INT`: `pass` or `none` goes on. `fail`: only the
+   fix-forward PR named on the open `dev-broken` line may merge ([red-integration.md](red-integration.md)).
+   `pending`: wait and retry, so a break is pinned to one merge.
+3. **The PR.** Read it: not a draft, base `INT`, `H` pinned now. A draft is still being
+   built; a different base is not this run's.
+4. **Reviewed.** In `RTM status --json`, the latest review job of `N` finished `ok` with
+   verdict `merge`, or with `fix` and a `fix` job for `N` finished `ok` after it. None:
+   stop; never merge unreviewed work (the autopilot queues the review on green CI).
+5. **Checklist.** Every item of [checklist.md](checklist.md); any stop leaves the PR open
+   and logs why, so the next pass does not retry blindly.
+6. **Overlap and risky paths** (rules 2 and 3; [commands.md](commands.md), "Overlap"). A
+   needed catch-up: stop; the autopilot queues one when the PR is otherwise ready, and for
+   a fix-forward PR you queue a `catchup` job for `N` yourself.
+7. **Merge with a merge commit.** On a code host, merge the PR with a merge commit and
+   delete its branch (on GitHub `gh pr merge N --merge --delete-branch`; the always-stop
+   hook asks the owner first, by design). Never squash or rebase-merge: a revert needs one
+   merge commit to take back. No code host: [commands.md](commands.md), "Local merge".
+8. **Watch integration CI** on the new `INT` head until `pass` or `fail` (rule 6). Only
+   after `pass`, close each ticket and log `merged <id> #N on INT` (adding `, taste
+   pending` when flagged): `set state <id> "taste pending"` (actor `coordinator`, reason
+   `merged into INT as #N, waiting for the owner`) when it has `taste: true`, else `set
+   state <id> merged` (reason `merged as #N`). A closed ticket cannot be reopened by a revert.
+9. **Clean up.** The runtime frees merged worktrees (`RTM cleanup`); a local merge also
+   deletes the branch ([commands.md](commands.md), "Clean up").
+10. **Report** in at most 5 lines: what merged as which commit, integration CI, tickets
+    closed (or taste pending), anything skipped and why.
 
 ## Example
 
 ```text
-get ACME-12                     -> verifying, claimed_by t/ACME-12-search-box
-verdict RUN/evidence/ACME-12/3f2a9c1e.../verdict.md -> pass, tampering clean, 1 taste
-rebase 3f2a9c1 onto dev 8be41d0 in stax-merge-ACME-12 -> clean; npm test -> pass
-push a71be04 -> origin dev      (fast-forward)
-set state ACME-12 "taste pending" coordinator "merged into dev as a71be04, waiting for the owner"
-run log: 2026-11-10T12:45Z merged ACME-12 a71be04 on dev (base 8be41d0), taste pending
-write note docs/architecture.md; create "Orders table flickers on resize"; commit "Merge ACME-12"; delete t/ACME-12-search-box
+run active; dev CI fail; the open dev-broken line names fix-forward PR #52 -> it may merge
+#52: ready, base dev, head 9c1e...; review-52 finished ok, verdict merge; checklist pass
+changed: tests/db/orders.test.ts only; no overlap with new dev commits; no risky path
+merge #52 with a merge commit (hook asks; owner yes) -> dev CI pass -> dev-fixed; close ACME-31
 ```
