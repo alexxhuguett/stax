@@ -56,21 +56,24 @@ directly for the local steps, with the exact commands in [commands.md](commands.
    `run-start` or `resumed`; else stop with `merge-ticket: no active build run; merges
    happen only inside a build run`, so a misfired load merges nothing.
 2. **Integration CI.** `CI status` on `INT`: `pass` or `none` goes on. `fail`: only the
-   fix-forward PR named on the open `dev-broken` line may merge ([red-integration.md](red-integration.md)).
+   fix-forward PR may merge: the number in `RUN/runtime/fix-forward`, written after an
+   open `fix-forward` run-log line ([red-integration.md](red-integration.md)).
    `pending`: wait and retry, so a break is pinned to one merge.
 3. **The PR.** Read it: not a draft, base `INT`, `H` pinned now. A draft is still being
    built; a different base is not this run's.
-4. **Reviewed.** In `RTM status --json`, the latest review job of `N` finished `ok` with
-   verdict `merge`, or with `fix` and a `fix` job for `N` finished `ok` after it. None:
+4. **Reviewed.** In the `jobs` of `RTM status --json`, the latest review job of `N`
+   finished `ok` with verdict `merge` (and its `head` is `H`), or with `fix` and a `fix`
+   job for `N` finished `ok` after it. None:
    stop; never merge unreviewed work (the autopilot queues the review on green CI).
 5. **Checklist.** Every item of [checklist.md](checklist.md); any stop leaves the PR open
    and logs why, so the next pass does not retry blindly.
 6. **Overlap and risky paths** (rules 2 and 3; [commands.md](commands.md), "Overlap"). A
    needed catch-up: stop; the autopilot queues one when the PR is otherwise ready, and for
    a fix-forward PR you queue a `catchup` job for `N` yourself.
-7. **Merge with a merge commit.** On a code host, merge the PR with a merge commit and
-   delete its branch (on GitHub `gh pr merge N --merge --delete-branch`; the always-stop
-   hook asks the owner first, by design). Never squash or rebase-merge: a revert needs one
+7. **Merge with a merge commit.** On a code host, merge the PR with a merge commit at the
+   head you checked and delete its branch (the adapter's `merge` verb; on GitHub `gh pr
+   merge N --merge --match-head-commit H --delete-branch`, refused if the head moved since
+   step 3; the always-stop hook asks the owner first, by design). Never squash or rebase-merge: a revert needs one
    merge commit to take back. No code host: [commands.md](commands.md), "Local merge".
 8. **Watch integration CI** on the new `INT` head until `pass` or `fail` (rule 6). Only
    after `pass`, close each ticket and log `merged <id> #N on INT` (adding `, taste
@@ -85,7 +88,7 @@ directly for the local steps, with the exact commands in [commands.md](commands.
 ## Example
 
 ```text
-run active; dev CI fail; the open dev-broken line names fix-forward PR #52 -> it may merge
+run active; dev CI fail; fix-forward line open, RUN/runtime/fix-forward holds 52 -> it may merge
 #52: ready, base dev, head 9c1e...; review-52 finished ok, verdict merge; checklist pass
 changed: tests/db/orders.test.ts only; no overlap with new dev commits; no risky path
 merge #52 with a merge commit (hook asks; owner yes) -> dev CI pass -> dev-fixed; close ACME-31

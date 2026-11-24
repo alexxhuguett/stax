@@ -148,7 +148,7 @@ export function clock(ms, now) {
 
 export const EVENTS = ['approved', 'started', 'built', 'verifying', 'verified', 'failed', 'merged', 'blocked', 'dropped',
   'needs-decision', 'decision', 'signal', 'proposed', 'granted', 'paused', 'resumed', 'stopped', 'budget-hit',
-  'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end'];
+  'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end', 'revert', 'fix-forward', 'written-off', 'handover'];
 const LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
 const DFY_CHECKED = /^decided[- ]for[- ]you/i;
 // Lines checked against DFY_RE: the contract's `decision` lines whose detail starts with
@@ -270,6 +270,33 @@ export function runLogFooter(log, now) {
 // ---------------------------------------------------------------------------
 // Decided for you (digest.md, run-log.md)
 
+// The coordinator's other decisions taken alone (run-log.md, "Merges and handovers"), each
+// with its own accepted grammar, matched against the whole line.
+const TS = '([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)';
+export const MERGE_EVENT_RES = {
+  revert: new RegExp(`^${TS} revert - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); ([^;]+); (\\S.*)$`),
+  'fix-forward': new RegExp(`^${TS} fix-forward - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); fix (#[1-9][0-9]*|-); (\\S.*)$`),
+  'written-off': new RegExp(`^${TS} written-off ([A-Za-z0-9_][A-Za-z0-9_-]*) (#[1-9][0-9]*|-); ([^;]+); (\\S.*)$`),
+  handover: new RegExp(`^${TS} handover - from ([A-Za-z0-9_.-]+); to ([A-Za-z0-9_.-]+); (\\S.*)$`),
+};
+const SHAPES = {
+  revert: '"revert - <pr> <sha>; tickets <ids>; <failing check>; <note>"',
+  'fix-forward': '"fix-forward - <pr> <sha>; tickets <ids>; fix <pr>; <note>"',
+  'written-off': '"written-off <id> <pr>; <gap>; <reason>"',
+  handover: '"handover - from <who>; to <who>; <note>"',
+};
+
+/** The digest line for one of those events, or { rule } when the line is malformed. */
+export function mergeEventLine(event, raw) {
+  const m = MERGE_EVENT_RES[event].exec(raw);
+  if (!m) return { rule: `${event} line does not match ${SHAPES[event]}` };
+  if (event === 'revert') return { line: `- Reverted ${m[2]} (${m[3]}; ${m[4].split(',').join(', ')}) after ${m[5].trim()} failed. ${sentence(m[6])}` };
+  if (event === 'fix-forward') return { line: `- Fixed forward after ${m[2]} (${m[3]}; ${m[4].split(',').join(', ')}) instead of reverting; fix ${m[5] === '-' ? 'PR not open yet' : m[5]}. ${sentence(m[6])}` };
+  // The same words as a gap read from a PR body's "## Written off" section (digest.md).
+  if (event === 'written-off') return { line: `- ${m[2]}: written off (fails safe): ${m[4].trim()}. ${sentence(m[5])}` };
+  return { line: `- Coordination handed over from ${m[2]} to ${m[3]}. ${sentence(m[4])}` };
+}
+
 /** The first rule a checked line breaks, or null when it is accepted. */
 export function dfyRule(raw) {
   const m = DFY_RE.exec(raw);
@@ -297,6 +324,13 @@ export function decidedForYou(text, after = 0) {
     const n = i + 1;
     const raw = rawLine.replace(/\r$/, '');
     if (n <= after) return;
+    const event = (LINE_RE.exec(raw) ?? [])[2];
+    if (Object.hasOwn(MERGE_EVENT_RES, event ?? '')) {
+      const r = mergeEventLine(event, raw);
+      if (r.rule) malformed.push(`- Malformed run-log line ${n}: ${r.rule}.`);
+      else decisions.push(r.line);
+      return;
+    }
     if (!looksDecidedForYou(raw)) return;
     const rule = dfyRule(raw);
     if (rule) return malformed.push(`- Malformed run-log line ${n}: ${rule}.`);

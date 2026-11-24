@@ -14,9 +14,12 @@ run and one review. Names are those of SKILL.md.
    <area>`) and with a body whose first line is `Tickets: ACME-11 ACME-12 ACME-13`. The
    autopilot reads the tickets from the title and that first line, and closes all of them
    when the PR merges. Then `link PR <id> <url> BRANCH` for each ticket. Where the
-   adapter's `open PR` has no draft option, use the code host's own (on GitHub
-   `gh pr create --draft`).
-   The always-stop hook asks the owner before `gh pr create`; that is by design. <!-- cc -->
+   adapter's `open PR` has no draft option, use the code host's own; on GitHub, from this
+   worktree (`BRANCH` checked out): `gh pr create --base INTEGRATION --draft --title
+   "<title>" --body-file <file>`. Name the base every time: without it gh picks the
+   repository's default branch, and the always-stop hook asks instead of letting it
+   through, which a headless job cannot answer. Add no `--head`, `--reviewer` or
+   `--assignee` for the same reason.
 4. **Push as you go,** after each ticket's checks pass, so nothing exists only in this
    worktree; a draft runs no CI, so pushing costs nothing.
 5. **One ticket turns out large** (it would not fit this session with the others): finish
@@ -24,8 +27,9 @@ run and one review. Names are those of SKILL.md.
    reason), remove its id from the PR title and first line, and say so in the PR body and
    your report. Never leave the whole batch unfinished for one ticket.
 6. **Mark the PR ready once,** at the end, after the hand-off notes for every finished
-   ticket are committed and pushed (on GitHub `gh pr ready <number>`). That starts the
-   one CI run; then SKILL.md step 12 goes on from "watch the PR's CI".
-   The always-stop hook asks the owner before `gh pr ready`; that is by design. <!-- cc -->
+   ticket are committed and pushed: on GitHub `gh pr ready` with no argument, run in this
+   worktree (or `gh pr ready <number>` only when your job record names that PR). Any other
+   form makes the always-stop hook ask, which stalls a headless job. That starts the one
+   CI run; then SKILL.md step 12 goes on from "watch the PR's CI".
 7. **Gaps** found in any ticket are fixed in the PR or written off in its `## Written off`
    section, one line each with the ticket id and the reason; never a new ticket.

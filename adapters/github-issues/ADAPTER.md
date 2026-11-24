@@ -214,10 +214,9 @@ and the branch contains the integration branch or shares no files with what is n
   until they pass, and `merge` fails with GitHub's message. A protection rule that allows
   only squash or rebase merges makes `merge` fail; allow merge commits on the integration
   branch.
-- **Earlier mapping, no longer used:** `tickets-gh.mjs merge <id> <commit> --target ...`
+- **Earlier mapping, removed:** `tickets-gh.mjs merge <id> <commit> --target ...`
   fast-forwarded the target to a commit the coordinator had rebased (the W8 model before
-  2026-11-24). The script still exists and is tested, but no skill may call it for
-  `merge`: it rebases work and makes no merge commit.
+  2026-11-24). It rebased work and made no merge commit, so the script no longer has it.
 - The production branch is the caller's guard: `merge` is called with it only inside
   `/ax:ship`, after the owner's approval.
 

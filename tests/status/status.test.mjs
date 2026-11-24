@@ -579,3 +579,28 @@ test('whole tree: everything merged, at every depth, shows clear', async () => {
   const over = await show('', opts);
   assert.ok(over.startsWith('Status at 12:00Z\nP1 Parent one: 5 of 5 done, 0 in progress, 0 in review, 0 built, 0 not started.\n\nNeeds you: nothing.'));
 });
+
+test('Decided for you: revert, fix-forward, written-off and handover lines, checked against their grammars', () => {
+  const text = [
+    '2026-11-10T02:10Z dev-broken - db-tests fails after #52 (ACME-19)',
+    '2026-11-10T02:12Z fix-forward - #52 9c1e4b7; tickets ACME-19; fix -; Two tests do not know the new table',
+    '2026-11-10T03:07Z revert - #54 4d2a0e1; tickets ACME-20,ACME-21; unit; The export drops the header row',
+    '2026-11-10T09:15Z written-off ACME-11 #50; no index on the search column; The table holds under a thousand rows',
+    '2026-11-10T11:00Z handover - from pool-a; to pool-b; Pool-a reached its usage limit',
+    '2026-11-10T11:01Z revert - 54 4d2a0e1; tickets ACME-20; unit; no hash sign',
+    '2026-11-10T11:02Z handover - pool-b took over',
+    '2026-11-10T11:03Z decision ACME-7 decided-for-you: merged-with-follow-up; fail-safe; follow-up ACME-30; An older line',
+  ].join('\n');
+  assert.deepEqual(decidedForYou(text), [
+    '- Fixed forward after #52 (9c1e4b7; ACME-19) instead of reverting; fix PR not open yet. Two tests do not know the new table.',
+    '- Reverted #54 (4d2a0e1; ACME-20, ACME-21) after unit failed. The export drops the header row.',
+    '- ACME-11: written off (fails safe): no index on the search column. The table holds under a thousand rows.',
+    '- Coordination handed over from pool-a to pool-b. Pool-a reached its usage limit.',
+    '- ACME-7: merged with follow-up ACME-30 (fails safe). An older line.',
+    '- Malformed run-log line 6: revert line does not match "revert - <pr> <sha>; tickets <ids>; <failing check>; <note>".',
+    '- Malformed run-log line 7: handover line does not match "handover - from <who>; to <who>; <note>".',
+  ]);
+  // They are contract events, so the run-log footer does not call them unknown.
+  const log = parseRunLog(text, NOW + 86400000);
+  assert.deepEqual(log.problems.filter((p) => p.key === 'unknown'), []);
+});

@@ -15,9 +15,16 @@ are those of SKILL.md.
    already holds its merges while integration CI is red.
 2. **Find the breaking merge:** the first merge commit on `INT` whose CI run failed while
    the one before it passed. Note its merge commit `M` and PR `N`.
-3. **Decide, and log it:** `<ts> dev-broken - <failing check> fails after #N (<tickets>);
-   <revert|fix forward>: <why>`, and notify the owner (a broken integration branch is
-   always worth a message, respecting quiet hours).
+3. **Decide, and log it** (shapes of `run-log.md`, "Merges and handovers"): first `<ts>
+   dev-broken - <failing check> fails after #N (<tickets>)`, then the decision as its own
+   line, and notify the owner (a broken integration branch is always worth a message,
+   respecting quiet hours). `M7` is `M`'s first seven or more hex digits; `<tickets>` are
+   comma-separated with no spaces; `<note>` is one sentence with no `;`:
+   ```text
+   <ts> fix-forward - #N <M7>; tickets <tickets>; fix -; <note>
+   <ts> revert - #N <M7>; tickets <tickets>; <failing check>; <note>
+   ```
+   The digest lists both under "Decided for you", since the owner did not decide them.
    - **Fix forward** only when all three hold: the break is in tests or CI alone (no
      product behaviour is wrong), the cause is known, and the fix is a few lines. *Why:*
      in the field run a new CI job ran database tests for the first time and two tests did
@@ -25,9 +32,12 @@ are those of SKILL.md.
      minutes, where a revert would have removed either the new CI coverage or a correct
      66-file batch.
    - **Otherwise revert** `M` at once.
-4. **Fix forward:** the fix PR goes through review and CI like any other, then merges
-   through this skill's steps (step 2 lets it through). If `INT` is not green within an
-   hour of the `dev-broken` line, revert `M` instead.
+4. **Fix forward:** the fix PR goes through review and CI like any other. Once it is
+   open, write its number alone into `RUN/runtime/fix-forward`: the autopilot then merges
+   that one PR while `INT` is red (every other rule still applies) and removes the file.
+   Merge it by hand through this skill's steps (step 2 lets it through) only when no
+   autopilot runs. If `INT` is not green within an hour of the `dev-broken` line, empty
+   the file, log a `revert` line for `M` (it follows the `fix-forward` line) and revert.
 5. **Revert:** in a scratch worktree at the head of `INT` (commands below). Run the
    failing check (only it) there inside a test slot first: if it still fails, `M` was the
    wrong suspect; land nothing, remove the scratch worktree and tell the owner what was

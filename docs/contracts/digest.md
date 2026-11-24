@@ -30,7 +30,7 @@ without them before anything else that happened.
 | # | Heading | Contents | Data source |
 |---|---|---|---|
 | 1 | `## Needs you` | first, alerts held during quiet hours (below); then blocked tickets with their question; asks that went unanswered; approvals (Shape plans and proposed tickets waiting for the owner); a parent at its ticket cap; an account whose login expired; budget hits; dev broken | run log `blocked`, `needs-decision`, `budget-hit`, `dev-broken` events; `get` on each ticket for its `blocked_reason`; approvals: see below; the runtime's `alert` and `account` events (`runtime.md`, Events) |
-| 2 | `## Decided for you` | one line per decision the coordinator took alone under the 2026-11-11 rule: ticket, what was decided (extra round, merged with follow-up, or blocked), why (fails safe or fails open), follow-up ticket id; then one line per malformed run-log line; then one line per gap written off in a merged PR | run log `decision` events checked against the accepted grammar in `run-log.md` ("Decided for you"); the `## Written off` section of each merged PR's body; see below |
+| 2 | `## Decided for you` | one line per decision the coordinator took alone, in run-log order: under the 2026-11-11 rule (ticket, extra round or blocked, why, follow-up ticket id; older `merged-with-follow-up` lines too), and each revert, fix forward, written-off gap and handover; then one line per malformed run-log line | run log `decision` events checked against the accepted grammar in `run-log.md` ("Decided for you"), and `revert`, `fix-forward`, `written-off` and `handover` events checked against theirs ("Merges and handovers"); the `## Written off` section of a merged PR's body when its gaps have no `written-off` line; see below |
 | 3 | `## Taste to try` | each taste item: what, how to launch it, screenshots | run log `merged` events marked `taste pending`; the `## For the owner` section and screenshots of each `verdict.md` |
 | 4 | `## Merged` | one line per ticket: id, title, evidence link | run log `merged` events; `get` for the title; pointer to the evidence folder |
 | 5 | `## Proposed` | new proposed tickets and their source | run log `proposed` events; `get` for the title |
@@ -68,6 +68,16 @@ Decided for you:
   them, or a garbled line shown as a decision.*
 - A blocked ticket also appears in "Needs you" with its question, from its `blocked`
   event; here it is one line saying the coordinator chose to block.
+- **The other decisions taken alone** (`run-log.md`, "Merges and handovers"), one line
+  each, in run-log order with the ones above:
+  - `revert`: `- Reverted <pr> (<sha>; <tickets>) after <failing check> failed. <note>`
+  - `fix-forward`: `- Fixed forward after <pr> (<sha>; <tickets>) instead of reverting;
+    fix <fix pr, or "PR not open yet">. <note>`
+  - `written-off`: `- <ticket>: written off (fails safe): <gap>. <reason>`, the same words
+    as a gap read from a PR body (below)
+  - `handover`: `- Coordination handed over from <who> to <who>. <note>`
+  A line with one of these events that breaks its grammar is reported as malformed, like
+  a `decided-for-you:` line, and never listed as a decision.
 
 Quiet hours (decision 2026-11-24, "Runs outside work hours"):
 - In guard mode with quiet hours (`runtime.guard.mode: quiet`, `config.md`), alerts raised
@@ -81,10 +91,13 @@ Quiet hours (decision 2026-11-24, "Runs outside work hours"):
 - With guard mode `notify` nothing is held, and these lines do not appear.
 
 Written off (decision 2026-11-24, "No follow-up tickets"):
-- **Source:** the `## Written off` section of the body of each PR merged since the last
-  digest (`tickets.md`, "No follow-up tickets").
-- **One line per gap**, after the decisions and malformed lines: `- <ticket>: written off
-  (fails safe): <gap>. <reason>`. A written-off gap is a decision taken without the owner,
+- **Source:** the `written-off` run-log lines since the last digest, which the coordinator
+  copies from the `## Written off` section of each PR body when it merges (`tickets.md`,
+  "No follow-up tickets"); for a merged PR whose gaps have no such line, its body itself,
+  so a gap is listed once and never lost.
+- **One line per gap**: `- <ticket>: written off (fails safe): <gap>. <reason>`; from a
+  run-log line in run-log order with the decisions, from a PR body after the decisions and
+  malformed lines. A written-off gap is a decision taken without the owner,
   so it is listed with them. *Prevents: a known gap that merged without the owner ever
   hearing of it.*
 - `merged-with-follow-up` lines are no longer written (the 2026-11-24 rule replaced them);
