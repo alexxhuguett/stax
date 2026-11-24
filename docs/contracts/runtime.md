@@ -46,10 +46,11 @@ files; the coordinator uses the CLI.
 | `account` | account name from the pool, or `null` = any; once launched, the account it ran on |
 | `pinned_account` | the account named when the job was queued (`--account`), or `null`; a resume keeps only this one |
 | `head` | the PR head the job was queued against (reviews, fix rounds and catch-ups), or `null` |
-| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled`, `superseded` |
+| `state` | `queued`, `running`, `finished`, `failed`, `parked`, `dead`, `cancelled`, `superseded` (a RESUMING job took over), `stopped` (ended by `stop`, resumable) |
 | `resume_of` | id of the job this one resumes, or `null` |
 | `park_until` | ISO time a parked job may run again, or `null` (waits for the owner) |
 | `park_account` | the account whose health parked it (`session` with no pool), or `null` |
+| `hold` | `true` (default): waits while the run is paused; `false`: released, may launch while paused (`resume --ticket`, `launch`); `pause` and `stop` set it back to `true` |
 | `attempts` | launches so far |
 | `created`, `started`, `ended` | ISO times or `null` |
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
@@ -98,6 +99,30 @@ continue, do not redo committed work".
 - The launch is a headless session (`claude -p`) with the brief on stdin, the account's config
   directory, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (so waiting on a lane is never cut off),
   JSON output to `out/<id>.json`, in its own process group (so a stop kills the whole tree).
+
+## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
+- `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
+  (`hold: false`) and running jobs go on to a checkpoint.
+- `stop`: writes the pause file and ends every running job's process group at once: `SIGTERM`,
+  then `SIGKILL` if it has not ended after 10 s. Only a pid from `run/<id>.pid` whose command
+  line is the agent is signalled (never a pattern; pids are reused); a job whose process already
+  ended is left to the reaper. Those jobs become `stopped`. Worktrees, branches, claims and PRs
+  are kept.
+- `stop --ticket <id>`: ends that ticket's running jobs and cancels them and its queued, parked
+  and stopped jobs (`cancelled`, final), and prints JSON `{cancelled, worktrees, branches,
+  prs}` for the skill to close. No pause; everything else keeps running.
+- `resume [--ticket <id>]`: each `stopped` job (or only the ticket's) gets a RESUMING job (as
+  in "A result counts only if ...") and goes to `superseded`. Without a ticket the pause file
+  is removed; with one the pause stays and the ticket's RESUMING, queued and parked jobs are
+  released (`hold: false`).
+- `launch <id>`: releases one queued or parked job and launches it now, even while paused,
+  when the capacity gate and an account allow (else the runner launches it when it fits).
+- `kill <id>`: ends one running job's process group the same way; state `cancelled`. On the
+  owner's word, for a stalled or over-budget job.
+- `clean`: cancels queued, parked and stopped jobs and prints JSON `{cancelled, dirty}`, the
+  worktrees of those jobs with uncommitted changes (`git status --porcelain`, untracked
+  included). It deletes nothing; the skill removes worktrees after the owner confirms.
+- `stopped` jobs never pin a worktree in cleanup and are not active for the autopilot.
 
 ## Capacity gate
 - Gates on **current pressure**, never on the swap level: free pages, compressor growth and the

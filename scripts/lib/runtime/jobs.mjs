@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const KINDS = ['fix', 'catchup', 'review', 'build', 'batch', 'audit', 'prototype', 'research', 'ship'];
-export const STATES = ['queued', 'running', 'finished', 'failed', 'parked', 'dead', 'cancelled', 'superseded'];
+export const STATES = ['queued', 'running', 'finished', 'failed', 'parked', 'dead', 'cancelled', 'superseded', 'stopped'];
 export const PROFILES = ['cpu', 'memory', 'light'];
 const RANK = { fix: 0, catchup: 1, review: 2, build: 3, batch: 3, audit: 3, prototype: 4, research: 4, ship: 4 };
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
@@ -31,6 +31,9 @@ export function newJob(fields, now = new Date()) {
     park_until: fields.park_until ?? null,
     // The account whose health parked the job ("session" with no pool); clearing it requeues the job.
     park_account: fields.park_account ?? null,
+    // true: waits while the run is paused; false: released, may launch while paused
+    // (`resume --ticket`, `launch`).
+    hold: fields.hold ?? true,
     attempts: 0,
     created: now.toISOString(),
     started: null,
@@ -69,7 +72,8 @@ export function byPriority(a, b) {
  * The next job to launch, or null with the reason nothing fits.
  * @param {object[]} jobs all records
  * @param {object} s runtime settings
- * @param {{healthy: string[], now: Date, lastLaunch: Date|null, gate: {ok: boolean, reasons: string[]}}} ctx
+ * @param {{healthy: string[], now: Date, lastLaunch: Date|null, gate: {ok: boolean, reasons: string[]}, paused?: boolean}} ctx
+ *   paused: only released jobs (`hold: false`) may launch
  */
 export function pickNext(jobs, s, ctx) {
   if (!ctx.gate.ok) return { job: null, why: `capacity: ${ctx.gate.reasons.join('; ')}` };
@@ -83,7 +87,9 @@ export function pickNext(jobs, s, ctx) {
     .filter((j) => j.state === 'queued' || (j.state === 'parked' && j.park_until && new Date(j.park_until) <= ctx.now))
     .sort(byPriority);
   let why = ready.length ? 'no job fits its caps' : 'nothing queued';
+  if (ctx.paused && !ready.some((j) => j.hold === false)) return { job: null, why: 'paused' };
   for (const j of ready) {
+    if (ctx.paused && j.hold !== false) continue;
     if (j.kind === 'review') {
       if (reviews >= s.max_reviews) continue;
     } else {

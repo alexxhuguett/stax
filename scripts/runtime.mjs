@@ -14,7 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from './lib/yaml.mjs';
 import { runtimeSettings, mergeSettings, machineProblems } from './lib/runtime/config.mjs';
-import { newJob, readJobs, readJob, writeJob, pickNext, freeId, KINDS } from './lib/runtime/jobs.mjs';
+import { newJob, readJobs, readJob, writeJob, pickNext, pickAccount, freeId, KINDS } from './lib/runtime/jobs.mjs';
 import { classifyReport, reviewVerdict } from './lib/runtime/report.mjs';
 import { briefProblems, resumingBrief } from './lib/runtime/brief.mjs';
 import { sample, gate } from './lib/runtime/capacity.mjs';
@@ -40,6 +40,17 @@ Commands:
   status [--json]    jobs with their grade
   sample             one capacity sample and the gate's answer
   pause | unpause    stop or allow new launches (running jobs go on)
+  stop [--ticket <id>]
+                     no ticket: pause and end every running job (state stopped, resumable);
+                     a ticket: end and cancel that ticket's jobs (final), print its
+                     worktrees, branches and PRs; no pause
+  resume [--ticket <id>]
+                     each stopped job becomes a RESUMING job; no ticket: unpause; a ticket:
+                     only that ticket runs, the rest stays paused
+  clean              cancel queued, parked and stopped jobs; list their worktrees holding
+                     uncommitted work (nothing is deleted)
+  kill <id>          end one running job's process group (state cancelled)
+  launch <id>        launch one queued or parked job now, even while paused
   cancel <id>        cancel a queued or parked job
   unpark <id>        put a parked job back in the queue now
   account reserve|release|clear <name>
@@ -220,14 +231,14 @@ export function reap(ctx, now, deps) {
   return ended;
 }
 
-function requeue(ctx, j, r, now, deps) {
+function requeue(ctx, j, r, now, deps, { hold = true } = {}) {
   let parkUntil = null;
   let parkAccount = null;
   if (r.outcome === 'auth' || r.outcome === 'limit') {
     const a = readAccounts(ctx.rt);
     parkAccount = j.account ?? SESSION;
     // A usage limit resets on its own, at the time the report gives (else in an hour); an expired
-    // login waits for the owner (no `until`) until `account clear` or `resume`.
+    // login waits for the owner (no `until`) until `account clear` or `unpark`.
     if (r.outcome === 'limit') parkUntil = (resetDate(r.resetsAt, now, r.resetsTz ?? ctx.timezone) ?? new Date(now.getTime() + 60 * 60000)).toISOString();
     if (j.account) a.unhealthy[j.account] = { reason: r.outcome, since: now.toISOString(), until: parkUntil };
     writeAccounts(ctx.rt, a);
@@ -242,12 +253,104 @@ function requeue(ctx, j, r, now, deps) {
   // Only an account named at queue time carries over; otherwise any healthy account may resume it.
   const pinned = j.pinned_account ?? null;
   const fields = { id, kind: j.kind, tickets: j.tickets, pr: j.pr, branch: j.branch, worktree: j.worktree, profile: j.profile, account: pinned, pinned_account: pinned, head: j.head ?? null, resume_of: j.resume_of ?? j.id, park_until: parkUntil, park_account: parkAccount };
-  const rj = newJob(fields, now);
+  const rj = newJob({ ...fields, hold }, now);
   rj.attempts = j.attempts ?? 1;
   if (parkUntil || r.outcome === 'auth') rj.state = 'parked';
   fs.writeFileSync(path.join(ctx.rt, 'briefs', `${rj.id}.md`), text);
   writeJob(ctx.rt, rj);
   appendEvent(ctx.rt, 'resume', `${rj.id} resumes ${j.id} after ${r.outcome}`, { job: rj.id }, now);
+  return rj;
+}
+
+// ---------- stop, resume, clean, kill ----------
+
+/**
+ * End a job's process group: TERM, then KILL when it has not ended after 10 s. Only a pid whose
+ * command line is the agent is signalled (pids are reused); never a process found by pattern.
+ * @returns {boolean} true when a signal was sent
+ */
+function stopProcess(ctx, j, deps) {
+  const pidFile = path.join(ctx.rt, 'run', `${j.id}.pid`);
+  const pid = deps.exists(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : null;
+  if (!pidAlive(pid, deps)) return false;
+  deps.killGroup(pid, 'SIGTERM');
+  for (let waited = 0; waited < 10000 && pidAlive(pid, deps); waited += 500) deps.sleep(500);
+  if (pidAlive(pid, deps)) deps.killGroup(pid, 'SIGKILL');
+  fs.rmSync(pidFile, { force: true });
+  return true;
+}
+
+const hasTicket = (j, t) => !t || (j.tickets ?? []).includes(t);
+const PAUSE = (ctx) => path.join(ctx.rt, 'pause');
+
+/** `stop`: pause, end every running agent, mark those jobs stopped (resumable). */
+export function stopAll(ctx, now, deps) {
+  fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
+  const stopped = [];
+  for (const j of readJobs(ctx.rt)) {
+    if (j.state === 'running') {
+      if (!stopProcess(ctx, j, deps)) continue; // already ended: the reaper reads its report
+      Object.assign(j, { state: 'stopped', ended: now.toISOString(), hold: true });
+      stopped.push(j.id);
+    } else if (j.hold === false) {
+      j.hold = true; // a stop holds everything again
+    } else continue;
+    writeJob(ctx.rt, j);
+  }
+  appendEvent(ctx.rt, 'decision', `stop: paused; stopped ${stopped.join(', ') || 'nothing'}`, { jobs: stopped }, now);
+  return stopped.sort();
+}
+
+/** `stop --ticket`: end and cancel one ticket's jobs; what the skill must clean up. Final. */
+export function stopTicket(ctx, ticket, now, deps) {
+  const rep = { cancelled: [], worktrees: [], branches: [], prs: [] };
+  for (const j of readJobs(ctx.rt).filter((x) => hasTicket(x, ticket))) {
+    if (j.state === 'running') stopProcess(ctx, j, deps);
+    else if (!['queued', 'parked', 'stopped'].includes(j.state)) continue;
+    Object.assign(j, { state: 'cancelled', ended: j.ended ?? now.toISOString() });
+    writeJob(ctx.rt, j);
+    rep.cancelled.push(j.id);
+    if (j.worktree && !rep.worktrees.includes(j.worktree)) rep.worktrees.push(j.worktree);
+    if (j.branch && !rep.branches.includes(j.branch)) rep.branches.push(j.branch);
+    if (j.pr && !rep.prs.includes(j.pr)) rep.prs.push(j.pr);
+  }
+  appendEvent(ctx.rt, 'decision', `stop ${ticket}: cancelled ${rep.cancelled.join(', ') || 'nothing'}`, { ticket, jobs: rep.cancelled }, now);
+  return rep;
+}
+
+/** `resume [--ticket]`: each stopped job becomes a RESUMING job; with a ticket the rest stays paused. */
+export function resumeStopped(ctx, ticket, now, deps) {
+  if (!ticket) fs.rmSync(PAUSE(ctx), { force: true });
+  const out = [];
+  for (const j of readJobs(ctx.rt).filter((x) => hasTicket(x, ticket))) {
+    if (j.state === 'stopped') {
+      j.state = 'superseded';
+      writeJob(ctx.rt, j);
+      out.push(requeue(ctx, j, { outcome: 'stopped' }, now, deps, { hold: !ticket }).id);
+    } else if (ticket && ['queued', 'parked'].includes(j.state) && j.hold !== false) {
+      j.hold = false; // released: may launch while the rest stays paused
+      writeJob(ctx.rt, j);
+    }
+  }
+  appendEvent(ctx.rt, 'decision', `resume${ticket ? ` ${ticket}` : ''}: ${out.join(', ') || 'nothing stopped'}`, { ticket: ticket ?? null, jobs: out }, now);
+  return out;
+}
+
+/** `clean`: cancel what waits; list worktrees of those jobs holding uncommitted work. Deletes nothing. */
+export function cleanRun(ctx, now, deps) {
+  const rep = { cancelled: [], dirty: [] };
+  for (const j of readJobs(ctx.rt)) {
+    if (!['queued', 'parked', 'stopped'].includes(j.state)) continue;
+    Object.assign(j, { state: 'cancelled', ended: j.ended ?? now.toISOString() });
+    writeJob(ctx.rt, j);
+    rep.cancelled.push(j.id);
+    if (j.worktree && deps.exists(j.worktree) && !rep.dirty.some((d) => d.worktree === j.worktree)) {
+      const st = git(['status', '--porcelain'], j.worktree, deps);
+      if (st.status !== 0 || st.stdout.trim() !== '') rep.dirty.push({ job: j.id, worktree: j.worktree });
+    }
+  }
+  appendEvent(ctx.rt, 'decision', `clean: cancelled ${rep.cancelled.length} jobs; ${rep.dirty.length} worktrees hold uncommitted work`, { jobs: rep.cancelled }, now);
+  return rep;
 }
 
 /** Put a parked job back in the queue now. */
@@ -301,10 +404,13 @@ export function tick(ctx, now, deps) {
   fs.writeFileSync(path.join(ctx.rt, 'last-tick'), now.toISOString() + '\n');
   reap(ctx, now, deps);
   reapLanes(ctx, now, deps);
-  if (deps.exists(path.join(ctx.rt, 'pause'))) return { launched: null, why: 'paused' };
+  // While paused only released jobs (`hold: false`) launch.
+  const paused = deps.exists(PAUSE(ctx));
+  const jobs = readJobs(ctx.rt);
+  if (paused && !jobs.some((j) => j.hold === false && ['queued', 'parked'].includes(j.state))) return { launched: null, why: 'paused' };
   const g = takeSample(ctx, now, deps);
   const lastLaunch = deps.exists(path.join(ctx.rt, 'last-launch')) ? new Date(fs.readFileSync(path.join(ctx.rt, 'last-launch'), 'utf8').trim()) : null;
-  const pick = pickNext(readJobs(ctx.rt), withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g });
+  const pick = pickNext(jobs, withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g, paused });
   if (!pick.job) return { launched: null, why: pick.why };
   launch(ctx, pick.job, pick.account, now, deps);
   return { launched: pick.job.id, why: null };
@@ -495,6 +601,14 @@ export function realDeps() {
       const r = spawnSync(cmd, args, { encoding: 'utf8', cwd: opts.cwd, timeout: 120000 });
       return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error) : '') };
     },
+    killGroup: (pid, signal) => {
+      try {
+        process.kill(-pid, signal); // the job's whole process group
+      } catch (e) {
+        if (e.code !== 'ESRCH') throw e;
+      }
+    },
+    sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
     spawnDetached: (cmd, args, o) => {
       const child = spawn(cmd, args, {
         cwd: o.cwd,
@@ -541,7 +655,12 @@ export function main(argv, deps) {
       const g = takeSample(ctx, now, deps);
       return { code: g.ok ? 0 : 1, out: `${g.ok ? 'ok' : 'stop'}${g.reasons.length ? ': ' + g.reasons.join('; ') : ''}${g.warnings.length ? '\nwarning: ' + g.warnings.join('; ') : ''}\n` };
     }
-    case 'pause': fs.writeFileSync(path.join(ctx.rt, 'pause'), now.toISOString() + '\n'); appendEvent(ctx.rt, 'decision', 'paused new launches', {}, now); return { code: 0, out: 'paused\n' };
+    case 'pause': {
+      fs.writeFileSync(PAUSE(ctx), now.toISOString() + '\n');
+      for (const j of readJobs(ctx.rt).filter((x) => x.hold === false)) writeJob(ctx.rt, { ...j, hold: true }); // a pause holds everything
+      appendEvent(ctx.rt, 'decision', 'paused new launches', {}, now);
+      return { code: 0, out: 'paused\n' };
+    }
     case 'unpause': fs.rmSync(path.join(ctx.rt, 'pause'), { force: true }); appendEvent(ctx.rt, 'decision', 'new launches allowed', {}, now); return { code: 0, out: 'unpaused\n' };
     case 'cancel': {
       const j = readJob(ctx.rt, o._[1]);
@@ -550,6 +669,42 @@ export function main(argv, deps) {
       writeJob(ctx.rt, j);
       appendEvent(ctx.rt, 'decision', `cancelled ${j.id}`, { job: j.id }, now);
       return { code: 0, out: `cancelled ${j.id}\n` };
+    }
+    case 'stop': {
+      if (o.ticket.length > 1) throw new Usage('stop [--ticket <id>]');
+      if (o.ticket.length) return { code: 0, out: JSON.stringify(stopTicket(ctx, o.ticket[0], now, deps), null, 1) + '\n' };
+      const ids = stopAll(ctx, now, deps);
+      return { code: 0, out: `paused; stopped ${ids.join(', ') || 'nothing'}\n` };
+    }
+    case 'resume': {
+      if (o._[1] || o.ticket.length > 1) throw new Usage('resume [--ticket <id>] (to put one parked job back, use unpark <id>)');
+      const ids = resumeStopped(ctx, o.ticket[0] ?? null, now, deps);
+      return { code: 0, out: `${o.ticket.length ? `resumed ${o.ticket[0]}` : 'unpaused'}; resuming ${ids.join(', ') || 'nothing'}\n` };
+    }
+    case 'clean': return { code: 0, out: JSON.stringify(cleanRun(ctx, now, deps), null, 1) + '\n' };
+    case 'kill': {
+      if (!o._[1]) throw new Usage('kill <job id>');
+      const j = readJob(ctx.rt, o._[1]);
+      if (j.state !== 'running') throw new Refused(`${j.id} is ${j.state}; only a running job can be killed`);
+      stopProcess(ctx, j, deps);
+      Object.assign(j, { state: 'cancelled', ended: now.toISOString() });
+      writeJob(ctx.rt, j);
+      appendEvent(ctx.rt, 'decision', `killed ${j.id}`, { job: j.id }, now);
+      return { code: 0, out: `killed ${j.id}\n` };
+    }
+    case 'launch': {
+      if (!o._[1]) throw new Usage('launch <job id>');
+      const j = readJob(ctx.rt, o._[1]);
+      if (!['queued', 'parked'].includes(j.state)) throw new Refused(`${j.id} is ${j.state}; only a queued or parked job can be launched`);
+      j.hold = false; // released: if it cannot start now, the runner starts it when it fits
+      writeJob(ctx.rt, j);
+      const g = takeSample(ctx, now, deps);
+      if (!g.ok) throw new Refused(`${j.id} released but not launched: capacity: ${g.reasons.join('; ')}`);
+      const running = readJobs(ctx.rt).filter((x) => x.state === 'running');
+      const account = pickAccount(j, withReserved(ctx), healthyAccounts(ctx, now), running);
+      if (account === undefined) throw new Refused(`${j.id} released but not launched: no healthy account`);
+      launch(ctx, j, account, now, deps);
+      return { code: 0, out: `launched ${j.id}\n` };
     }
     case 'unpark': {
       if (!o._[1]) throw new Usage('unpark <job id>');
