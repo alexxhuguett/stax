@@ -39,22 +39,22 @@ What `JC` prints, the batch rule and the exact commands: [levels.md](levels.md).
    [<ticket id>], nothing to stop the whole run, or one ticket id (uppercase letters,
    digits, "_" and "-", with a digit) to stop one ticket, for example: /ax:stop ACME-12`
    and stop, running nothing. Never put the typed text in a shell command; only `ID`.
-2. **Whole run: kill now.** Run `JC stop-all` at once, with no question first. It pauses
-   launches, kills every running job's process group by its recorded pid (TERM, then
-   KILL after 10 seconds), and runs one runner pass, which marks each job ended without a
-   result and queues a RESUMING job for it that waits while launches are paused. Then:
-   1. End the coordinator loop and the autopilot schedule, so no pass merges or queues
-      anything after this: `ScheduleWakeup` with `stop: true`. <!-- cc -->
+2. **Whole run: kill now.** Run `JC stop-all` at once, with no question first. Through
+   the runtime's `stop` it pauses launches and ends every running job's process group by
+   its recorded pid (TERM, then KILL after 10 seconds); each becomes `stopped`, resumable
+   from its worktree. While paused, the autopilot only alerts: it merges nothing. Then:
+   1. End this session's coordinator pass loop, so no pass queues or unpauses anything
+      after this: `ScheduleWakeup` with `stop: true`. <!-- cc -->
    2. Stop any agent this session launched itself, outside the runtime, with `TaskStop`. <!-- cc -->
    3. Keep every claim, worktree, branch and PR as it is; change no ticket state, so
       `/ax:resume` continues exactly where the kill landed.
    4. Log `CTL log --run-log LOG stopped - "stop; resumable" --item ...`, one item per
-      killed job ([levels.md](levels.md), "The note").
+      stopped job ([levels.md](levels.md), "The note").
    5. Report (step 4).
-3. **One ticket: kill its jobs now.** Run `JC stop-ticket ID` at once. It kills the
-   running jobs that name only `ID`, cancels its queued and parked jobs (RESUMING ones
-   included), and leaves every other ticket running. Then, per [levels.md](levels.md),
-   "One ticket":
+3. **One ticket: kill its jobs now.** Run `JC stop-ticket ID` at once. It ends the
+   running jobs that name only `ID` and cancels its queued, parked and stopped jobs
+   (RESUMING ones included), and leaves every other ticket running. Then, per
+   [levels.md](levels.md), "One ticket":
    1. **A shared batch** (`batch` in the output is not empty): ask the owner whether to
       kill the batch job too; only on a yes run `JC stop-ticket ID --kill-batch`. Either
       way, drop `ID` from the batch: say so in the batch PR's body, and never remove
@@ -69,7 +69,7 @@ What `JC` prints, the batch rule and the exact commands: [levels.md](levels.md).
       will be rebuilt from scratch`, keeping the remote branch's history.
    5. Log `CTL log --run-log LOG stopped ID "stop ID, final, back to ready"`.
 4. **Report**, outcome first, at most 8 lines: what was killed (job, ticket, pid),
-   anything `JC` skipped and why (a reused pid is never killed), and the next step:
+   anything in `not_stopped` and why (a reused pid is never killed), and the next step:
    after a whole-run stop, `/ax:resume` continues every job, `/ax:resume <ticket id>` <!-- cc -->
    one ticket, and `/ax:clean` abandons the run; after a ticket stop, nothing: it is <!-- cc -->
    final and the rest goes on.
@@ -78,7 +78,7 @@ What `JC` prints, the batch rule and the exact commands: [levels.md](levels.md).
 
 ```text
 /ax:stop            -> JC stop-all: paused; build-acme-14 (pid 4012) and review-31
-                       (pid 4100) killed; RESUMING jobs queued and held
+                       (pid 4100) stopped, resumable
                        loop ended; stopped - "stop; resumable" with 2 items
 /ax:stop ACME-16    -> JC stop-ticket ACME-16: build-acme-16 killed, 1 cancelled
                        set state ACME-16 approved; worktree and t/acme-16 removed;

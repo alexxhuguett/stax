@@ -139,6 +139,7 @@ continue, do not redo committed work".
   released (`hold: false`).
 - `launch <id>`: releases one queued or parked job and launches it now, even while paused,
   when the capacity gate and an account allow (else the runner launches it when it fits).
+- `cancel <id>`: a queued, parked or stopped job becomes `cancelled` (final).
 - `kill <id>`: ends one running job's process group the same way; state `cancelled`. On the
   owner's word, for a stalled or over-budget job.
 - `clean`: cancels queued, parked and stopped jobs and prints JSON `{cancelled, dirty}`, the

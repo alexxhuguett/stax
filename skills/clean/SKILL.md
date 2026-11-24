@@ -39,7 +39,7 @@ What `JC clean` prints and the ticket transitions: [reference.md](reference.md).
    paused or stopped run, and stop. `PARENT` is its `parent:`.
 3. **Cancel the jobs.** Run `JC clean`. It refuses while launches are allowed or a job
    runs (show the message and stop); otherwise it cancels every queued and parked job,
-   the RESUMING jobs of a stop included, and prints the tickets those jobs named and the
+   the stopped jobs of a `/ax:stop` included, and prints the tickets those jobs named and the
    worktrees they used, each with `dirty` (uncommitted files) true or false.
 4. **Release the tickets.** For every ticket in `tickets` and every ticket `CTL inflight
    --parent PARENT` lists, move it back to `approved` with the transitions of
@@ -65,7 +65,7 @@ What `JC clean` prints and the ticket transitions: [reference.md](reference.md).
 ```text
 /ax:clean                 -> no argument, no command
 CTL state --run-log LOG   -> run: stopped, parent: ACME-10
-JC clean                  -> cancelled build-acme-14-r1, build-acme-15; tickets ACME-14, ACME-15;
+JC clean                  -> cancelled build-acme-14, build-acme-15; tickets ACME-14, ACME-15;
                              worktrees: acme-14 (dirty), acme-15 (clean)
 set state ACME-14 approved; set state ACME-15 approved
 owner: remove acme-15 only -> git worktree remove --force .../acme-15; acme-14 kept

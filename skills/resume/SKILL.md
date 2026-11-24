@@ -55,12 +55,11 @@ the cases that need the owner.
    - `ended` or `none`: say there is no run to resume and that `/ax:build <parent>` <!-- cc -->
      starts one; stop.
 4. **Let the runtime launch again.**
-   - Whole run: `JC resume`. Launches are allowed and one runner pass starts the queued
-     jobs, the RESUMING ones a stop left first among their kind. Each RESUMING job
-     continues in its worktree from what is committed and on disk.
-   - One ticket: `JC resume --ticket ID`. With a runtime that holds jobs per ticket, only
-     that ticket's jobs go; the rest stays paused. An older runtime refuses while the
-     whole run is paused; say so and offer the whole-run resume.
+   - Whole run: `JC resume`. Each stopped job becomes a RESUMING job, launches are
+     allowed and one runner pass starts the queued jobs in priority order. Each RESUMING
+     job continues in its worktree from what is committed and on disk.
+   - One ticket: `JC resume --ticket ID`. Only that ticket's jobs are released and go;
+     the rest stays paused.
    - Then make sure the runner loop runs: `RT runner` in the background. A refusal
      ("a runner already runs") means it does; that is fine.
 5. **Tickets left paused** (by `/ax:pause`, since nobody worked on them): per

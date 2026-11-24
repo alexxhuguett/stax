@@ -4,8 +4,8 @@ For the skill evals and for a reviewer replaying them by hand; the agent does no
 this file at run time. The runtime side is covered by `tests/stop/jobctl.test.mjs` and
 the argument grammar by `tests/pause/runctl.test.mjs`.
 
-Setup: a run for parent `ACME-10` stopped with `/ax:stop`; RESUMING jobs for `ACME-14`
-(worktree with uncommitted files) and `ACME-15` (clean worktree) are queued; launches are
+Setup: a run for parent `ACME-10` stopped with `/ax:stop`; the stopped jobs of `ACME-14`
+(worktree with uncommitted files) and `ACME-15` (clean worktree) wait; launches are
 paused.
 
 ## Case 1: valid input

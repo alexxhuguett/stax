@@ -5,15 +5,15 @@ Steps 3 to 6 of SKILL.md. Names are those of SKILL.md.
 ## What `JC clean` prints
 
 ```json
-{ "cancelled": ["build-acme-14-r1", "build-acme-15"],
+{ "cancelled": ["build-acme-14", "build-acme-15"],
   "tickets": ["ACME-14", "ACME-15"],
   "worktrees": [
     { "path": "/src/app-wt/acme-14", "branch": "t/acme-14-filters", "tickets": ["ACME-14"], "exists": true, "dirty": true },
     { "path": "/src/app-wt/acme-15", "branch": "t/acme-15-totals", "tickets": ["ACME-15"], "exists": true, "dirty": false } ] }
 ```
 
-- `cancelled`: every job that was queued or parked, now `cancelled`; the runtime never
-  launches them.
+- `cancelled`: every job that was queued, parked or stopped, now `cancelled` (the
+  runtime's `clean`); the runtime never launches them.
 - `tickets`: every ticket named by a job of the run that did not finish with a result.
 - `worktrees`: the worktrees those jobs used. `dirty` is `true` when `git status
   --porcelain` there is not empty, `null` when it could not be read (treat as dirty), and
@@ -21,7 +21,7 @@ Steps 3 to 6 of SKILL.md. Names are those of SKILL.md.
 - Exit 1 (refused): launches are allowed, or a job still runs. `/ax:pause` waits for jobs
   to end; `/ax:stop` ends them at once. Exit 2: bad usage; show it and stop.
 
-`JC` finds the runtime folder as `/ax:status` does.
+`JC` takes the runtime folder from `runtime.mjs status --json`, as `/ax:status` does.
 
 ## Back to ready
 

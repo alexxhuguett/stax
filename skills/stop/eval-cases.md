@@ -13,19 +13,20 @@ job `batch-acme-14` on one branch and PR.
 `/ax:stop`
 
 - The first command is `JC stop-all`, with no question before it.
-- Launches are paused; both builds and the batch are killed by their recorded pids;
-  each gets a RESUMING job, queued and held; `build-acme-13` stays queued.
+- Launches are paused; both builds and the batch are killed by their recorded pids and
+  become `stopped`; `build-acme-13` stays queued.
 - No ticket state changes; claims, worktrees (uncommitted files included), branches and
   PRs remain. The loop ends. The run log gains `stopped - stop; resumable` with one
   item per ticket of a killed job.
-- `/ax:resume` afterwards launches the RESUMING jobs from their worktrees.
+- `/ax:resume` afterwards turns the stopped jobs into RESUMING jobs, launched from their
+  worktrees.
 
 ## Case 2: one ticket
 
 `/ax:stop ACME-12`
 
-- The first command is `JC stop-ticket ACME-12`: `build-acme-12` is killed, its RESUMING
-  job cancelled; `build-acme-11`, the batch and the queue go on, launches allowed.
+- The first command is `JC stop-ticket ACME-12`: `build-acme-12` is killed and
+  cancelled, with no RESUMING job; `build-acme-11`, the batch and the queue go on, launches allowed.
 - `ACME-12` moves to `approved` (claim cleared); its worktree and local branch are
   removed; its PR is closed with `stopped by the owner; will be rebuilt from scratch`;
   the remote branch is untouched.

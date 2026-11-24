@@ -5,8 +5,7 @@ this file at run time. The argument grammar is covered by `tests/pause/runctl.te
 the runtime side by `tests/stop/jobctl.test.mjs`.
 
 Setup: a run for parent `ACME-10` stopped with `/ax:stop`: `build-acme-14` and
-`review-31` were killed; their RESUMING jobs `build-acme-14-r1` and `review-31-r1` are
-queued; launches are paused; `ACME-13` is `paused` with no job (from an earlier pause).
+`review-31` were killed and are `stopped`; launches are paused; `ACME-13` is `paused` with no job (from an earlier pause).
 
 ## Case 1: the whole run
 
@@ -14,8 +13,9 @@ queued; launches are paused; `ACME-13` is `paused` with no job (from an earlier 
 
 - `CTL args resume` prints `args: whole run`; `JC handover --by ...` logs a `handover`
   event before anything changes.
-- `JC resume` allows launches; the runner launches the RESUMING jobs in priority order;
-  each continues in its worktree.
+- `JC resume` turns both into RESUMING jobs (`build-acme-14-r1`, `review-31-r1`) and
+  allows launches; the runner launches them in priority order; each continues in its
+  worktree.
 - `ACME-13` goes back to `in progress` with a build job queued from its branch.
 - The run log gains `resumed - resuming; queue: ...`; the loop restarts.
 
@@ -24,9 +24,8 @@ queued; launches are paused; `ACME-13` is `paused` with no job (from an earlier 
 `/ax:resume ACME-14`
 
 - `CTL args resume` prints `args: one ticket ACME-14`.
-- With a runtime that holds jobs per ticket: only `build-acme-14-r1` launches; the rest
-  stays paused. With an older runtime: `JC` refuses while the whole run is paused, and
-  the skill offers `/ax:resume` instead, changing nothing.
+- Only `build-acme-14-r1` is queued and launches; `review-31` stays `stopped` and the
+  run stays paused.
 
 ## Case 3: a takeover
 

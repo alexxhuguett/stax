@@ -1,8 +1,9 @@
 # Stop levels
 
 Steps 2 and 3 of SKILL.md. Names (`ID`, `MAIN`, `LOG`, `CTL`, `JC`) are those of SKILL.md.
-`JC` finds the runtime folder and settings file as `/ax:status` does, so it needs no
-lookup first; pass `--runtime-dir <dir>` only to point it elsewhere.
+`JC` calls the runtime's own `stop`, `stop --ticket`, `kill` and `cancel`, and takes the
+runtime folder from `runtime.mjs status --json`, so it needs no lookup first; pass
+`--runtime-dir <dir>` only to point it elsewhere.
 
 ## What `JC` prints
 
@@ -10,27 +11,26 @@ lookup first; pass `--runtime-dir <dir>` only to point it elsewhere.
 
 ```json
 { "paused": true,
-  "kills": [ { "id": "build-acme-14", "pid": 4012, "killed": "SIGTERM", "tickets": ["ACME-14"],
-               "branch": "t/acme-14-filters", "worktree": "/src/app-wt/acme-14", "pr": null },
-             { "id": "review-31", "pid": 4100, "skipped": "the pid now belongs to another program (reused); not killed", ... } ],
-  "resuming": [ { "id": "build-acme-14-r1", "state": "queued", ... } ] }
+  "stopped": [ { "id": "build-acme-14", "pid": 4012, "state": "stopped", "tickets": ["ACME-14"],
+                 "branch": "t/acme-14-filters", "worktree": "/src/app-wt/acme-14", "pr": null, ... } ],
+  "not_stopped": [ { "id": "review-31", "pid": 4100, "state": "running", ... } ] }
 ```
 
-`JC stop-ticket ID`: `kills`, `cancelled` (job ids), `batch` (jobs shared with other
+`JC stop-ticket ID`: `kills` and `cancelled` (job ids), `batch` (jobs shared with other
 tickets, left alone), and the ticket's own `worktrees`, `branches` and `prs`, plus
 `shared_prs` (batch PRs, which stay open). Exit 1 or 2: show the message and stop.
 
-- `killed` is the signal that ended it: `SIGTERM`, or `SIGKILL` after 10 seconds.
-- `skipped` names why a job was not killed: no pid file (the runner reaps it), the
-  process was already gone, or the pid now belongs to another program. A reused pid is
-  never killed, because it is someone else's process.
-- Killed jobs end without a result, so the runtime queues a RESUMING job for each (the
-  `-r<n>` ids). While launches are paused they wait; `/ax:resume` lets them run, and
-  `/ax:stop ID` or `/ax:clean` cancels them.
+- The runtime ends each job's process group with `SIGTERM`, then `SIGKILL` after 10
+  seconds, and only when the recorded pid's command line is still the agent.
+- `not_stopped` lists running jobs the stop did not signal: their process had already
+  ended (the runner reads their report) or the pid now belongs to another program. A
+  reused pid is never killed, because it is someone else's process.
+- Stopped jobs keep their worktree and branch. `/ax:resume` turns each into a RESUMING
+  job; `/ax:stop ID` or `/ax:clean` cancels them.
 
 ## The note (whole run)
 
-One `--item` per killed job: `<ticket> <branch> <commit> <what>`, where `<commit>` is the
+One `--item` per stopped job: `<ticket> <branch> <commit> <what>`, where `<commit>` is the
 branch's last commit (`git rev-parse --short <branch>` in `MAIN`, or `none`) and `<what>`
 says `killed, resumable` and, when `git status --porcelain` in its worktree is not empty,
 `uncommitted files kept in its worktree`. A job with several tickets gets one item per

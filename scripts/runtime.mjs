@@ -55,7 +55,7 @@ Commands:
                      uncommitted work (nothing is deleted)
   kill <id>          end one running job's process group (state cancelled)
   launch <id>        launch one queued or parked job now, even while paused
-  cancel <id>        cancel a queued or parked job
+  cancel <id>        cancel a queued, parked or stopped job
   unpark <id>        put a parked job back in the queue now
   account reserve|release|clear <name>
                      take an account out of the pool, give it back, or clear its health mark;
@@ -767,7 +767,7 @@ export function main(argv, deps) {
     case 'unpause': fs.rmSync(path.join(ctx.rt, 'pause'), { force: true }); appendEvent(ctx.rt, 'decision', 'new launches allowed', {}, now); return { code: 0, out: 'unpaused\n' };
     case 'cancel': {
       const j = readJob(ctx.rt, o._[1]);
-      if (!['queued', 'parked'].includes(j.state)) throw new Refused(`${j.id} is ${j.state}; only queued or parked jobs can be cancelled`);
+      if (!['queued', 'parked', 'stopped'].includes(j.state)) throw new Refused(`${j.id} is ${j.state}; only queued, parked or stopped jobs can be cancelled`);
       j.state = 'cancelled';
       writeJob(ctx.rt, j);
       appendEvent(ctx.rt, 'decision', `cancelled ${j.id}`, { job: j.id }, now);

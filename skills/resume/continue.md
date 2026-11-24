@@ -13,10 +13,11 @@ usage: /ax:resume [<ticket id>], nothing to resume the whole run, or one ticket 
 
 ## What the runtime already does
 
-A job killed by `/ax:stop`, or one that died with the laptop, ended without a result, so
-the runtime queued a RESUMING job for it: "read git status and log in the worktree,
-continue, do not redo committed work". `JC resume` only lets the runtime launch again; it
-never builds a brief itself. A job that ended normally during a pause needs nothing: its
+A job ended by `/ax:stop` is `stopped`; `JC resume` (the runtime's `resume`) turns each
+into a RESUMING job. A job that died with the laptop ended without a result, so the runtime
+already queued a RESUMING job for it. Either way the brief says "read git status and log in
+the worktree, continue, do not redo committed work"; `JC resume` never builds a brief
+itself. A job that ended normally during a pause needs nothing: its
 result counts, and the next autopilot pass takes it from there (review, fix round, merge).
 
 ## Tickets left paused
@@ -44,6 +45,6 @@ with `CTL inflight --parent PARENT` (`--tickets <tickets folder>` or `--from -`)
 | What you see | What to do |
 |---|---|
 | A worktree with uncommitted files and no job on it | Leave it; the RESUMING job (or the new build job) continues in it. Name it in the report |
-| `JC resume --ticket` refused (runtime without per-ticket holds) | Offer `/ax:resume` for the whole run; change nothing |
+| `JC resume --ticket` refused | Show the message, offer `/ax:resume` for the whole run; change nothing |
 | A ticket in the note is no longer `paused` or `in progress` (someone changed it) | Skip it and say so |
 | An account in the pool is marked unhealthy (`/ax:status agents`) | Say which; jobs for it stay parked until its login or limit clears | <!-- cc -->
