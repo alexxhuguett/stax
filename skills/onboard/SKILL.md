@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: 'Sets up stax for the current repo: the domain settings when they are missing, then the project settings (tracker with a connection test, docs and start-here note, branches, worktree files, parallel limit, budgets, workday end, deploy commands), the verify skill and a throwaway-ticket smoke test, ending with a one-page "how to work here". With "tour" it only explains how stax works. Use when the owner types /ax:onboard, asks to "onboard this project", "set up stax here", "change the stax settings", or asks for a tour of how stax works.'
+description: 'Sets up stax for the current repo: the domain settings when they are missing, then the project settings (tracker with a connection test, docs and start-here note, branches, worktree files, parallel limit, budgets, guard mode and quiet hours, deploy commands, accounts pool, machine limits, risky paths, ticket cap, rules list), the verify skill and a throwaway-ticket smoke test, ending with a one-page "how to work here". With "tour" it only explains how stax works. Use when the owner types /ax:onboard, asks to "onboard this project", "set up stax here", "change the stax settings", or asks for a tour of how stax works.'
 disable-model-invocation: true
 argument-hint: '[tour]'
 ---
@@ -49,7 +49,7 @@ run no commands, so the tour can never change a file or a tracker.
    never land in a random folder. Note which settings files exist, and make the staging
    folder ("Stage"), where every file is drafted before the owner sees it.
 2. **Say what will happen,** in at most four lines: domain setup (if `domain.yml` is
-   missing), about nine questions with recommendations, a server-side safety check, then
+   missing), about fourteen questions with recommendations, a server-side safety check, then
    the verify skill and a smoke test; nothing is written before a diff and a yes; `go`
    takes all remaining recommendations. A re-run says instead that the current values are the
    recommendations, so pressing `go` changes nothing.
@@ -63,15 +63,15 @@ run no commands, so the tour can never change a file or a tracker.
 4. **Read the repo first:** the "Read the repo" and "Read existing settings" blocks of
    [commands.md](commands.md). Note what each question can infer, so that the owner is
    asked only what the repo can't tell.
-5. **Ask the project questions** P1 to P9 of [questions.md](questions.md), one per
+5. **Ask the project questions** P1 to P14 of [questions.md](questions.md), one per
    message, waiting for each answer. P2 includes the connection test of
    [adapter.md](adapter.md): do not go on to P3 until it passes or the owner picks
    another tracker, so that no settings name a tracker that doesn't answer.
 6. **Stage and check.** Write into the staging folder every file of [files.md](files.md)
    that applies: the settings file (with the deploy list the always-stop hook reads),
    the start-here pointer in `CLAUDE.md`, a start-here note and decision log if
-   missing, the tickets folder, `.gitignore` lines, and a new adapter if P2 or P3 made
-   one. Run "Check" on every settings file and fix until it prints `ok`, so the owner
+   missing, the rules list if P14 chose a new one, the tickets folder, `.gitignore`
+   lines, and a new adapter if P2 or P3 made one. Run "Check" on every settings file and fix until it prints `ok`, so the owner
    never approves a file the hooks would reject.
 7. **Diff and ask.** Run "Diff" and show the output, then ask once: "Write these
    files? Recommended: yes." List the paths outside the repo separately. If there is no
@@ -136,7 +136,7 @@ First run, plain files, abridged:
 
 ```text
 owner  /ax:onboard
-ax     No stax settings yet. Domain first (5 questions), then 9 about this repo,
+ax     No stax settings yet. Domain first (5 questions), then 14 about this repo,
        then the verify skill and a smoke test. Nothing is written until you see a diff.
        Reply ok to take a recommendation, go to take all of them.
 ax     1 of 5 · Domain name

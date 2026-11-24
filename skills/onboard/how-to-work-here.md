@@ -23,14 +23,17 @@ line out rather than print a value you don't have.
 - Docs: start here at <start-here>; decisions in <decision log>.
 - Branches: work merges into `<integration>`; `<production>` only through `/ax:ship`.
 - Verify skill: <path>, <ready | draft: doctor failed on ...>.
-- Limits: <N> workers at once; budgets <none | per ticket ..., per day ...>; nothing new after <HH:MM zone | no workday end>.
+- Limits: <N> workers at once; budgets <none | per ticket ..., per day ...>; ticket cap <approved set + N%>.
+- Outside work hours: <alerts at any hour | quiet HH:MM-HH:MM zone, held for the digest | nothing new after HH:MM zone>.
+- Runtime: accounts <this session's only | names, reserved: names>; machine limits <defaults | the values given>; risky paths <list | none>; full local check <idle | never | always>.
+- Rules list: <path | none yet>.
 - Always asks before: <deploy commands, or "no deploy commands listed">, pushing to `<production>`.
 - Server boundary: <production protected, token scoped (checked <date>) | skipped by the owner; hooks are the only guard | not set up yet>.
 - Skill shell lines: <blocked: disableSkillShellExecution is on in the settings file named | still run, unchecked by the hooks (setting left off)>.
 - Settings: <path> (<committed | in your domain config>). Re-run `/ax:onboard` to change them.
 
 **To fix first**
-- <one line per open item: failed doctor check, failed smoke step, "stop and report" verbs in a new adapter, files left uncommitted, server boundary answered `later` (name what is missing)>
+- <one line per open item: failed doctor check, failed smoke step, no rules list or an empty one, "stop and report" verbs in a new adapter, files left uncommitted, server boundary answered `later` (name what is missing)>
 
 New to stax? `/ax:onboard tour` explains the whole system in a few minutes.
 ```
