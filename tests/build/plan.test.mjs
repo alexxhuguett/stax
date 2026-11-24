@@ -363,8 +363,11 @@ test('--batch on the command line: exit 0 or 1, and its usage rules', () => {
 test('a runtime heartbeat makes a claimed ticket running; the later of the two counts', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-plan-hb-'));
   const hb = path.join(dir, 'heartbeats.jsonl');
-  fs.writeFileSync(hb, '{"t":"2026-11-11T11:20:00.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:57:30.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:00:00.000Z","ticket":"B","job":"build-b"}\n');
+  fs.writeFileSync(hb, '{"t":"2026-11-11T11:20:00.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:57:30.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:00:00.000Z","ticket":"B","job":"build-b"}\n{"t":"2026-11-11T11:58:00.000Z","ticket":"C","job":"build-c"}\n');
+  fs.mkdirSync(path.join(dir, 'jobs'));
+  for (const [id, state] of [['build-a', 'running'], ['build-b', 'running'], ['build-c', 'cancelled']]) fs.writeFileSync(path.join(dir, 'jobs', `${id}.json`), JSON.stringify({ id, state }));
   const beats = readHeartbeats(hb);
+  assert.equal(beats.has('C'), false, 'a fresh heartbeat of a job that is no longer running does not count');
   assert.equal(beats.get('A'), '2026-11-11T11:57:30Z');
   const tickets = readJson(JSON.stringify([
     { id: 'P', title: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },

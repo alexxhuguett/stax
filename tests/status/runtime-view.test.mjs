@@ -244,3 +244,10 @@ test('where: accounts come from the same layers as the runtime, the machine file
   fs.writeFileSync(path.join(cfg, 'stax', 'machine.yml'), 'version: 1\nruntime:\n  max_jobs: 3\n');
   assert.throws(() => where(repo, { CLAUDE_CONFIG_DIR: cfg }), /machine\.yml: runtime\.max_jobs: not a machine setting/);
 });
+
+test('agents header counts running workers from the runtime jobs, not only ticket heartbeats', async () => {
+  const { opts } = world();
+  const out = await show('agents', opts);
+  assert.match(out.split('\n')[0], /^Agents at 12:00Z: 1 worker running, 0 reviews running,/);
+  assert.match(out.split('\n')[0], /, 1 in progress with no claim,/, 'C-1 has a live job; only C-3 is flagged');
+});

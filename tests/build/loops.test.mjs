@@ -23,12 +23,19 @@ function fake() {
     },
     spawnDetached: (cmd, args) => {
       const pid = next++;
-      procs.set(pid, [cmd, ...args].join(' '));
       spawned.push([cmd, ...args]);
+      if (refuse.has(args[1])) return pid; // the loop refused and exited at once
+      procs.set(pid, [cmd, ...args].join(' '));
+      // Like the real loops, each writes its own pid file once it runs.
+      const rt = args[args.indexOf('--runtime-dir') + 1];
+      fs.mkdirSync(rt, { recursive: true });
+      fs.writeFileSync(path.join(rt, `${args[1]}.pid`), `${pid}\n`);
       return pid;
     },
+    sleep: () => {},
   };
-  return { run, procs, spawned, killed, deps };
+  const refuse = new Set();
+  return { run, procs, spawned, killed, deps, refuse };
 }
 
 const capture = () => {
@@ -51,13 +58,12 @@ test('the command-line matchers accept only the two loops', () => {
 test('ensure starts both loops once; a second ensure starts nothing', () => {
   const f = fake();
   const out = ensure({ run: f.run, main: '/work/app', config: null }, f.deps);
-  assert.match(out[0], /^runner: started, pid 5000$/);
-  assert.match(out[1], /^autopilot: started, pid 5001$/);
-  // The runner writes its own pid file when it starts; simulate that.
-  fs.writeFileSync(paths(f.run).runnerPid, '5000\n');
+  assert.match(out.lines[0], /^runner: started, pid 5000$/);
+  assert.match(out.lines[1], /^autopilot: started, pid 5001$/);
+  assert.equal(out.ok, true);
   assert.deepEqual(loopState(f.run, f.deps), { runner: 5000, autopilot: 5001 });
   const again = ensure({ run: f.run, main: '/work/app', config: null }, f.deps);
-  assert.deepEqual(again, ['runner: running, pid 5000', 'autopilot: running, pid 5001']);
+  assert.deepEqual(again.lines, ['runner: running, pid 5000', 'autopilot: running, pid 5001']);
   assert.equal(f.spawned.length, 2);
   assert.ok(f.spawned[0].includes('runner') && f.spawned[0].includes(paths(f.run).rt));
   assert.deepEqual(f.spawned[1].slice(2, 6), ['autopilot', '--loop', '--runtime-dir', paths(f.run).rt]);
@@ -74,7 +80,7 @@ test('a reused pid is not a live loop: the loop is started again', () => {
   f.procs.set(78, '/bin/zsh');
   assert.deepEqual(loopState(f.run, f.deps), { runner: null, autopilot: null });
   const out = ensure({ run: f.run, main: '/work/app', config: '/work/app/.stax/config.yml' }, f.deps);
-  assert.match(out.join('\n'), /runner: started[\s\S]*autopilot: started/);
+  assert.match(out.lines.join('\n'), /runner: started[\s\S]*autopilot: started/);
   assert.ok(f.spawned.every((a) => a.includes('--config')));
 });
 
@@ -144,4 +150,17 @@ test('bad usage is one line and exit 2', () => {
     assert.equal(main(argv, { stdout: capture(), stderr: err, deps: f.deps }), 2, argv.join(' '));
     assert.equal(err.text.trim().split('\n').length, 1);
   }
+});
+
+test('ensure reports what actually runs: a loop that refused to start is not "started"', () => {
+  const f = fake();
+  f.refuse.add('runner');
+  const out = ensure({ run: f.run, main: '/work/app', config: null }, f.deps);
+  assert.match(out.lines[0], /^runner: did not start \(pid 5000 exited\); see .*runner\.log$/);
+  assert.match(out.lines[1], /^autopilot: started, pid 5001$/);
+  assert.equal(out.ok, false);
+  const err = capture();
+  f.refuse.clear();
+  assert.equal(main(['ensure', '--run', f.run, '--main', '/work/app'], { stdout: err, deps: f.deps }), 0);
+  assert.match(err.text, /runner: started, pid 5002\nautopilot: running, pid 5001/);
 });

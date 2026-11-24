@@ -147,7 +147,9 @@ export function loadContext(opts, deps) {
   }
   fs.mkdirSync(rt, { recursive: true });
   const identity = project?.identity?.github ?? domain?.identity?.github ?? deps.env.STAX_IDENTITY ?? null;
-  return { s, rt, main, integration, warnings, timezone: data.timezone ?? null, identity };
+  const b = data.budgets && typeof data.budgets === 'object' ? data.budgets : {};
+  const budgets = { per_ticket_usd: b.per_ticket_usd ?? null, per_day_usd: b.per_day_usd ?? null };
+  return { s, rt, main, integration, warnings, timezone: data.timezone ?? null, identity, budgets };
 }
 
 // ---------- accounts ----------
@@ -190,7 +192,12 @@ function reviewWorktree(ctx, id) {
   return ctx.main ? path.join(`${ctx.main}-wt`, id) : null;
 }
 
+/** The plugin's root folder (this script's parent), for briefs and the job environment. */
+export const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
 function queueJob(ctx, fields, briefText, now, deps) {
+  // A headless job may not have the variable set; its brief names the real path instead.
+  briefText = briefText.replaceAll('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT);
   const jobs = readJobs(ctx.rt);
   // A review on a branch runs in a worktree the runtime makes (verifier agents cannot).
   if (fields.kind === 'review' && fields.branch && !fields.worktree && reviewWorktree(ctx, fields.id)) {
@@ -215,6 +222,13 @@ function pidAlive(pid, deps) {
   return r.status === 0 && isAgentCommand(r.stdout);
 }
 
+/** The branch's head on origin (full SHA), or null when it cannot be read. */
+function remoteHead(ctx, branch, deps) {
+  const r = git(['ls-remote', 'origin', `refs/heads/${branch}`], ctx.main ?? deps.cwd, deps);
+  const m = r.status === 0 ? /^([0-9a-f]+)\s+refs\/heads\//m.exec(r.stdout) : null;
+  return m ? m[1] : null;
+}
+
 export function reap(ctx, now, deps) {
   const ended = [];
   for (const j of readJobs(ctx.rt)) {
@@ -228,6 +242,9 @@ export function reap(ctx, now, deps) {
     if (r.outcome === 'ok') {
       j.state = 'finished';
       if (j.kind === 'review') j.verdict = reviewVerdict(r.result);
+      // The head a fix round or catch-up left on the code host: the autopilot accepts the round
+      // only while the PR is still at that head (any other push needs a new review).
+      if ((j.kind === 'fix' || j.kind === 'catchup') && j.branch) j.left_head = remoteHead(ctx, j.branch, deps);
     } else if (r.outcome === 'empty' && !deps.exists(outFile)) {
       j.state = 'dead';
     } else {
@@ -246,6 +263,19 @@ export function reap(ctx, now, deps) {
 }
 
 function requeue(ctx, j, r, now, deps, { hold = true } = {}) {
+  // A job that keeps failing is never relaunched without end: after `max_attempts` resumes of
+  // one original job it fails for good and the owner hears once. Usage limits, expired logins
+  // and the owner's own stop are not failures of the work, so they do not count.
+  const root = j.resume_of ?? j.id;
+  if (!['auth', 'limit', 'stopped'].includes(r.outcome)) {
+    const resumes = readJobs(ctx.rt).filter((x) => x.resume_of === root).length;
+    if (resumes >= ctx.s.max_attempts) {
+      Object.assign(j, { state: 'failed' });
+      writeJob(ctx.rt, j);
+      alertOwner(ctx, `${root}: gave up after ${resumes} resumes (last: ${r.outcome}); its tickets need the coordinator`, now);
+      return null;
+    }
+  }
   let parkUntil = null;
   let parkAccount = null;
   if (r.outcome === 'auth' || r.outcome === 'limit') {
@@ -323,8 +353,9 @@ export function stopTicket(ctx, ticket, now, deps) {
     else if (!['queued', 'parked', 'stopped'].includes(j.state)) continue;
     Object.assign(j, { state: 'cancelled', ended: j.ended ?? now.toISOString() });
     writeJob(ctx.rt, j);
+    removeWorktree(ctx, j, deps); // a review's own worktree: final, so the runtime removes it
     rep.cancelled.push(j.id);
-    if (j.worktree && !rep.worktrees.includes(j.worktree)) rep.worktrees.push(j.worktree);
+    if (j.worktree && !j.own_worktree && !rep.worktrees.includes(j.worktree)) rep.worktrees.push(j.worktree);
     if (j.branch && !rep.branches.includes(j.branch)) rep.branches.push(j.branch);
     if (j.pr && !rep.prs.includes(j.pr)) rep.prs.push(j.pr);
   }
@@ -358,6 +389,7 @@ export function cleanRun(ctx, now, deps) {
     Object.assign(j, { state: 'cancelled', ended: j.ended ?? now.toISOString() });
     writeJob(ctx.rt, j);
     rep.cancelled.push(j.id);
+    if (j.own_worktree) { removeWorktree(ctx, j, deps); continue; } // a review's own, never the owner's work
     if (j.worktree && deps.exists(j.worktree) && !rep.dirty.some((d) => d.worktree === j.worktree)) {
       const st = git(['status', '--porcelain'], j.worktree, deps);
       if (st.status !== 0 || st.stdout.trim() !== '') rep.dirty.push({ job: j.id, worktree: j.worktree });
@@ -400,7 +432,7 @@ function launch(ctx, job, account, now, deps) {
   fs.mkdirSync(path.join(ctx.rt, 'out'), { recursive: true });
   fs.mkdirSync(path.join(ctx.rt, 'run'), { recursive: true });
   // STAX_RUNTIME_DIR: where the job's own record is, for the always-stop hook (its own branch and PR).
-  const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id, STAX_RUNTIME_DIR: path.resolve(ctx.rt) };
+  const env = { ...deps.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: '0', STAX_JOB: job.id, STAX_RUNTIME_DIR: path.resolve(ctx.rt), CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT };
   if (account) env.CLAUDE_CONFIG_DIR = ctx.s.accounts.find((a) => a.name === account).config_dir.replace(/^~(?=\/|$)/, os.homedir());
   const args = ['-p', '--output-format', 'json', '-n', job.id];
   if (job.agent) args.push('--agent', job.agent);
@@ -452,12 +484,55 @@ export function tick(ctx, now, deps) {
   const paused = deps.exists(PAUSE(ctx));
   const jobs = readJobs(ctx.rt);
   if (paused && !jobs.some((j) => j.hold === false && ['queued', 'parked'].includes(j.state))) return { launched: null, why: 'paused' };
+  const budget = budgetHold(ctx, jobs, now);
+  if (budget.day) return { launched: null, why: budget.day };
   const g = takeSample(ctx, now, deps);
   const lastLaunch = deps.exists(path.join(ctx.rt, 'last-launch')) ? new Date(fs.readFileSync(path.join(ctx.rt, 'last-launch'), 'utf8').trim()) : null;
-  const pick = pickNext(jobs, withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g, paused });
+  const fit = jobs.filter((j) => !(['queued', 'parked'].includes(j.state) && j.tickets.some((t) => budget.tickets.has(t))));
+  const pick = pickNext(fit, withReserved(ctx), { healthy: healthyAccounts(ctx, now), now, lastLaunch, gate: g, paused });
   if (!pick.job) return { launched: null, why: pick.why };
   if (!launch(ctx, pick.job, pick.account, now, deps)) return { launched: null, why: `${pick.job.id} could not start` };
   return { launched: pick.job.id, why: null };
+}
+
+/** The local date (YYYY-MM-DD) of `t` in the project's time zone (else the system's). */
+function localDay(t, tz) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz ?? undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+}
+
+/**
+ * Budgets from the project's `budgets.per_day_usd` and `budgets.per_ticket_usd`, enforced at
+ * launch from the cost the runtime read from each ended job's report (`cost_usd`). Over the
+ * day's cap nothing launches; over a ticket's cap that ticket's jobs wait. One alert each.
+ * Returns { day: reason or null, tickets: Set of ticket ids over their cap }.
+ */
+function budgetHold(ctx, jobs, now) {
+  const out = { day: null, tickets: new Set() };
+  const { per_day_usd: dayCap, per_ticket_usd: ticketCap } = ctx.budgets ?? {};
+  if (dayCap == null && ticketCap == null) return out;
+  const file = path.join(ctx.rt, 'budget-alerted.json');
+  const alerted = new Set(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
+  const once = (key, text) => { if (!alerted.has(key)) { alerted.add(key); alertOwner(ctx, text, now); } };
+  const costed = jobs.filter((j) => typeof j.cost_usd === 'number' && j.ended);
+  const today = localDay(now, ctx.timezone);
+  if (dayCap != null) {
+    const spent = costed.filter((j) => localDay(new Date(j.ended), ctx.timezone) === today).reduce((a, j) => a + j.cost_usd, 0);
+    if (spent >= dayCap) {
+      out.day = `daily budget reached: $${spent.toFixed(2)} of $${dayCap}`;
+      once(`day-${today}`, `${out.day}; nothing new launches today`);
+    }
+  }
+  if (ticketCap != null) {
+    const per = new Map();
+    for (const j of costed) for (const t of j.tickets) per.set(t, (per.get(t) ?? 0) + j.cost_usd);
+    for (const [t, spent] of per) {
+      if (spent < ticketCap) continue;
+      out.tickets.add(t);
+      if (jobs.some((j) => ['queued', 'parked'].includes(j.state) && j.tickets.includes(t))) once(`ticket-${t}`, `${t}: ticket budget reached ($${spent.toFixed(2)} of $${ticketCap}); its jobs wait for the owner`);
+    }
+  }
+  fs.writeFileSync(file, JSON.stringify([...alerted]) + '\n');
+  return out;
 }
 
 function reapLanes(ctx, now, deps) {
@@ -497,8 +572,9 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
       p.reviewers = reviewersFor(d.status === 0 ? d.stdout.split('\n').filter(Boolean) : [], ctx.s.frontend_paths);
     }
   }
-  const runs = JSON.parse(gh(['run', 'list', '--branch', ctx.integration, '--event', 'push', '--limit', '1', '--json', 'status,conclusion'], deps) || '[]');
+  const runs = JSON.parse(gh(['run', 'list', '--branch', ctx.integration, '--event', 'push', '--limit', '1', '--json', 'status,conclusion,databaseId,headSha'], deps) || '[]');
   const devCi = runs.length === 0 ? 'green' : runs[0].status !== 'completed' ? 'running' : runs[0].conclusion === 'success' ? 'green' : 'red';
+  const devRun = runs.length ? String(runs[0].databaseId ?? runs[0].headSha ?? 'unknown') : null;
   git(['fetch', '-q', 'origin'], deps.cwd, deps);
   const branchInfo = (pr) => {
     const contains = git(['merge-base', '--is-ancestor', `origin/${ctx.integration}`, `origin/${pr.branch}`], deps.cwd, deps).status === 0;
@@ -509,6 +585,8 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   };
   const alertedFile = path.join(ctx.rt, 'autopilot-alerted.json');
   const alerted = new Set(deps.exists(alertedFile) ? JSON.parse(fs.readFileSync(alertedFile, 'utf8')) : []);
+  // Green again: forget the red alerts, so the next red run alerts even with the same key.
+  if (devCi === 'green') for (const k of [...alerted]) if (k.startsWith('dev-red')) alerted.delete(k);
   const jobs = readJobs(ctx.rt);
   // The coordinator's files: `fix-forward` names one PR that may merge while integration CI is
   // red; `blocked.txt` lists blocked tickets, one per line.
@@ -516,10 +594,14 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
   const ff = deps.exists(ffFile) ? Number(fs.readFileSync(ffFile, 'utf8').trim().replace(/^#/, '')) : null;
   const blockedFile = path.join(ctx.rt, 'blocked.txt');
   const blocked = new Set(deps.exists(blockedFile) ? fs.readFileSync(blockedFile, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : []);
-  let actions = decide({ prs, jobs, devCi, branchInfo, identity: ctx.identity, riskyPaths: ctx.s.risky_paths, alerted, fixForward: Number.isInteger(ff) && ff > 0 ? ff : null, blocked });
-  // Paused (or stopped): alerts only; no reviews, fix rounds, catch-ups or merges.
+  let actions = decide({ prs, jobs, devCi, devRun, branchInfo, identity: ctx.identity, riskyPaths: ctx.s.risky_paths, alerted, fixForward: Number.isInteger(ff) && ff > 0 ? ff : null, blocked });
+  // Paused (or stopped): alerts only, except for the tickets the owner resumed alone
+  // (`resume --ticket` released their jobs, hold: false), whose PRs go on: review, fix, catch-up
+  // and merge. Otherwise a ticket resumed alone could never be reviewed or merged.
   const paused = deps.exists(PAUSE(ctx));
-  if (paused) actions = actions.filter((a) => a.type === 'alert');
+  const released = new Set(jobs.filter((j) => j.hold === false).flatMap((j) => j.tickets ?? []));
+  if (paused) actions = actions.filter((a) => a.type === 'alert' || (a.tickets ?? []).some((t) => released.has(t)));
+  const hold = paused ? { hold: false } : {}; // jobs queued for a released ticket launch while paused
   actions.paused = paused;
   if (dryRun) return actions;
   for (const a of actions) {
@@ -541,7 +623,7 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
       const frontend = a.reviewer === 'frontend';
       const id = freeId(all, `review-${a.pr}${frontend ? '-fe' : ''}`);
       const wt = reviewWorktree(ctx, id);
-      const fields = { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile, head: a.head ?? null, agent: frontend ? FRONTEND_VERIFIER : AGENTS.review, worktree: wt, own_worktree: Boolean(wt) };
+      const fields = { id, kind: 'review', tickets: a.tickets, pr: a.pr, branch: a.branch, profile, head: a.head ?? null, agent: frontend ? FRONTEND_VERIFIER : AGENTS.review, worktree: wt, own_worktree: Boolean(wt), ...hold };
       queueJob(ctx, fields, reviewBrief({ ...fields, reviewer: frontend ? 'frontend' : 'backend' }, pr), now, deps);
       appendEvent(ctx.rt, 'review', `queued verification of #${a.pr}`, { pr: a.pr }, now);
     } else if (a.type === 'fix') {
@@ -549,11 +631,11 @@ export function autopilot(ctx, now, deps, { dryRun = false } = {}) {
       const out = path.join(ctx.rt, 'out', `${a.review}.json`);
       const reviewPath = path.join(ctx.rt, 'out', `${a.review}.txt`);
       fs.writeFileSync(reviewPath, classifyReport(fs.readFileSync(out, 'utf8')).result);
-      queueJob(ctx, { id, kind: 'fix', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null }, fixBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, reviewPath), now, deps);
+      queueJob(ctx, { id, kind: 'fix', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null, ...hold }, fixBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, reviewPath), now, deps);
       appendEvent(ctx.rt, 'fix', `queued a fix round for #${a.pr}`, { pr: a.pr }, now);
     } else if (a.type === 'catchup') {
       const id = freeId(all, `catchup-${a.pr}`);
-      queueJob(ctx, { id, kind: 'catchup', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null }, catchupBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, ctx.integration), now, deps);
+      queueJob(ctx, { id, kind: 'catchup', tickets: a.tickets, pr: a.pr, branch: a.branch, worktree, profile, head: a.head ?? null, ...hold }, catchupBrief({ id, pr: a.pr, tickets: a.tickets, branch: a.branch, worktree }, ctx.integration), now, deps);
       appendEvent(ctx.rt, 'catchup', `queued a catch-up for #${a.pr}`, { pr: a.pr }, now);
     }
   }
@@ -575,7 +657,9 @@ export function cleanup(ctx, now, deps, { apply = false } = {}) {
   const main = wts[0]?.path;
   git(['fetch', '-q', 'origin'], deps.cwd, deps);
   const facts = (wt) => {
-    const dirty = git(['status', '--porcelain', '--untracked-files=no'], wt.path, deps).stdout.trim() !== '';
+    // Untracked files count (only gitignored ones do not): a stopped job's new files are work.
+    const st = git(['status', '--porcelain'], wt.path, deps);
+    const dirty = st.status !== 0 || st.stdout.trim() !== '';
     const headInDev = wt.head ? git(['merge-base', '--is-ancestor', wt.head, `origin/${ctx.integration}`], deps.cwd, deps).status === 0 : false;
     let prState = null;
     if (wt.branch) {
@@ -595,8 +679,8 @@ export function cleanup(ctx, now, deps, { apply = false } = {}) {
   report.kept = keep.map((k) => ({ path: k.wt.path, why: k.why }));
   for (const wt of remove) {
     if (!applyHeavy) { report.removed.push({ path: wt.path, dryRun: true }); continue; }
-    let r = git(['worktree', 'remove', wt.path], main, deps);
-    if (r.status !== 0 && /untracked|modified/.test(r.stderr)) r = git(['worktree', 'remove', '--force', wt.path], main, deps);
+    // Never forced: when git refuses, the worktree and its branch are kept and reported.
+    const r = git(['worktree', 'remove', wt.path], main, deps);
     if (r.status !== 0) { report.kept.push({ path: wt.path, why: r.stderr.trim().slice(0, 120) }); continue; }
     if (wt.branch) git(['branch', '-d', wt.branch], main, deps);
     report.removed.push({ path: wt.path });
@@ -772,6 +856,7 @@ export function main(argv, deps) {
       if (!['queued', 'parked', 'stopped'].includes(j.state)) throw new Refused(`${j.id} is ${j.state}; only queued, parked or stopped jobs can be cancelled`);
       j.state = 'cancelled';
       writeJob(ctx.rt, j);
+      removeWorktree(ctx, j, deps); // a review's own worktree goes when the review ends
       appendEvent(ctx.rt, 'decision', `cancelled ${j.id}`, { job: j.id }, now);
       return { code: 0, out: `cancelled ${j.id}\n` };
     }
@@ -794,6 +879,7 @@ export function main(argv, deps) {
       stopProcess(ctx, j, deps);
       Object.assign(j, { state: 'cancelled', ended: now.toISOString() });
       writeJob(ctx.rt, j);
+      removeWorktree(ctx, j, deps);
       appendEvent(ctx.rt, 'decision', `killed ${j.id}`, { job: j.id }, now);
       return { code: 0, out: `killed ${j.id}\n` };
     }

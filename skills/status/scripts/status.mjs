@@ -45,7 +45,7 @@ import {
 } from '../../../scripts/lib/tree.mjs';
 import { runtimeSettings, mergeSettings, machineProblems } from '../../../scripts/lib/runtime/config.mjs';
 import {
-  parseJobsJson, readRuntime, jobsOf, ownerStatus, rowLine, otherJobs, runtimeIdle, runtimeSections, showDoneRow, jobPhrase, hasLiveJob, RuntimeError,
+  parseJobsJson, readRuntime, jobsOf, ownerStatus, rowLine, otherJobs, runtimeIdle, runtimeSections, showDoneRow, jobPhrase, hasLiveJob, RuntimeError, LIVE_GRADES,
 } from './runtime-view.mjs';
 
 // The ticket tree (the "## Children" grammar, heading allow-list, ranges, whole-tree walk and
@@ -1085,8 +1085,17 @@ function viewAgents(ctx) {
   const children = [...tickets.values()].filter((t) => !isParent(t)).sort(byOrder);
   const workers = [...tickets.values()].filter((t) => liveness(t, now) !== null).sort(byOrder);
   const verifiers = children.filter((t) => t.state === 'verifying');
-  const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind).length;
-  const head = [`${k('running')} worker${k('running') === 1 ? '' : 's'} running`];
+  // With the runtime read, "running" is its live jobs (process check plus grade, the same
+  // count as the Runtime section below), and a ticket a live job works on is never flagged.
+  const liveJob = (t) => Boolean(ctx.rt) && hasLiveJob(ctx.rt.jobs, t.id);
+  const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind && !(kind !== 'running' && liveJob(t))).length;
+  const liveRt = ctx.rt ? ctx.rt.jobs.filter((j) => j.state === 'running' && LIVE_GRADES.has(j.grade)) : null;
+  const nWorkers = liveRt ? liveRt.filter((j) => j.kind !== 'review').length : k('running');
+  const head = [`${nWorkers} worker${nWorkers === 1 ? '' : 's'} running`];
+  if (liveRt) {
+    const nReviews = liveRt.length - nWorkers;
+    head.push(`${nReviews} review${nReviews === 1 ? '' : 's'} running`);
+  }
   if (k('not-running')) head.push(`${k('not-running')} claimed, not running`);
   if (k('no-claim')) head.push(`${k('no-claim')} in progress with no claim`);
   head.push(`${verifiers.length} ticket${verifiers.length === 1 ? '' : 's'} verifying`);

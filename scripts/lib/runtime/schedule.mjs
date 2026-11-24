@@ -26,9 +26,13 @@ export function mayNotify(guard, now, tz = null) {
   return guard.mode !== 'quiet' || !inQuietHours(now, guard.quiet_hours, tz);
 }
 
-/** Idle: nothing queued, running or waiting on CI. Report schedules then slow down. */
+/**
+ * Idle: nothing queued, running, stopped (waiting for /ax:resume) or waiting on CI. Report
+ * schedules then slow down, and the build's idle step may clean up; a stopped run is not idle,
+ * so cleanup never takes its worktrees.
+ */
 export function isIdle(jobs, openPrs) {
-  const active = jobs.some((j) => j.state === 'queued' || j.state === 'running' || j.state === 'parked');
+  const active = jobs.some((j) => ['queued', 'running', 'parked', 'stopped'].includes(j.state));
   return !active && openPrs === 0;
 }
 

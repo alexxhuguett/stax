@@ -15,7 +15,8 @@
 //       Starts whichever of the two loops is not running, detached from this session, with
 //       output appended to <run>/loops/runner.log and autopilot.log (--interval: seconds
 //       between autopilot passes, default 60). Prints "runner: ..." and "autopilot: ..."
-//       lines. Exit 0, or 2 on bad usage.
+//       lines saying what runs after a moment (a loop that refused is "did not start").
+//       Exit 0, 1 when a loop did not start, 2 on bad usage.
 //   node loops.mjs status --run <dir>
 //       The same two lines without starting anything. Exit 0 when both run, else 1.
 //   node loops.mjs stop-autopilot --run <dir>
@@ -83,29 +84,39 @@ function common(o) {
   return o.config ? ['--config', o.config] : [];
 }
 
-/** Starts what is missing. Returns the lines to print. */
+/**
+ * Starts what is missing, then reports what actually runs: each loop writes its own pid file
+ * once it runs and refuses when another one does, so a spawn alone proves nothing. Returns
+ * { lines, ok }; ok is false when a loop it started is not running a moment later.
+ */
 export function ensure(o, deps) {
   const p = paths(o.run);
   fs.mkdirSync(p.loops, { recursive: true });
   fs.mkdirSync(p.rt, { recursive: true });
   const s = loopState(o.run, deps);
-  const out = [];
-  if (s.runner) out.push(`runner: running, pid ${s.runner}`);
-  else {
-    const pid = deps.spawnDetached(process.execPath, [RUNTIME, 'runner', '--runtime-dir', p.rt, ...common(o)], { cwd: o.main, log: p.runnerLog });
-    out.push(`runner: started, pid ${pid}`);
-  }
-  if (s.autopilot) out.push(`autopilot: running, pid ${s.autopilot}`);
-  else {
+  const started = {};
+  if (!s.runner) started.runner = deps.spawnDetached(process.execPath, [RUNTIME, 'runner', '--runtime-dir', p.rt, ...common(o)], { cwd: o.main, log: p.runnerLog });
+  if (!s.autopilot) {
     const args = [RUNTIME, 'autopilot', '--loop', '--runtime-dir', p.rt, ...common(o), ...(o.interval ? ['--interval', String(o.interval)] : [])];
-    const pid = deps.spawnDetached(process.execPath, args, { cwd: o.main, log: p.autopilotLog });
-    // The loop writes the same pid itself when it starts; written now too, so an ensure
-    // right after this one sees it running.
-    fs.writeFileSync(p.autopilotPid, `${pid}\n`);
-    out.push(`autopilot: started, pid ${pid}`);
+    started.autopilot = deps.spawnDetached(process.execPath, args, { cwd: o.main, log: p.autopilotLog });
   }
-  return out;
+  if (Object.keys(started).length) deps.sleep(SETTLE_MS); // let them take their pid files
+  const after = loopState(o.run, deps);
+  const lines = [];
+  let ok = true;
+  for (const [what, log] of [['runner', p.runnerLog], ['autopilot', p.autopilotLog]]) {
+    if (s[what]) lines.push(`${what}: running, pid ${s[what]}`);
+    else if (after[what]) lines.push(`${what}: started, pid ${after[what]}`);
+    else {
+      ok = false;
+      lines.push(`${what}: did not start (pid ${started[what]} exited); see ${log}`);
+    }
+  }
+  return { lines, ok };
 }
+
+/** How long ensure waits for a started loop to take its pid file. */
+const SETTLE_MS = 1500;
 
 export function statusLines(run, deps) {
   const s = loopState(run, deps);
@@ -202,6 +213,7 @@ export function realDeps() {
         // already gone
       }
     },
+    sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
     spawnDetached: (cmd, args, { cwd, log }) => {
       const fd = fs.openSync(log, 'a');
       const child = spawn(cmd, args, { cwd, detached: true, stdio: ['ignore', fd, fd], env: process.env });
@@ -216,9 +228,11 @@ export function main(argv, { stdout = process.stdout, stderr = process.stderr, d
   try {
     o = parse(argv);
     switch (o.cmd) {
-      case 'ensure':
-        stdout.write(`${ensure(o, deps).join('\n')}\n`);
-        return 0;
+      case 'ensure': {
+        const r = ensure(o, deps);
+        stdout.write(`${r.lines.join('\n')}\n`);
+        return r.ok ? 0 : 1;
+      }
       case 'status': {
         const s = statusLines(o.run, deps);
         stdout.write(`${s.lines.join('\n')}\n`);

@@ -164,12 +164,28 @@ export function maxJobsFromConfig(file) {
 
 /**
  * The runtime's heartbeats.jsonl: Map of ticket id to its latest line's time, as a UTC
- * timestamp (YYYY-MM-DDTHH:MM:SSZ). A missing file is no heartbeats; a malformed line
- * fails loudly, so a broken file never reads as "nothing runs".
+ * timestamp (YYYY-MM-DDTHH:MM:SSZ). Only lines of a job whose record (`jobs/<job>.json` next
+ * to the file) is still `running` count, so a cancelled or stopped job's last heartbeat never
+ * makes its ticket look worked on. A missing file is no heartbeats; a malformed line fails
+ * loudly, so a broken file never reads as "nothing runs".
  */
 export function readHeartbeats(file) {
   const out = new Map();
   if (!fs.existsSync(file)) return out;
+  const states = new Map();
+  const running = (job) => {
+    if (typeof job !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(job)) return false;
+    if (!states.has(job)) {
+      let st = null;
+      try {
+        st = JSON.parse(fs.readFileSync(path.join(path.dirname(file), 'jobs', `${job}.json`), 'utf8')).state ?? null;
+      } catch {
+        st = null; // no record: not a job that runs now
+      }
+      states.set(job, st);
+    }
+    return states.get(job) === 'running';
+  };
   fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
     if (line.trim() === '') return;
     let h;
@@ -180,6 +196,7 @@ export function readHeartbeats(file) {
     }
     const ms = typeof h?.t === 'string' ? Date.parse(h.t) : NaN;
     if (typeof h?.ticket !== 'string' || Number.isNaN(ms)) throw new InputError(`${file}:${i + 1}: expected {"t", "ticket", "job"}`);
+    if (!running(h.job)) return;
     if (!out.has(h.ticket) || out.get(h.ticket) < ms) out.set(h.ticket, ms);
   });
   return new Map([...out].map(([k, ms]) => [k, new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')]));

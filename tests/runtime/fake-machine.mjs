@@ -39,7 +39,7 @@ export function fakeMachine({ prs = [], devRun = [{ status: 'completed', conclus
       if (cmd === 'ps') return alive.has(Number(args[1])) ? { status: 0, stdout: 'claude -p --output-format json', stderr: '' } : { status: 1, stdout: '', stderr: '' };
       if (cmd === 'kill') return { status: alive.has(Number(args[1])) ? 0 : 1, stdout: '', stderr: '' };
       if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(state.prs), stderr: '' };
-      if (cmd === 'gh' && args[0] === 'run') return { status: 0, stdout: JSON.stringify(devRun), stderr: '' };
+      if (cmd === 'gh' && args[0] === 'run') return { status: 0, stdout: JSON.stringify(state.devRun ?? devRun), stderr: '' };
       if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'merge') return { status: 0, stdout: '', stderr: '' };
       if (cmd === 'git') {
         const key = args.join(' ');

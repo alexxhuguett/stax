@@ -5,6 +5,7 @@
 export const DEFAULTS = Object.freeze({
   max_jobs: 4,
   max_reviews: 2,
+  max_attempts: 3,
   profiles: { cpu: 3, memory: 2, light: 99 },
   launch_gap_s: 60,
   lane_lease_s: 2400,
@@ -65,6 +66,7 @@ function check(v, rule, where, problems) {
 const SCHEMA = obj({
   max_jobs: posInt,
   max_reviews: posInt,
+  max_attempts: posInt,
   profiles: obj({ cpu: nonNegInt, memory: nonNegInt, light: nonNegInt }),
   launch_gap_s: nonNegInt,
   lane_lease_s: posInt,

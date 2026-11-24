@@ -46,6 +46,7 @@ const okEnded = (j) => j.state === 'finished' && j.outcome === 'ok' && j.ended;
  *   reviewers: from reviewersFor (default backend only)
  * @param {object[]} input.jobs runtime job records (reviews carry `verdict`)
  * @param {'green'|'red'|'running'} input.devCi the integration branch's latest CI
+ * @param {string|null} [input.devRun] that run's id (or head commit), for the red alert's key
  * @param {(pr: object) => {containsDev: boolean, mine: string[], theirs: string[]}} input.branchInfo
  * @param {string} input.identity the build's own code-host login
  * @param {string[]} input.riskyPaths
@@ -54,12 +55,14 @@ const okEnded = (j) => j.state === 'finished' && j.outcome === 'ok' && j.ended;
  * @param {Set<string>} [input.blocked] tickets the coordinator marked blocked
  * @returns {object[]} actions: {type: 'review'|'fix'|'catchup'|'merge'|'alert', ...}
  */
-export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, alerted, fixForward = null, blocked = new Set() }) {
+export function decide({ prs, jobs, devCi, devRun = null, branchInfo, identity, riskyPaths, alerted, fixForward = null, blocked = new Set() }) {
   const actions = [];
   const alert = (key, text) => {
     if (!alerted.has(key)) actions.push({ type: 'alert', key, text });
   };
-  if (devCi === 'red') alert(`dev-red`, 'integration CI is red: no merges until it is green; revert or fix forward');
+  // Keyed on the failing run, so a later red run alerts again (the caller also forgets these
+  // keys once integration CI is green).
+  if (devCi === 'red') alert(`dev-red-${devRun ?? 'unknown'}`, 'integration CI is red: no merges until it is green; revert or fix forward');
   let merged = false;
   for (const pr of [...prs].sort((a, b) => a.number - b.number)) {
     if (pr.isDraft || pr.author !== identity || /^revert/i.test(pr.title)) continue;
@@ -86,25 +89,33 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
       alert(`no-verdict-${pr.number}-${latest.head ?? pr.head}`, `review of #${pr.number} gave no verdict`);
       continue;
     }
+    // A review holds only for the head it reviewed, or for the head a fix round or catch-up of
+    // this PR left when it ended ok after the review (`left_head`, read by the reaper). Any
+    // other head change is an unreviewed push: review it again. A fix round once counted
+    // because some other job had moved the head after it pushed nothing.
+    const after = (kinds) => mine.filter((j) => kinds.includes(j.kind) && j.pr === pr.number && okEnded(j) && j.ended > latest.ended);
+    const leftHere = (kinds) => Boolean(pr.head) && after(kinds).some((j) => j.left_head && j.left_head === pr.head);
+    const headKnownMoved = Boolean(latest.head && pr.head && latest.head !== pr.head);
     if (latest.verdict === 'fix') {
-      // Only a fix job for this PR that ended ok after the review AND moved the PR head counts.
-      // A resumed builder once counted as the fix round, an API-error report once counted as a
-      // finished one, and a fix round that pushed nothing let the rejected head merge.
       const reviewed = latest.head ?? null;
-      const fixes = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && j.created > latest.ended);
-      const okFixes = fixes.filter(okEnded);
-      const moved = Boolean(reviewed && pr.head && pr.head !== reviewed);
-      if (!(okFixes.length && moved)) {
+      // Accepted: a fix round after the review moved the head, and the current head is one a
+      // fix round or catch-up left.
+      const moved = after(['fix']).some((j) => j.left_head && j.left_head !== reviewed);
+      const accepted = moved && leftHere(['fix', 'catchup']);
+      if (!accepted) {
+        const fixes = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && j.created > latest.ended);
         if (fixes.some((j) => ACTIVE.has(j.state))) continue; // fix round under way
         // A fix round on a branch where another job still works would collide with it.
         if (mine.some((j) => ACTIVE.has(j.state))) continue;
+        if (headKnownMoved) { review(reviewerOf(latest)); continue; } // moved by something else
         // At most two fix rounds per PR (W7); a resume is part of its round, a cancelled one is not.
         const rounds = mine.filter((j) => j.kind === 'fix' && j.pr === pr.number && !j.resume_of && j.state !== 'cancelled');
         if (rounds.length >= 2) {
           alert(`fix-cap-${pr.number}`, `PR #${pr.number}: two fix rounds and the review still says fix first (head ${pr.head ?? 'unknown'}); no merge, waiting for the coordinator`);
           continue;
         }
-        if (okFixes.length === 1) alert(`fix-nopush-${pr.number}-${reviewed}`, `PR #${pr.number}: the fix round ended without moving the reviewed head ${reviewed ?? '(unknown)'}; one more fix round, no merge`);
+        const okFixes = fixes.filter(okEnded);
+        if (okFixes.length >= 1) alert(`fix-nopush-${pr.number}-${reviewed}`, `PR #${pr.number}: the fix round ended without moving the reviewed head ${reviewed ?? '(unknown)'}; one more fix round, no merge`);
         actions.push({ type: 'fix', pr: pr.number, branch: pr.branch, tickets: pr.tickets, review: latest.id, head: reviewed ?? pr.head ?? null });
         continue;
       }
@@ -113,10 +124,9 @@ export function decide({ prs, jobs, devCi, branchInfo, identity, riskyPaths, ale
     const devOk = devCi === 'green' || (devCi === 'red' && fixForward === pr.number);
     const missing = needed.find((k) => !finished.some((r) => reviewerOf(r) === k && r.verdict));
     if (missing) { review(missing); continue; }
-    // A merge verdict holds for the head it reviewed. A head that moved since, with no fix round
-    // or catch-up of this PR ending ok after that review, is an unreviewed push: review it again.
-    if (latest.verdict === 'merge' && latest.head && pr.head && latest.head !== pr.head
-      && !mine.some((j) => (j.kind === 'fix' || j.kind === 'catchup') && okEnded(j) && j.ended > latest.ended)) {
+    // A merge verdict holds for the head it reviewed, or one a fix round or catch-up left after it.
+    if (latest.verdict === 'merge' && headKnownMoved && !leftHere(['fix', 'catchup'])) {
+      if (mine.some((j) => ACTIVE.has(j.state))) continue; // let the job on the branch finish first
       review(reviewerOf(latest));
       continue;
     }

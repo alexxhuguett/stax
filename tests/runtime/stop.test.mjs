@@ -126,10 +126,10 @@ test('clean: cancels queued, parked and stopped jobs, lists dirty worktrees, rem
   assert.ok(readJobs(m.rt).every((j) => j.state === 'cancelled'));
 });
 
-test('stopped jobs never pin a worktree and are not active for the autopilot', () => {
+test('stopped jobs pin their worktree (resume continues there) and are not active for the autopilot', () => {
   const stopped = { id: 'build-a', kind: 'build', pr: 31, branch: 't/a', worktree: '/w/a', state: 'stopped', outcome: null, created: T('10:00'), ended: T('10:05'), verdict: null, resume_of: null, head: null };
   const { remove } = worktreeCandidates([{ path: '/w/a', branch: 't/a', protected: false }], [stopped], () => ({ prState: 'MERGED', headInDev: true, dirty: false, unpushed: false, inUse: false }));
-  assert.equal(remove.length, 1);
+  assert.equal(remove.length, 0);
   const pr = { number: 31, title: 'ACME-7', branch: 't/a', isDraft: false, author: 'builder', mergeable: 'MERGEABLE', ci: 'green', head: 'abc', tickets: ['ACME-7'] };
   const acts = decide({ prs: [pr], jobs: [stopped], devCi: 'green', branchInfo: () => ({ containsDev: true }), identity: 'builder', riskyPaths: [], alerted: new Set() });
   assert.deepEqual(acts.map((a) => a.type), ['review']);

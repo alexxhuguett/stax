@@ -55,9 +55,9 @@ test('the runner single-instance check also reads the command line', () => {
 test('fix forward: the named PR may merge while integration CI is red; others may not', () => {
   const jobs = [job('review-31', 'review', { verdict: 'merge', head: 'abc' }), job('review-32', 'review', { pr: 32, branch: 't/b', verdict: 'merge', head: 'b' })];
   const prs = [pr(), pr({ number: 32, branch: 't/b', head: 'b' })];
-  const a = run(prs, jobs, { devCi: 'red', fixForward: 32, alerted: new Set(['dev-red']) });
+  const a = run(prs, jobs, { devCi: 'red', fixForward: 32, alerted: new Set(['dev-red-unknown']) });
   assert.deepEqual(a.map((x) => [x.type, x.pr]), [['merge', 32]]);
-  assert.deepEqual(run(prs, jobs, { devCi: 'red', alerted: new Set(['dev-red']) }), []);
+  assert.deepEqual(run(prs, jobs, { devCi: 'red', alerted: new Set(['dev-red-unknown']) }), []);
 });
 
 test('fix forward through the CLI: the file names the PR and is removed after the merge', () => {
@@ -117,8 +117,8 @@ test('a merge verdict holds for its head: a later push is reviewed again; the me
   // A push after the review, with no fix round or catch-up behind it: review the new head.
   const moved = run([pr({ head: 'def' })], [merged]);
   assert.deepEqual(moved.map((a) => [a.type, a.head]), [['review', 'def']]);
-  // A catch-up that ended ok after the review moved the head on purpose: merge the new head.
-  const caught = run([pr({ head: 'def' })], [merged, job('catchup-31', 'catchup', { head: 'abc', created: T('10:30'), ended: T('10:40') })]);
+  // A catch-up that ended ok after the review moved the head on purpose: merge the head it left.
+  const caught = run([pr({ head: 'def' })], [merged, job('catchup-31', 'catchup', { head: 'abc', left_head: 'def', created: T('10:30'), ended: T('10:40') })]);
   assert.deepEqual(caught.map((a) => [a.type, a.head]), [['merge', 'def']]);
 });
 

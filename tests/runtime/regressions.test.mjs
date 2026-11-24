@@ -82,7 +82,7 @@ test('A4/2: a fix round that pushed nothing does not let the rejected head merge
 test('2: a fix round that ended ok and moved the head lets the PR merge', () => {
   const jobs = [
     job('review-31', 'review', { verdict: 'fix', head: 'abc' }),
-    job('fix-31', 'fix', { head: 'abc', created: T('10:21'), ended: T('10:40') }),
+    job('fix-31', 'fix', { head: 'abc', left_head: 'def', created: T('10:21'), ended: T('10:40') }),
   ];
   assert.deepEqual(types(run([pr({ head: 'def' })], jobs)), ['merge']);
 });
@@ -199,6 +199,7 @@ test('A5/5: a parked-then-resumed catch-up does not block the next catch-up or i
   assert.equal(orig.outcome, 'limit');
   // the resume runs and finishes; the branch moved on and still conflicts with new work
   m.cli('tick', '--now', T('11:15'));
+  m.gitResults['ls-remote'] = { status: 0, stdout: 'def\trefs/heads/t/acme-7-x\n', stderr: '' }; // the head it left
   m.finish('catchup-31-r1', { result: 'merged dev in, pushed', is_error: false });
   m.cli('tick', '--now', T('11:30'));
   m.state.prs = [{ ...ghPr, headRefOid: 'def' }];
@@ -288,7 +289,7 @@ test('catch-up: at most two per PR head, then one alert', () => {
   jobs.push(job('catchup-31', 'catchup', { head: 'abc', created: T('10:30'), ended: T('10:40') }));
   jobs.push(job('catchup-31-r1', 'catchup', { head: 'abc', resume_of: 'catchup-31', created: T('10:40'), ended: T('10:50') }));
   assert.deepEqual(types(run([pr()], jobs, { branchInfo: overlap })), ['catchup']); // a resume is the same round
-  jobs.push(job('catchup-31-2', 'catchup', { head: 'abc', created: T('11:00'), ended: T('11:10') }));
+  jobs.push(job('catchup-31-2', 'catchup', { head: 'abc', left_head: 'def', created: T('11:00'), ended: T('11:10') }));
   const a = run([pr()], jobs, { branchInfo: overlap });
   assert.deepEqual(types(a), ['alert']);
   assert.deepEqual(run([pr()], jobs, { branchInfo: overlap, alerted: new Set([a[0].key]) }), []);

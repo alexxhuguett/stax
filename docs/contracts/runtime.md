@@ -70,6 +70,7 @@ on it. Lines are only appended; cleanup may truncate the file.
 | `cost_usd`, `turns`, `duration_ms` | from the report, or `null` |
 | `outcome` | `ok`, `auth`, `limit`, `network`, `error`, `empty`, or `null` |
 | `verdict` | a finished review's `merge` or `fix`, else `null` |
+| `left_head` | a `fix` or `catchup` job that ended ok: its branch's head on origin when the reaper saw it end (`git ls-remote`), else `null` |
 
 **Priority** when several jobs fit: `fix` > `catchup` > `review` > `build`/`batch`/`audit` >
 `prototype`/`research`/`ship`; then oldest first. Open PRs finish before new work starts.
@@ -98,6 +99,10 @@ error. Anything else is not a finished job (not a finished fix round, review or 
 - `network`, `error`, `empty`: a `RESUMING` job is queued for the same worktree.
 - A process that ended with no report is `dead`; it gets a `RESUMING` job too. Dead jobs never
   pin a worktree.
+- **At most `runtime.max_attempts` resumes per original job** (default 3; usage limits, expired
+  logins and the owner's stop do not count): after that the job ends `failed`, the owner is
+  alerted once ("gave up after N resumes"), and no new job is queued, so a job that keeps
+  failing is never relaunched without end.
 
 A `RESUMING` brief points at the original brief and the worktree: "read git status and log,
 continue, do not redo committed work".
@@ -113,15 +118,23 @@ continue, do not redo committed work".
 - The launch is a headless session (`claude -p`) with the brief on stdin, the account's config
   directory, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (so waiting on a lane is never cut off),
   `STAX_JOB=<id>` and `STAX_RUNTIME_DIR=<absolute runtime folder>` (so the job's hooks can
-  read its record), JSON output to `out/<id>.json`, in its own process group (so a stop kills
+  read its record), `CLAUDE_PLUGIN_ROOT=<the plugin's folder>`, JSON output to `out/<id>.json`, in its own process group (so a stop kills
   the whole tree), and **the job's agent definition** (`--agent <agent>`). By kind: `review` ->
   `ax:backend-verifier` or `ax:frontend-verifier` (the autopilot chooses), `research` ->
   `ax:researcher`, `prototype` -> `ax:prototyper`, `build`/`batch`/`fix`/`catchup` ->
   `ax:worker`; other kinds none. `queue --agent <name>` (or `none`) overrides.
 - **Review worktrees:** verifier agents cannot run `git worktree add`, so a review on a branch
   gets `<main checkout>-wt/<job id>`, made by the runtime (`git worktree add --detach <dir>
-  origin/<branch>`) just before launch and removed (`git worktree remove --force`) when the job
-  ends. If it cannot be made the job fails and the owner is alerted; it never runs elsewhere.
+  origin/<branch>`) just before launch and removed (`git worktree remove --force`) whenever the
+  job reaches a final state: it ends, or it is cancelled, killed, or cancelled by `stop --ticket`
+  or `clean`. If it cannot be made the job fails and the owner is alerted; it never runs
+  elsewhere.
+- **Briefs name the plugin root:** a brief's `${CLAUDE_PLUGIN_ROOT}` is replaced by the
+  plugin's absolute folder when it is queued, so a headless job never meets an unset variable.
+- **Budgets** (the project's `budgets.per_day_usd` and `budgets.per_ticket_usd`, config.md)
+  are enforced at launch from the `cost_usd` of ended jobs: when today's total (in the
+  project's `timezone`) reaches the day cap, nothing new launches until tomorrow; when a
+  ticket's total reaches its cap, that ticket's queued and parked jobs wait. One alert each.
 
 ## Pause, stop, resume, clean (decision 2026-11-24, "Pause, stop, resume and clean")
 - `pause` / `unpause`: the `pause` file; while it exists the runner launches only released jobs
@@ -146,7 +159,7 @@ continue, do not redo committed work".
 - `clean`: cancels queued, parked and stopped jobs and prints JSON `{cancelled, dirty}`, the
   worktrees of those jobs with uncommitted changes (`git status --porcelain`, untracked
   included). It deletes nothing; the skill removes worktrees after the owner confirms.
-- `stopped` jobs never pin a worktree in cleanup and are not active for the autopilot.
+- `stopped` jobs pin their worktree in cleanup and are not active for the autopilot.
 
 ## Capacity gate
 - Gates on **current pressure**, never on the swap level: free pages, compressor growth and the
@@ -208,7 +221,9 @@ pool account may use it. `unpark <id>` puts one parked job back in the queue.
 per interval), one instance per run folder: `autopilot.pid`, which counts only while that pid's
 command line is this script's autopilot loop (the runner's `runner.pid` works the same way).
 **While the pause file exists the autopilot only alerts**: no reviews, fix rounds, catch-ups
-or merges.
+or merges, except for PRs naming a ticket the owner resumed alone (`resume --ticket`, whose
+jobs are released, `hold: false`): those go on as usual, and the jobs queued for them are
+released too, so a ticket resumed alone can still be reviewed and merged.
 
 A PR's tickets: a first body line `Tickets: A, B` (batches write it) is the list; else the ids
 in the title and first body line; else the first id in the branch name. Ids match
@@ -230,7 +245,9 @@ Each pass, for each open PR into the integration branch by the build's identity:
    ok with no verdict: alert once ("review of #N gave no verdict"); no new review for that head
    (a new head may be reviewed).
 4. Latest review says "fix first": a fix round counts only if a `fix` job for this PR ended
-   **ok** after the review **and** the PR head now differs from the reviewed head. Until then
+   **ok** after the review and left a head other than the reviewed one, **and** the PR is now
+   at a head a fix round or catch-up of this PR left (`left_head`). A head moved by anything
+   else (another job, a push by hand) is reviewed again, never merged on the old review. Until then
    queue a `fix` job (recording the reviewed head), unless any job on the same branch is
    queued, running or parked (wait for it). Only jobs of kind `fix` for this PR count; a resumed
    builder never does. A fix round that ended ok with the head unchanged: alert once, no merge,
@@ -241,8 +258,8 @@ Each pass, for each open PR into the integration branch by the build's identity:
    the branch is queued, running or parked, PR CI green,
    integration CI green and finished, and the branch **contains the integration branch or
    shares no files with what is new there**, unless either side touches `runtime.risky_paths`
-   (then it must contain it). A merge verdict holds for the head it reviewed: when the head
-   moved since and no fix round or catch-up of the PR ended ok after that review, the PR is
+   (then it must contain it). A merge verdict holds for the head it reviewed, or a head a fix
+   round or catch-up of the PR left after that review (`left_head`); any other head is
    reviewed again. The merge is the code host's merge commit with `--match-head-commit` set
    to the head this pass checked, so a push in between makes it fail (an alert), never merge
    unchecked code. At most one merge per pass.
@@ -250,7 +267,8 @@ Each pass, for each open PR into the integration branch by the build's identity:
    branch in, never rebase; targeted tests; push), recording the PR head. At most two catch-ups
    per PR head (a resume is part of the same one); then alert once and wait for the
    coordinator.
-7. Integration CI red: no merges; alert. The coordinator decides revert or fix forward
+7. Integration CI red: no merges; alert once per failing run (keyed on its run id), and again
+   for a later red run once integration CI was green in between. The coordinator decides revert or fix forward
    (decisions 2026-11-24). **Fix forward:** the coordinator writes the PR number into
    `<runtime>/fix-forward`; that one PR may merge while integration CI is red (all its other
    rules still apply), and the file is removed after the merge.
@@ -264,8 +282,13 @@ all of them).
 
 ## Cleanup
 When no job runs: remove worktrees whose PR is merged or closed (or whose head is in the
-integration branch) and that no live job uses, with no tracked changes and nothing unpushed;
-delete their local branches with `-d` only; run each `runtime.cleanup.commands` entry (for
+integration branch) and that no live job uses, with no changes (tracked or untracked; only
+gitignored files are ignored) and nothing unpushed. Queued, running, parked and **stopped**
+jobs pin their worktree, and so does a superseded job nothing has resumed yet: `/ax:resume`
+continues there, uncommitted files included. A worktree git refuses to remove is kept and
+reported, never removed with `--force`; only a removed worktree's local branch is deleted,
+with `-d` only. The runtime is not idle (`status` says `(idle)`) while a stopped job exists,
+so the build's idle cleanup never runs on a stopped run; run each `runtime.cleanup.commands` entry (for
 example a build-cache clean) when the cache path is over its size; delete job outputs older
 than `runtime.cleanup.keep_days`. Report the space actually returned, not the size on paper.
 
@@ -323,6 +346,7 @@ tests). The run folder defaults to `<config dir>/stax/runs/<project>/`.
 |---|---|
 | `max_jobs` | builders and other non-review jobs at once (`4`) |
 | `max_reviews` | review jobs at once (`2`) |
+| `max_attempts` | RESUMING jobs per original job before it fails for good (`3`) |
 | `profiles.cpu`, `.memory`, `.light` | caps per profile (`3`, `2`, `99`) |
 | `launch_gap_s` | seconds between launches (`60`) |
 | `lane_lease_s` | lane lease before it expires (`2400`) |

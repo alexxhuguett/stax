@@ -198,7 +198,7 @@ test('cleanup: merged worktrees go; live jobs, dirty, unpushed and open ones sta
   const facts = (wt) => ({ '/w/a': { prState: 'MERGED' }, '/w/c': { prState: 'OPEN' }, '/w/d': { prState: 'MERGED', dirty: true }, '/w/e': { prState: 'CLOSED' } })[wt.path] ?? { prState: null };
   const r = worktreeCandidates(wts, jobs, (wt) => ({ headInDev: false, dirty: false, unpushed: false, inUse: false, ...facts(wt) }));
   assert.deepEqual(r.remove.map((w) => w.path), ['/w/a', '/w/e']);
-  assert.deepEqual(Object.fromEntries(r.keep.map((k) => [k.wt.path, k.why])), { '/w/main': 'protected', '/w/b': 'job build-b (running)', '/w/c': 'PR OPEN', '/w/d': 'tracked changes' });
+  assert.deepEqual(Object.fromEntries(r.keep.map((k) => [k.wt.path, k.why])), { '/w/main': 'protected', '/w/b': 'job build-b (running)', '/w/c': 'PR OPEN', '/w/d': 'uncommitted or untracked files' });
   const parsed = parseWorktreeList('worktree /w/main\nHEAD abc\nbranch refs/heads/dev\n\nworktree /w/x\nHEAD def\ndetached\n');
   assert.deepEqual(parsed.map((w) => [w.path, w.branch, w.detached]), [['/w/main', 'dev', false], ['/w/x', null, true]]);
   assert.deepEqual(staleOutputs([{ id: 'x', state: 'finished', ended: '2026-10-01T00:00:00Z' }, { id: 'y', state: 'finished', ended: '2026-11-23T00:00:00Z' }], 30, now).map((x) => x.id), ['x']);

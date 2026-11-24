@@ -66,7 +66,7 @@ test('bug 4: an API-error fix round does not count as finished', () => {
 });
 
 test('a fix round that ended ok and moved the head lets the PR merge', () => {
-  const jobs = [job('review-1', 'review', { verdict: 'fix', head: 'h0' }), job('fix-1', 'fix', { head: 'h0', created: '2026-11-20T10:20:00Z', ended: '2026-11-20T10:30:00Z' })];
+  const jobs = [job('review-1', 'review', { verdict: 'fix', head: 'h0' }), job('fix-1', 'fix', { head: 'h0', left_head: 'h1', created: '2026-11-20T10:20:00Z', ended: '2026-11-20T10:30:00Z' })];
   assert.deepEqual(run([pr(1)], jobs).map((x) => x.type), ['merge']);
 });
 
@@ -87,7 +87,8 @@ test('dev red: alert once and no merges', () => {
   const jobs = [job('review-1', 'review', { verdict: 'merge' })];
   const a = run([pr(1)], jobs, { devCi: 'red' });
   assert.deepEqual(a.map((x) => x.type), ['alert']);
-  assert.deepEqual(run([pr(1)], jobs, { devCi: 'red', alerted: new Set(['dev-red']) }), []);
+  assert.deepEqual(run([pr(1)], jobs, { devCi: 'red', devRun: '77', alerted: new Set(['dev-red-77']) }), []);
+  assert.deepEqual(run([pr(1)], jobs, { devCi: 'red', devRun: '78', alerted: new Set(['dev-red-77']) }).map((x) => x.type), ['alert'], 'a new red run alerts again');
 });
 
 test('PR CI red alerts and skips', () => {

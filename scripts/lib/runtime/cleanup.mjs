@@ -1,6 +1,8 @@
 // Cleanup (runtime.md, "Cleanup"; decision 2026-11-24). A worktree is freed when its PR is
 // merged or closed and no live job uses it; old briefs that mention it do not pin it, and dead
-// jobs never do. In the field run dead and finished briefs pinned about 20 worktrees.
+// jobs never do. In the field run dead and finished briefs pinned about 20 worktrees. A
+// stopped job, and a superseded one nothing resumed yet, are live work: /ax:resume continues
+// them from that worktree, uncommitted files included.
 
 /**
  * Which worktrees may be removed.
@@ -12,14 +14,16 @@
 export function worktreeCandidates(worktrees, jobs, facts) {
   const remove = [];
   const keep = [];
-  const live = jobs.filter((j) => j.state === 'running' || j.state === 'queued' || j.state === 'parked');
+  const resumed = new Set(jobs.map((j) => j.resume_of).filter(Boolean));
+  const live = jobs.filter((j) => ['running', 'queued', 'parked', 'stopped'].includes(j.state)
+    || (j.state === 'superseded' && !resumed.has(j.resume_of ?? j.id) && !resumed.has(j.id)));
   for (const wt of worktrees) {
     if (wt.protected) { keep.push({ wt, why: 'protected' }); continue; }
     const user = live.find((j) => (j.worktree && samePath(j.worktree, wt.path)) || (j.branch && j.branch === wt.branch));
     if (user) { keep.push({ wt, why: `job ${user.id} (${user.state})` }); continue; }
     const f = facts(wt);
     if (f.inUse) { keep.push({ wt, why: 'a process uses it' }); continue; }
-    if (f.dirty) { keep.push({ wt, why: 'tracked changes' }); continue; }
+    if (f.dirty) { keep.push({ wt, why: 'uncommitted or untracked files' }); continue; }
     if (f.unpushed) { keep.push({ wt, why: 'unpushed commits' }); continue; }
     if (!(f.headInDev || f.prState === 'MERGED' || f.prState === 'CLOSED')) { keep.push({ wt, why: `PR ${f.prState ?? 'none'}` }); continue; }
     remove.push(wt);

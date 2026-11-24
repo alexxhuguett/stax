@@ -96,7 +96,8 @@ guard mode, idle, digest).
    `BUDGET report --config SETTINGS`, then `SLOTS`: slots come only from it, never memory.
 2. **Loops alive.** First pass after a pause (the file `RUN/runtime/pause` exists): `RTM
    unpause`. `LOOPS status` exits 1: `LOOPS ensure --main MAIN` and log `signal - <loop>
-   was down; restarted`, so a dead loop never silently stops launching or merging.
+   was down; restarted` (exit 1 there: read the log it names and tell the owner), so a
+   dead loop never silently stops launching or merging.
 3. **Inbox.** `LOOPS inbox`: handle each alert per [exceptions.md](exceptions.md), then
    `LOOPS inbox --ack <last n>`. Its last line says whether owner messages go out now or
    wait ([stops.md](stops.md), guard mode).
