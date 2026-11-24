@@ -8,6 +8,8 @@
 // Usage:
 //   node check-settings.mjs domain  <file>
 //   node check-settings.mjs project <file>
+//   node check-settings.mjs machine <file>   (<config dir>/stax/machine.yml: only
+//       version and runtime.capacity, .accounts, .reserved, .slots; runtime.md, "Settings")
 //
 // Exit 0 and "ok <file>" when the file is valid. Exit 1 with one line per problem on
 // stderr ("<file>: <key>: <problem>") when it is not. Exit 2 on bad usage.
@@ -15,7 +17,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
-import { validateRuntime, runtimeSettings } from '../../../scripts/lib/runtime/config.mjs';
+import { validateRuntime, runtimeSettings, machineProblems } from '../../../scripts/lib/runtime/config.mjs';
 
 const DOMAIN_ONLY = ['identity', 'allowed', 'never_read', 'password_manager'];
 const ROLES = ['coordinator', 'worker', 'verifier', 'prototyper', 'researcher'];
@@ -178,6 +180,12 @@ function walk(value, schema, where, problems) {
 /** Returns the list of problems with a settings value of the given kind. */
 export function checkSettings(kind, data) {
   const problems = [];
+  if (kind === 'machine') {
+    // The runtime's own checks: only machine keys, then the same runtime validation.
+    problems.push(...machineProblems(data));
+    if (!problems.length && isMap(data) && Object.hasOwn(data, 'runtime')) problems.push(...(runtimeSection(data.runtime) ?? []));
+    return problems;
+  }
   if (kind === 'project' && isMap(data)) {
     for (const k of DOMAIN_ONLY) {
       if (Object.hasOwn(data, k)) problems.push(`${k}: domain-only key; it belongs in domain.yml, never in project settings`);
@@ -192,8 +200,8 @@ export function checkSettings(kind, data) {
 
 function main(argv) {
   const [kind, file, ...extra] = argv;
-  if (!['domain', 'project'].includes(kind) || !file || extra.length) {
-    process.stderr.write('usage: node check-settings.mjs domain|project <file>\n');
+  if (!['domain', 'project', 'machine'].includes(kind) || !file || extra.length) {
+    process.stderr.write('usage: node check-settings.mjs domain|project|machine <file>\n');
     return 2;
   }
   let text;

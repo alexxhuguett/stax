@@ -1,0 +1,16 @@
+# stax machine settings: <config dir>/stax/machine.yml. Limits and accounts of this machine,
+# set from observation; never committed. Only runtime.capacity, .accounts, .reserved and
+# .slots are allowed here (runtime.md, "Settings").
+version: 1
+runtime:
+  capacity:
+    max_load5: 30
+    min_disk_gb: 40
+  accounts:
+    - name: main
+      config_dir: "~/.claude-example-work"
+    - name: spare
+      config_dir: "~/.claude-example-spare"
+  reserved: []
+  slots:
+    cpu: 1

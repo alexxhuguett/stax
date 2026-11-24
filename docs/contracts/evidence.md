@@ -154,8 +154,9 @@ T37 after a fourth round"):
   `granted_by: "<grant>"` (the line the verifier brief carries) and exits 0, or refuses
   with exit 1 when no accepted grant covers that round. It reports every malformed grant
   line of the ticket, and decision lines that mention a grant in free text, on stderr;
-  neither grants anything. No fix round or extra round is launched until it passes
-  (`skills/build/launch.md`).
+  neither grants anything. No fix round or extra round is queued by hand until it passes;
+  the autopilot itself stops after two fix rounds per PR and alerts the coordinator
+  (runtime.md, "Autopilot").
 - **Unknown never counts as "no verdict".** Both commands read the ticket's verdicts only
   from an evidence root: a real folder named `evidence` whose entries are all real
   ticket folders (so the run folder or a ticket folder is refused). Every entry of

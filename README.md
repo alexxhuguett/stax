@@ -173,7 +173,7 @@ and lints every skill, and CI runs the same check. The rules every file follows 
 | `.claude-plugin/plugin.json` | Plugin manifest (`ax`) |
 | `.claude-plugin/marketplace.json` | The local `stax` marketplace, which lists `ax` |
 | `skills/` | One folder per skill: the `/ax:` commands and the internal skills agents preload |
-| `agents/` | Subagent definitions: `worker`, `verifier`, `prototyper`, `researcher` |
+| `agents/` | Subagent definitions: `worker`, `backend-verifier`, `frontend-verifier`, `prototyper`, `researcher` |
 | `hooks/` | `hooks.json` and the hook scripts, one folder per group, each with a README |
 | `adapters/` | Tracker adapters (`plain-files`, `github-issues`) and a template for new ones |
 | `scripts/` | Shared scripts (runtime, check, setup, tickets, evidence, scrub, budget, ...); modules in `scripts/lib/` (the runtime's in `scripts/lib/runtime/`), the pre-push hook in `scripts/git-hooks/` |

@@ -10,6 +10,7 @@ dir.
 | `domain/domain.yml` | `<cfg>/stax/domain.yml` | domain setup (own diff and question, before the project questions) |
 | `domain/projects/<repo>.yml` | `<cfg>/stax/projects/<repo>.yml` | P1 answered `domain` |
 | `repo/.stax/config.yml` | `<repo>/.stax/config.yml` | P1 answered `repo` |
+| `domain/machine.yml` | `<cfg>/stax/machine.yml` | P10 or P11 set something (accounts, reserved, capacity limits): they belong to this machine, never to a committed file |
 | `domain/adapters/<name>/ADAPTER.md` | `<cfg>/stax/adapters/<name>/ADAPTER.md` | a tracker or docs location with no adapter ([adapter.md](adapter.md)) |
 | `repo/CLAUDE.md` | `<repo>/CLAUDE.md` | always (the start-here pointer, below) |
 | `repo/AGENTS.md` | `<repo>/AGENTS.md` | only when it exists and P14 set a rules list (the rules line of the pointer, below) |
@@ -99,19 +100,33 @@ deploy:
   commands:
     - npm run deploy
 
-# The runtime (runtime.md, "Settings"): only the keys P6, P8 and P10 to P12 set.
+# The runtime (runtime.md, "Settings"): only the keys P6, P8 and P12 set.
 runtime:
   max_jobs: 4
   guard:
     mode: quiet
     quiet_hours: "00:00-09:00"
-  accounts:
-    - name: main
-      config_dir: "~/.claude-example-work"
   risky_paths:
     - .github/workflows/
     - db/migrations/
   full_local_check: idle
+```
+
+## machine.yml
+
+Only what P10 and P11 set; the runtime refuses any other key here.
+
+```yaml
+# stax machine settings: limits and accounts of this machine; never committed.
+version: 1
+runtime:
+  accounts:
+    - name: main
+      config_dir: "~/.claude-example-work"
+  reserved: []
+  capacity:
+    max_load5: 30
+    min_disk_gb: 40
 ```
 
 With P8 answered `stop 18:00`, the file has `workday_end: "18:00"` and no `guard` key.

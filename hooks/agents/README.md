@@ -2,7 +2,8 @@
 
 Two safety hooks (P3, P4, W5, W7):
 
-- **verifier-cant-edit**: the verifier (any of the three verifier agents) writes only its
+- **verifier-cant-edit**: the verifier (`backend-verifier`, `frontend-verifier`, and the
+  older name `verifier`, still matched so a launch under it is never unguarded) writes only its
   own evidence folder. Its edits
   to source, and shell commands that would change files elsewhere, are blocked.
 - **no-finish-without-evidence**: a worker can't stop without a committed hand-off note

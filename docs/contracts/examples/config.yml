@@ -59,17 +59,13 @@ roles:
 run_folder: null
 
 # The runtime's settings (runtime.md, "Settings"). Only what differs from the defaults.
+# Capacity limits, accounts, reserved accounts and test slots belong to the machine, in
+# <config dir>/stax/machine.yml (example: machine.yml next to this file).
 runtime:
   max_jobs: 3
-  capacity:
-    max_load5: 30
-    min_disk_gb: 40
-  accounts:
-    - name: main
-      config_dir: "~/.claude-example-work"
-    - name: spare
-      config_dir: "~/.claude-example-spare"
-  reserved: []
+  frontend_paths:
+    - web/src/
+  ticket_id_pattern: "ACME-[0-9]+"
   guard:
     mode: quiet
     quiet_hours: "00:00-09:00"

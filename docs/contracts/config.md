@@ -8,8 +8,9 @@ names), W12 (never-read files, allowed repos, budgets), W13 and the 2026-11-24 d
 ("Runs outside work hours", "A shared runtime under every command", "No follow-up tickets",
 "Verification checks the output", "Findings from other people's agents"): the `runtime:`
 section, the ticket cap and the rules list. Both files use the stax YAML subset. Complete
-examples: [examples/domain.yml](examples/domain.yml) and
-[examples/config.yml](examples/config.yml).
+examples: [examples/domain.yml](examples/domain.yml),
+[examples/config.yml](examples/config.yml) and the machine file
+[examples/machine.yml](examples/machine.yml).
 
 ## Where a session is
 - **Claude config dir:** `$CLAUDE_CONFIG_DIR` if set, else `~/.claude`. One per domain,
@@ -30,6 +31,10 @@ examples: [examples/domain.yml](examples/domain.yml) and
 3. Project settings, the first that exists: `<repo>/.stax/config.yml` (committed, where I
    own the repo or the team agrees), else `<config dir>/stax/projects/<repo>.yml`. If both
    exist, the repo file wins and a warning names the other.
+4. **The machine file** `<config dir>/stax/machine.yml`, for the runtime only: `version: 1`
+   and `runtime:` with only `capacity`, `accounts`, `reserved` and `slots`, the limits and
+   accounts of this machine, which never belong in a committed file. Any other key is an
+   error. See [runtime.md](runtime.md), "Settings", and [examples/machine.yml](examples/machine.yml).
 
 Later layers override earlier ones key by key. Domain-only keys (`identity`, `allowed`,
 `never_read`, `password_manager`) are an error in a project file: a committed file must
@@ -69,7 +74,7 @@ project settings make skills point to `/ax:onboard`.
 | `branches.integration` | `dev` | where verified tickets merge |
 | `branches.production` | `main` | reached only through `/ax:ship` |
 | `worktree.copy` | `[]` | untracked repo-relative files copied into each ticket worktree, never committed |
-| `parallel_limit` | `4` | Build workers at once; verifiers don't count |
+| `parallel_limit` | `4` | the planning width: how many tickets of a wave `parallel-safety` checks for overlap at once. The cap on jobs running at once is `runtime.max_jobs` (reviews: `runtime.max_reviews`); onboarding sets both to the same value |
 | `budgets.per_ticket_usd` | `null` | cap per ticket; `null` = no cap |
 | `budgets.per_day_usd` | `null` | cap per day |
 | `budgets.per_ticket_tokens` | `null` | optional token cap per ticket |
@@ -81,7 +86,7 @@ project settings make skills point to `/ax:onboard`.
 | `verify_skill` | `.claude/skills/verify/` | the project's verification skill |
 | `roles.<role>.model`, `.effort` | `strongest`, `high` | per role: `coordinator`, `worker`, `verifier`, `prototyper`, `researcher` |
 | `run_folder` | `null` | override for the run folder (`run-folder.md`) |
-| `runtime.*` | see [runtime.md](runtime.md), "Settings" | the runtime's settings: job and review limits, per-machine capacity limits, the accounts pool, guard mode and quiet hours, risky paths, `full_local_check`, cleanup |
+| `runtime.*` | see [runtime.md](runtime.md), "Settings" | the runtime's settings: job and review limits, per-machine capacity limits (better in the machine file, above), the accounts pool, guard mode and quiet hours, risky paths, `runtime.frontend_paths` (which PRs get the frontend verifier; the verify skill's frontend paths must be the same list), `runtime.ticket_id_pattern` (how the autopilot reads ticket ids from a PR), `full_local_check`, cleanup |
 
 Rules:
 - When both a USD and a token cap are set, whichever is reached first applies.

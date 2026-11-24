@@ -54,8 +54,8 @@ always.
 | P7 | Budgets | `budgets.*` | none | no caps for the first run: stax has no token prices yet, so a USD cap can't be checked (cost reads as unknown), and token counts include cache reads; set token caps from the first digest's numbers | `none`, or token caps per ticket and per day |
 | P8 | Outside work hours (guard mode) | `runtime.guard.mode`, `runtime.guard.quiet_hours`, or `workday_end`; and `timezone` | the system time zone (`readlink /etc/localtime`, or `date +%Z`) | `quiet 00:00-09:00` in the system time zone: work goes on, nothing reaches you in that window, it waits for the digest. See "Guard mode" below | `notify`, `quiet HH:MM-HH:MM`, `stop HH:MM`, each optionally with an IANA zone |
 | P9 | Deploy commands | `deploy.commands` | package scripts, Makefile targets and CI steps whose names say deploy, release, publish or a production migration | the commands found; `[]` when none | ok, `none`, or command prefixes |
-| P10 | Accounts pool | `runtime.accounts`, `runtime.reserved` | the names of Claude config dirs in the home folder (`ls -d ~/.claude*`, names only; never open them, they hold logins) | `none`: jobs run on this session's account. Offer the other config dirs found as a pool, and ask which one the owner keeps for their own use (`reserved`), so jobs never use up the owner's own account | `none`, or `name=config dir` pairs, then names to reserve |
-| P11 | Machine limits | `runtime.capacity.*` | the machine's memory and cores (`sysctl -n hw.memsize hw.ncpu`, or `nproc` and `free -g`), and free disk (`df -g ~`) | the defaults of the runtime's Settings table, which came from one field run's machine; ask "does this machine lag before that?" Limits are where the machine starts to lag; the runtime stops launches a margin below them | `ok`, or values where it lags: load, free disk in GB, swap-out per minute |
+| P10 | Accounts pool | `runtime.accounts`, `runtime.reserved`, in the machine file `<config dir>/stax/machine.yml` (never a committed file) | the names of Claude config dirs in the home folder (`ls -d ~/.claude*`, names only; never open them, they hold logins) | `none`: jobs run on this session's account. Offer the other config dirs found as a pool, and ask which one the owner keeps for their own use (`reserved`), so jobs never use up the owner's own account | `none`, or `name=config dir` pairs, then names to reserve |
+| P11 | Machine limits | `runtime.capacity.*`, in the machine file `<config dir>/stax/machine.yml` (limits belong to this machine, not the project) | the machine's memory and cores (`sysctl -n hw.memsize hw.ncpu`, or `nproc` and `free -g`), and free disk (`df -g ~`) | the defaults of the runtime's Settings table, which came from one field run's machine; ask "does this machine lag before that?" Limits are where the machine starts to lag; the runtime stops launches a margin below them | `ok`, or values where it lags: load, free disk in GB, swap-out per minute |
 | P12 | Risky paths and the full local check | `runtime.risky_paths`, `runtime.full_local_check` | CI config (`.github/workflows/`, `.gitlab-ci.yml`), migration folders, the storage layer (folders named `db`, `migrations`, `schema`, `storage`) | the paths found; `idle`: a full local check only when nothing is building, since CI is the full gate | ok, `none` or paths; then `idle`, `never` or `always` |
 | P13 | Ticket cap | `tickets.cap_extra_pct` | none | `10`: a parent may grow by 10% over the approved set, then the coordinator asks you | a whole number from 0 |
 | P14 | Rules list | `docs.rules` | an existing file of rules agents read: `AGENTS.md`, `CLAUDE.md`, or a docs file whose name says rules, privacy, data or security | the file found; else `docs/rules.md`, created with the skeleton of [files.md](files.md). See "Rules list" below | ok, a repo-relative file, or `none` |
@@ -98,9 +98,11 @@ from other people's agents").
 Write every key a question set, so the file shows what the owner chose. Leave out the
 keys no question asks about (`project`, `docs.decisions`, `docs.handoffs`,
 `docs.digests`, `verify_skill`, `roles`, `run_folder`, and every `runtime` key other than
-those P6, P8 and P10 to P12 set), answers of `none` for a key whose default is `null` or
+those P6, P8 and P12 set), answers of `none` for a key whose default is `null` or
 `[]`, and P11's `ok` (the capacity defaults), so the built-in defaults of `config.md` apply
-and a later stax release can improve them.
+and a later stax release can improve them. P10 and P11 go only into the machine file, and
+only when they set something; a machine file that already exists is edited, not replaced,
+since other projects on this machine share it.
 
 ## Skill shell lines (S1, asked after the server-side boundary)
 

@@ -68,11 +68,12 @@ run no commands, so the tour can never change a file or a tracker.
    [adapter.md](adapter.md): do not go on to P3 until it passes or the owner picks
    another tracker, so that no settings name a tracker that doesn't answer.
 6. **Stage and check.** Write into the staging folder every file of [files.md](files.md)
-   that applies: the settings file (with the deploy list the always-stop hook reads),
-   the start-here pointer in `CLAUDE.md`, a start-here note and decision log if
-   missing, the rules list if P14 chose a new one, the tickets folder, `.gitignore`
-   lines, and a new adapter if P2 or P3 made one. Run "Check" on every settings file and fix until it prints `ok`, so the owner
-   never approves a file the hooks would reject.
+   that applies: the settings file (with the deploy list the always-stop hook reads), the
+   machine file (accounts and limits), the start-here pointer in `CLAUDE.md`, a start-here
+   note and decision log if missing, the rules list if P14 chose a new one, the tickets
+   folder, `.gitignore` lines, and a new adapter if P2 or P3 made one. Run "Check" on every
+   settings file and fix until it prints `ok`, so the owner never approves a file the hooks
+   would reject.
 7. **Diff and ask.** Run "Diff" and show the output, then ask once: "Write these
    files? Recommended: yes." List the paths outside the repo separately. If there is no
    diff, say "Settings are up to date" and skip to step 9. On no, stop and give the
@@ -103,9 +104,8 @@ run no commands, so the tour can never change a file or a tracker.
    `RENDER` = `node "${CLAUDE_PLUGIN_ROOT}/skills/make-verifier/scripts/render.mjs"`,
    because its own `${CLAUDE_SKILL_DIR}` would point at this skill's folder.
 <!-- cc:end -->
-12. **Smoke test** per [smoke-test.md](smoke-test.md), after asking. On a re-run where
-    the tracker settings did not change, recommend skipping it, so a re-run leaves no
-    new throwaway tickets.
+12. **Smoke test** per [smoke-test.md](smoke-test.md), after asking; on a re-run with the
+    same tracker settings, recommend skipping it, so it leaves no new throwaway tickets.
 13. **Commit, if the owner wants.** List the repo files this run changed (settings,
     `CLAUDE.md`, docs, verify skill, `.gitignore`) and ask "Commit these as 'Set up
     stax'? Recommended: yes" when the settings live in the repo, "no" when they live in

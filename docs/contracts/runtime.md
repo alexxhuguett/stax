@@ -313,7 +313,7 @@ runtime:
     cpu: 1
   accounts:
     - name: main
-      config_dir: ~/.claude-main
+      config_dir: "~/.claude-main"
 ```
 
 `identity` comes from `domain.yml` (a project file given with `--config` may set it, for

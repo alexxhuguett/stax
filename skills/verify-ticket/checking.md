@@ -4,7 +4,8 @@ How to check each layer so that a `pass` is proof, not agreement with the worker
 
 ## Sides
 
-A changed path is **frontend** when it is under the verify skill's frontend paths, else,
+A changed path is **frontend** when it is under the verify skill's frontend paths (the same
+list as `runtime.frontend_paths`, from which the autopilot chose the verifier), else,
 with no paths set, when it is a screen, style or client file (`.tsx`, `.jsx`, `.vue`,
 `.svelte`, `.css`, `.scss`, `.html`, templates, images, translation files). Everything else
 is **backend**. A ticket with paths on both sides gets both sides checked; one side with

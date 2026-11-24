@@ -23,6 +23,11 @@ describe('check-settings: the contract examples', () => {
   test('examples/domain.yml is a valid domain file', () => {
     assert.deepEqual(checkSettings('domain', example('domain.yml')), []);
   });
+  test('examples/machine.yml is a valid machine file; a project key there is refused', () => {
+    assert.deepEqual(checkSettings('machine', example('machine.yml')), []);
+    assert.deepEqual(checkSettings('machine', { version: 1, runtime: { max_jobs: 3 } }), ['runtime.max_jobs: not a machine setting (only runtime.capacity, runtime.accounts, runtime.reserved, runtime.slots)']);
+    assert.deepEqual(checkSettings('machine', { version: 1, runtime: { capacity: { max_load5: 'high' } } }), ['runtime.capacity.max_load5: expected an integer >= 1']);
+  });
   test("onboard's files.md examples are valid", () => {
     const text = fs.readFileSync(path.join(root, 'skills/onboard/files.md'), 'utf8');
     const block = (first) => {
@@ -32,6 +37,7 @@ describe('check-settings: the contract examples', () => {
     };
     assert.deepEqual(checkSettings('project', block('# stax project settings')), []);
     assert.deepEqual(checkSettings('domain', block('# Domain settings for stax')), []);
+    assert.deepEqual(checkSettings('machine', block('# stax machine settings')), []);
   });
   test('the project example sets runtime, docs.rules and the ticket cap', () => {
     const d = example('config.yml');
