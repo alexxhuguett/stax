@@ -1060,8 +1060,10 @@ every command means compute and tokens are managed the same way everywhere, not 
   databases, stopped containers and stuck compose projects, and old job outputs past their
   keep time. Disk free is a gate like memory.
 
-- **Cleanup rules learned from the first cleanup:** a job that dies without a report is marked
-  dead, or its worktree is never freed (33 dead briefs pinned about 21 worktrees); whether a
+- **Cleanup rules learned from the first cleanup:** a worktree is freed when its PR is merged or
+  closed and no live job uses it; old briefs that mention it do not pin it (a resumed job
+  recreates its worktree from the branch). A job that dies without a report is marked dead
+  (dozens of dead or finished briefs pinned about 20 worktrees); whether a
   branch is merged is decided from its PR's state, not git ancestry (squash merges leave
   branches looking unmerged); cleanup measures the space it actually got back (97 worktrees
   were 16 GB on paper but freed about 4 GB, since dependencies were hard-linked to a shared
