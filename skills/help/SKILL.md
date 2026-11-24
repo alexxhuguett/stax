@@ -8,9 +8,16 @@ description: 'Lists every stax command with one line each, grouped by mode (setu
 Prints the list of stax commands, one line each. Nothing else: it reads no files, runs
 nothing and changes nothing, so it is safe to use at any time.
 
-The list is the command inventory in decision P2 (14 commands), and it names exactly the
+The list is the command inventory in decision P2 plus `/ax:clean` (owner decision
+2026-11-24 on pause, stop and resume; 15 commands), and it names exactly the
 user-invocable skills that ship with the plugin: a test compares it with every skill's
 frontmatter, so a command listed here always exists.
+
+Underneath, the commands that start agent work (`/ax:explore`, `/ax:shape`, `/ax:build`,
+`/ax:ship`) queue jobs in the shared runtime (`scripts/runtime.mjs`, no model) rather
+than launching agents themselves. If asked how to see or control those jobs, the answer
+is `/ax:status agents`, `/ax:pause`, `/ax:stop` and `/ax:resume`, never a raw process
+command, since the runtime tracks each job by its recorded pid.
 
 ## Accepted input (W9)
 
@@ -66,9 +73,10 @@ Ship: release
 
 Control
   /ax:status [scope]        Where things stand: a ticket, a goal, agents, a wave, digest.
-  /ax:pause                 No new work; running workers save and wait.
-  /ax:resume                Carry on from where the pause left off.
-  /ax:stop [ticket]         Stop now, everything or one ticket; nothing merged or deleted.
+  /ax:pause                 No new work; running jobs finish their step and end.
+  /ax:resume [ticket]       Carry on after a pause or stop, everything or one ticket.
+  /ax:stop [ticket]         Kill now: everything (resumable) or one ticket (final).
+  /ax:clean                 Drop a paused or stopped run: jobs cancelled, tickets ready.
   /ax:correct <what>        Record a mistake and get a proposed fix so it won't repeat.
   /ax:retro [--since date]  Weekly look back: repeated problems and proposed fixes.
 ```

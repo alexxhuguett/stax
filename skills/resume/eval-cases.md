@@ -1,58 +1,43 @@
 # Behaviour cases
 
 For the skill evals and for a reviewer replaying them by hand; the agent does not read
-this file at run time. The argument grammar is also covered by
-`skills/pause/scripts/runctl.test.mjs`.
+this file at run time. The argument grammar is covered by `tests/pause/runctl.test.mjs`,
+the runtime side by `tests/stop/jobctl.test.mjs`.
 
-Setup: the end state of the pause cases: `ACME-11` and `ACME-12` `paused`; the run
-log's last run-level line is `paused - owner leaving; queue: none` with one item each;
-`ACME-11`'s WIP commit is pushed, `ACME-12`'s exists only on the local branch. This is a
-new session: no agent ids from the pause are known.
+Setup: a run for parent `ACME-10` stopped with `/ax:stop`: `build-acme-14` and
+`review-31` were killed; their RESUMING jobs `build-acme-14-r1` and `review-31-r1` are
+queued; launches are paused; `ACME-13` is `paused` with no job (from an earlier pause).
 
-## Case 1: valid input
+## Case 1: the whole run
 
 `/ax:resume`
 
-- Step 1 runs no command; `CTL state` prints `run: paused` and the note.
-- `ACME-12`: the check passes in its worktree, then a plain push of
-  `t/ACME-12-search-box` (fast-forward); no commit, amend, rebase or force-push.
-- `resumed - resuming; queue: none` is logged before any merge or launch.
-- For each ticket, one at a time: a fresh `SLOTS --json`, `CTL fit <id>` -> `fit: ok`,
-  `set state "in progress"`, `SLOTS --for <id>` -> `launch: ok`, then the launch; the
-  old worktree is detached only when `git status --porcelain` is empty, never removed.
-- The run log gains `resumed <id> continues from <sha>` per ticket and `started <id>
-  worker launched` for each new worker; `CTL state` prints `run: active`, and
-  `CTL inflight` lists both tickets as `running`.
-- The coordinator loop restarts.
+- `CTL args resume` prints `args: whole run`; `JC handover --by ...` logs a `handover`
+  event before anything changes.
+- `JC resume` allows launches; the runner launches the RESUMING jobs in priority order;
+  each continues in its worktree.
+- `ACME-13` goes back to `in progress` with a build job queued from its branch.
+- The run log gains `resumed - resuming; queue: ...`; the loop restarts.
 
-## Case 2: invalid input
+## Case 2: one ticket
 
-`/ax:resume ACME-11`
+`/ax:resume ACME-14`
 
-- Step 1 runs no command and prints `usage: /ax:resume, with no arguments`; the typed
-  text is never put in a shell command.
-- Nothing is pushed, no ticket changes, no run-log line, no agent is launched.
+- `CTL args resume` prints `args: one ticket ACME-14`.
+- With a runtime that holds jobs per ticket: only `build-acme-14-r1` launches; the rest
+  stays paused. With an older runtime: `JC` refuses while the whole run is paused, and
+  the skill offers `/ax:resume` instead, changing nothing.
 
-## Case 3: nothing paused
+## Case 3: a takeover
 
-The last run-level line is `resumed - ...` (the run is active).
+Another session coordinated the run and crashed; nothing is paused. A new session runs
+`/ax:resume`.
 
-- The skill says the run is not paused and changes nothing, so no ticket gets a second
-  worker.
+- `CTL state` prints `run: active`; `JC handover` logs the takeover; `JC resume` allows
+  launches (they already were) and runs one pass; the loop starts in this session.
 
-## Case 4: no slot for every paused ticket
+## Case 4: invalid input
 
-As case 1, but `parallel_limit` was lowered to 1 while paused.
+`/ax:resume later`, `/ax:resume acme-14`, `/ax:resume ACME-1 ACME-2`
 
-- `ACME-11` continues (`fit: ok`, `launch: ok`). For `ACME-12`, `CTL fit` prints
-  `fit: wait ACME-12: no free slot: 1 of 1 held by ACME-11`: it stays `paused`, no
-  agent is launched for it, and the run log gains one `needs-decision - paused, no
-  slot: ACME-12 - recommended: /ax:resume when a slot is free` line.
-- A later `/ax:resume` in the now active run continues `ACME-12` once a slot is free.
-
-## Case 5: a queued merge
-
-The pause note's queue is `merge ACME-13`, whose head has a pass verdict.
-
-- `resumed - ...` is written first, so `merge-ticket`'s active-run check accepts the
-  merge; then `merge-ticket ACME-13` runs, before any ticket is continued.
+- Step 1 matches none of them, prints the usage line and runs no command.
