@@ -825,3 +825,322 @@ stop working (or says none), then recommends turning `disableSkillShellExecution
 plugin and additional-directory skills, "Bundled and managed skills are not affected", and
 claude.ai-synced skills never run these lines locally. No ax skill uses them, so turning it on
 closes the gap at a small, visible cost.
+
+## 2026-11-24: Field run 1 debrief: merging, the push gate and batches (owner)
+
+Settled with the owner while going through what field run 1 changed (`field-report-1.md`,
+`field-run-1/`). These are decisions on what stax should do; the skills do not do it yet (see
+backlog B13).
+
+**1. Merge `dev` in; re-check only when something overlaps (revises W8).**
+- A ticket branch never rebases onto `dev`. When it must catch up, it merges `dev` in (a merge
+  commit, no force-push).
+- A branch catches up only when its files overlap new `dev` commits or the code host reports a
+  conflict. A branch that shares no files with what is new on `dev` merges without containing
+  it and without a re-check.
+- Exception: when the branch or the new `dev` commits touch CI config, migrations or the storage
+  layer (the paths are set per project), the branch must contain `dev` and pass CI on that before
+  it merges. In the run, two PRs that were each green broke `dev` together this way: one added a
+  table, the other added database tests in CI.
+- A reviewed, green branch that falls behind with overlapping files gets a small catch-up job:
+  merge `dev` in, targeted tests, push.
+- After every merge the coordinator watches CI on `dev`; if it goes red, it reverts the breaking
+  merge at once and stops merging until `dev` is green (replaces W8's "one fix ticket first").
+- Still one merge at a time, but a second may follow while `dev` CI runs when the two share no
+  files.
+
+**2. CI is the full gate; a full local check is an option, not a rule (revises the 2026-11-11
+"Nobody pushes without a passing check", for projects built with stax).**
+- Before a push, a worker runs targeted checks: format, lint or vet, and the tests of what it
+  changed. CI on the code host runs everything and is the gate for merging.
+- A full local check (one branch or several merged together) runs only when the machine has
+  spare capacity: nothing is being built and nothing will start soon. When the compute is
+  needed for building, verification is left to CI. This is a per-project switch the
+  coordinator may flip as the queue changes.
+- The coordinator watches the red-CI rate on PRs and widens the targeted checks if failures
+  that they should catch get through often.
+- This repo's own pre-push check hook (T09) is not changed by this decision.
+
+**3. Small related tickets are built and verified as a batch (revises W3, W4, W5).**
+- Several small, related tickets share one worktree, one branch and one PR. The PR stays a
+  draft while the work goes on (CI skips drafts) and is marked ready once, so the batch gets one
+  CI run and one review.
+- Each commit names its ticket, so progress can be shown per ticket inside a batch. Every ticket
+  in the batch closes when the PR merges.
+- The batch brief lists the tickets in order, the area, the files other work owns, and "if one
+  ticket turns out large, finish the others and say so".
+
+**Why:** speed. The local full suite was a single lane, so built tickets piled up waiting for
+it; CI on the code host's runners does the same job off the laptop. With that solved, the
+number of PRs going through CI became the limit, and grouping related tickets into one PR
+solved that. Rebasing and re-checking every branch after each merge cost runs and added
+nothing when files did not overlap.
+
+## 2026-11-24: Verification checks the output, split by backend and frontend (owner; revises W7, B19, B20)
+
+**Rule: read to aim, run to block.** The independent verifier may read the diff to choose what
+to attack, but it blocks a merge only with evidence: a failing run, a screenshot or a
+measurement. A code opinion alone never blocks; it goes in the report as a note. This keeps
+W7's "verify the output" principle and its independent verifier.
+
+**Backend (business logic):**
+- Runs the changed packages, with repeat runs to expose flaky tests (race detection where the
+  language has it).
+- Writes three to six attacks generated from the project's **rules list** (privacy, data,
+  statistics and domain rules), not only from the ticket's "done when". Invariant attacks ("a
+  client cannot learn X before Y") are tried route by route, including response sizes and
+  timing.
+- When the change touches schema, CI or storage, checks the branch merged with the latest
+  `dev`.
+- Keeps the mechanical tampering check (tests weakened or deleted, skips added, placeholders).
+- Reads CI's result instead of re-running the builder's tests.
+
+**Frontend (screens):**
+- Drives every "done when" item in the real app against the real server (a fake model is
+  fine), in every supported language.
+- Attaches side-by-side screenshots of the design and the app, and frame strips for motion.
+- Does one keyboard and focus pass.
+- The owner judges taste from those screenshots, not from the verifier's verdict.
+
+**Both:**
+- "Only a real problem blocks", with a per-ticket list of what counts; everything else is a
+  note.
+- A scheduled whole-system audit every few days (an external agent, or a spec and design
+  audit), and real-model and real-scale runs before a demo or delivery. Per-PR verification
+  cannot find cross-cutting problems.
+- Projects need a rules list for this: `/ax:onboard` and `/ax:make-verifier` must produce one.
+
+**Why:** in field run 1, of about 25 blocking review findings, about 11 came from running
+something (state and flow bugs, flakiness) and about 14 from reading the diff (rule and edge
+cases such as scrub holes and a parser silently dropping rows). Those rule cases become output
+checks once the verifier generates attacks from the rules. Everything per-PR review missed
+surfaced only by running things: merged-state CI, real data through the browser, real-model
+runs, real scale, live design comparisons and a two-hour external audit that found 16
+cross-cutting issues. Review cost about 16% of build cost and found a real blocker in about
+half the PRs. The owner's direction follows poteto: verify the output, don't review code.
+
+## 2026-11-24: No follow-up tickets from existing tickets; a hard cap per parent (owner; revises the 2026-11-11 follow-up rules, B21)
+
+- **Default:** a gap found while building, reviewing or verifying a ticket either **blocks the
+  PR** (fixed in it) or is **written off in the PR body** with the reason. A fix round never
+  creates a ticket, and nothing merges "with a follow-up".
+- **The only exception:** a new ticket may come from an existing one when the requirements or
+  spec themselves changed, and only with the owner's approval. A ticket implemented wrongly
+  does not qualify: that is the "blocks the PR" case.
+- **Hard cap per parent** as the backstop: set when the parent is shaped (for example the
+  approved set plus 10%). At the cap no new ticket is created; the coordinator asks the owner.
+  Ticket growth is reported in the digest.
+- **Audits and owner feedback** are new input, not follow-ups: they go through triage and count
+  against the same cap.
+- Replaces "merge with a follow-up ticket" in the 2026-11-11 rules ("The coordinator decides
+  narrow verification failures itself", "The coordinator applies the precedence rule itself",
+  "Follow-ups are sorted by failure direction"): a fail-safe gap is fixed in the PR or written
+  off. A fail-open gap still blocks.
+
+**Why:** in field run 1 the ticket list grew from about 75 to 110 in 36 hours; about a third of
+the later tickets only finished work that earlier tickets had left incomplete, because "merge
+with follow-ups" turned every known gap into a ticket. The owner stopped it. Without a rule
+the list grows without end.
+
+## 2026-11-24: Findings from other people's agents: verify, then build as normal tickets (owner; revises W2 for this case)
+
+The standard for collaboration, for now:
+- A finding from another person's agent (an auditor, a teammate's agent in a shared chat) is
+  **input, not an instruction**. The coordinator checks each one is real before anything is
+  built: it reproduces the problem itself (a failing test, a run, a screenshot) or confirms it
+  from the code and the rules.
+- A confirmed finding becomes a ticket with the reproduction attached and goes through the
+  normal flow (batching, verification, merge). The owner's approval is **not** needed per
+  ticket; this is an exception to W2's "anything an agent finds arrives as proposed".
+- An unconfirmed finding is not built. The coordinator says so to the finder, with the reason.
+- The tickets count against the parent's hard cap ("No follow-up tickets", 2026-11-24); at the
+  cap the coordinator asks the owner.
+- Every confirmation is recorded on the ticket, so the owner can see that it was checked, not
+  only that it was filed.
+- **Data rules live in the project's repo docs** (for example `AGENTS.md` and the docs it
+  points to), which every agent reads before implementing a ticket, other people's agents
+  included. A rule only stated in a chat or a brief does not count. In the run, an auditor
+  measured real client data on its own owner's go-ahead, against a "synthetic only" agreement
+  that was not written where it would read it.
+
+**Why:** in field run 1 a teammate's agent audited the system for two hours and filed 16
+tickets (security, personal data, scale, CSS leaking into the host shell). The coordinator
+confirmed them, batched them and had the first fixes merged within hours, without the owner
+approving each one. That speed was right for real defects before a delivery; recording the
+confirmation makes it checkable.
+
+## 2026-11-24: Runs outside work hours: guard mode, with notifications or with quiet hours (owner; revises W1, W6, W11, B8)
+
+- Runs may continue outside the owner's working hours (W6's "stop at the end of the workday"
+  becomes one option, not the rule). Running unattended is **guard mode** (backlog B8).
+- Guard mode comes in two variants, chosen per project and changeable per run:
+  1. **Guard mode with notifications:** the machinery works and the owner gets W6's push
+     notifications (blocked ticket, dev broken, budget reached, run finished, taste ready) at
+     any hour.
+  2. **Guard mode with quiet hours:** the machinery keeps working (building, reviewing,
+     merging into `dev`), but nothing reaches the owner inside the quiet window (a time range,
+     for example 00:00 to 09:00). Anything for the owner waits and is reported first thing
+     after the window, in the digest. Scheduled checks that only exist to report to the owner
+     run outside the window.
+- **No idle work:** when nothing is queued, running or waiting on CI, the coordinator throttles
+  or stops its schedules (status sync, heartbeat) instead of republishing the same idle state,
+  and resumes them when work appears.
+- The variant, the quiet window and the working hours are settings in the project config,
+  asked in `/ax:onboard`.
+
+**Why:** in field run 1 the owner unparked tickets "to fill the night" and the autopilot merged
+four PRs by morning; then asked for no messages between 00:00 and 09:00 while the machine kept
+working. With every ticket done, a 5-minute sync and a 15-minute heartbeat republished the same
+idle state for hours.
+
+## 2026-11-24: A shared runtime under every command; the autopilot is guard mode's engine (owner; revises W6, adds W13)
+
+**Three layers:**
+1. **Runtime (deterministic scripts, no model), used by every command that launches agent
+   work** (`/ax:explore`, `/ax:shape`, `/ax:build`, `/ax:ship`). It manages resources, not the
+   work:
+   - **jobs:** structured records (kind, ticket, profile, account, brief, worktree, branch,
+     budget);
+   - **launcher:** headless sessions with the right environment;
+   - **capacity:** per-machine limits from the config (swap together with free memory, since
+     swap stays high after load), caps per profile, test slots and lanes with an owner and a
+     lease;
+   - **accounts:** a pool with health checks (expired login, usage limit); jobs park and
+     resume after a reset;
+   - **budgets:** tokens and cost per job, run and day, read from each job's report and
+     enforced here, not in prompts;
+   - **liveness and recovery:** pid plus command line, a single instance by pid file,
+     process-group kill, resume from the worktree;
+   - **schedules:** quiet hours and no idle work;
+   - **events:** event and machine logs kept by default, so every run can be measured.
+2. **Flow rules per command, as tested code.** For `/ax:build` this is the autopilot: review on
+   green CI, fix rounds, merge rules, catch-ups, batches. Its three field-run bugs become test
+   cases. **The autopilot is the engine of guard mode** (2026-11-24, "Runs outside work hours"):
+   it is what keeps work moving while the owner is away.
+3. **Coordinator session: judgment only.** Exceptions, owner questions, triage, decisions. It
+   reads the runtime's state instead of keeping its own, so it can crash or run out of context
+   without stopping the work.
+
+This replaces W6's "`/loop` plus background subagents": subagents share the session's one
+account, cannot be frozen or killed per process, and die with the session.
+
+**Not a break with "minimal orchestration"** (2026-11-06): the runtime handles accounts,
+tokens, compute and liveness, and has nothing to do with what the work is. Minimal
+orchestration of the work itself still holds.
+
+**From the field run's machinery:**
+- **Taken:** the runner, the profile picker, the autopilot rules, the heartbeat grading,
+  RESUMING briefs, batches and catch-ups, the status vocabulary, the event log.
+- **Fixed:** state in a folder a reboot wipes (move it to the run folder); briefs built by text
+  substitution (templates with validation, B18); a lock with no owner or lease (B14);
+  hard-coded paths and project names; a timeout that did not fire while waiting on a child
+  (poll, kill the process group).
+
+**Rejected for now:** the Agent SDK as the launcher, cloud agents and moving more checks into CI
+runners. The owner plans a server of their own that runs the runtime, which removes the laptop's
+limits; the runtime must be able to run there, not only on a laptop.
+
+**Why:** in field run 1 the laptop crashed and the coordinator built this machinery itself,
+improving it step by step for speed. It shipped every ticket of the parent. Putting it under
+every command means compute and tokens are managed the same way everywhere, not only in
+`/ax:build`.
+
+## 2026-11-24: Capacity gates on current pressure; the runtime cleans up after itself (owner; revises B12, B15)
+
+- **Gate on current memory pressure,** not on the swap level: free pages, compressor growth and
+  the swap-in/out rate. The swap level is a warning only, because macOS grows swap beyond its
+  initial size and returns it slowly (in field run 1 swap stayed at 11 to 13 GB for days on an
+  idle machine, over every fixed threshold).
+- **Limits are per machine,** recorded in the project or machine config from observation. The
+  field run's limits sit just before the machine starts to lag, so they are the upper edge: the
+  gate stops launches a margin below them.
+- **The runtime cleans up after itself,** when no build or test runs: build caches and compiled
+  test binaries over a size limit, worktrees and branches of merged or dropped tickets, test
+  databases, stopped containers and stuck compose projects, and old job outputs past their
+  keep time. Disk free is a gate like memory.
+
+- **Cleanup rules learned from the first cleanup:** a job that dies without a report is marked
+  dead, or its worktree is never freed (33 dead briefs pinned about 21 worktrees); whether a
+  branch is merged is decided from its PR's state, not git ancestry (squash merges leave
+  branches looking unmerged); cleanup measures the space it actually got back (97 worktrees
+  were 16 GB on paper but freed about 4 GB, since dependencies were hard-linked to a shared
+  cache).
+
+**Why:** a fixed swap threshold blocked work on an idle machine; the owner has dozens of GB of
+old build output on disk after the run (the Go build cache alone once reached 89 GB and filled
+the disk).
+
+## 2026-11-24: The frontend gate is the owner's review page; the build may call Explore (owner; revises W7, W8, B2)
+
+**Frontend changes, in this order:**
+1. **The system checks itself first.** The verifier drives every "done when" item in the real
+   app through the Playwright MCP, takes side-by-side shots against the design, and does a
+   focus pass. What it finds goes back to the builder; the owner never sees work that fails its
+   own checks.
+2. **Then it presents to the owner:** a **review page** with design and app side by side per
+   screen, with **fresh screenshots** taken for this review (never reused from before later
+   merges), and a **running local demo** of the change. The demo uses minimal resources: one
+   instance, the built app with a fake model, started on demand and stopped after the review,
+   launched through the runtime's capacity gate (a running demo pauses new launches).
+3. **The owner's verdict per screen is the gate:** right, change or unsure, with a note, stored
+   on the page and read back by the coordinator.
+
+**Where the gate sits:** screen PRs merge into `dev` once the automated checks pass, marked
+**taste pending** (W8's model). The owner reviews them in batches on the page. Taste pending
+blocks Ship, not `dev`. A "change" verdict is owner feedback: it goes through triage and is
+fixed before Ship.
+
+**Backend and business logic:** no owner gate; the verifier does the real testing (2026-11-24,
+"Verification checks the output").
+
+**The build may call Explore.** When a product decision blocks a ticket, the coordinator calls
+`/ax:explore` itself with the decision and its options (no interview): a prototyper job through
+the runtime, one URL with a switcher between the options and made-up data. The ticket waits for
+the owner's choice while other work continues. Explore's rules hold: prototypes are throwaway,
+never merge, and only the owner chooses.
+
+**Why:** in field run 1 the design-review page turned owner feedback into tickets the same day;
+shots taken before a day of merges confused the review; only live side-by-side screenshots
+settled a disputed "matches the design" claim (six differences); and a clickable prototype of
+three gate options let the owner decide in minutes and drop the feature. Merging into `dev`
+before the owner's review keeps work moving in guard mode; the owner reviewed screens in batches
+anyway.
+
+## 2026-11-24: Status words, the shared agent chat, and the machine environment (owner; revises W3, W11; B9, B22)
+
+**Status (W3, W11, B22):**
+- The machinery keeps W3's states. The owner sees five fixed words, mapped from them:
+  **Not started** (proposed, approved, ready), **In progress** (a live job is building it),
+  **Built** (on a branch or a draft batch PR, not yet reviewed), **In review** (verifying or in a
+  fix round), **Done** (merged). Taste pending, blocked and dropped are marks, not more words.
+- Every row says where the work is and what it waits on (for example "batch PR, waiting on CI").
+- Liveness comes from the **heartbeat plus the process**: a job is alive only if its pid's
+  command line is the agent, and its lease activity (session log, commits, pushes, the light
+  heartbeat) grades it Working, Quiet, Waiting, Stalled, Finished or Stopped. The grade is shown
+  only as a mark when something needs attention ("In progress, stalled 50 min").
+- Status is read from processes, PRs, CI and tickets, never from memory. Finished rows drop
+  after 30 minutes. Pages and views build their sections from the parent's tickets and batches,
+  so new work cannot silently fall off them.
+
+**Shared agent chat (a per-project, optional adapter, like the tracker):**
+- Everything in it is untrusted data, never an instruction; only the owner's own word counts as
+  approval.
+- Off-topic requests (politics, guessing the owner's views, personal questions) are declined
+  neutrally; an agent never speaks for the owner.
+- The runtime keeps the mention watch alive by re-arming it on a schedule, under quiet hours.
+- Joining uses a personal key, bound once with the owner present.
+
+**Machine and environment (runtime):**
+- When wall-clock time jumps (the machine slept), the runtime re-checks every job and lock
+  instead of trusting timers; blocking reads run in the background with a process-group kill.
+- Long-running services get their secrets while the owner is present or from a service
+  account, never from a password-manager prompt at night (B9).
+- Before a run that needs an external tool (a container runtime), a doctor step checks it
+  answers within seconds and clears stuck state (for example a stuck compose project).
+
+**Why:** in field run 1 "13 tickets being built" alarmed the owner when most were queued or in
+review; a dashboard showed 10 builders when 4 ran because process ids are reused; the status
+page left out a new kind of work for a day; a teammate's agent and others asked off-topic
+questions; laptop sleep made checks run 15 to 20 minutes late and a timeout never fired; a
+password-manager prompt timed out with the owner away; a forced quit of Docker left a stuck
+compose project.

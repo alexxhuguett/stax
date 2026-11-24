@@ -59,6 +59,35 @@ the owner. The biggest: measure capacity by swap, not "free %" or load; one full
 was the bottleneck (fixed with test tiers and a merge train); spec and design audits found what
 per-ticket verification missed; recovery always came from resuming in the worktree.
 
+## Field run 1 debrief (2026-11-24)
+
+The run went on after field report 1 to the end of its parent (every ticket merged) on the
+same improvised machinery, which grew an autopilot, batches and catch-up jobs. The owner went
+through what changed and decided, all in `decisions.md` under 2026-11-24:
+- merge `dev` in, never rebase; re-check only on overlap or risky paths; revert a red `dev` at
+  once;
+- CI is the full gate; a full local check only when the machine has nothing to build;
+- small related tickets as one batch PR;
+- verification checks the output ("read to aim, run to block"), split into backend and
+  frontend; whole-system audits every few days;
+- no follow-up tickets from existing tickets; a hard cap per parent;
+- other people's agents: findings verified by the coordinator, then built as normal tickets;
+  data rules in the repo docs every agent reads;
+- guard mode with notifications or with quiet hours; no idle schedules;
+- a shared runtime under every command (new design component W13): resources, accounts,
+  budgets, liveness, cleanup; the autopilot is guard mode's engine; the coordinator only judges;
+- capacity gated on current memory pressure, not swap level; the runtime cleans up after
+  itself;
+- the frontend gate is the owner's review page with fresh shots and a minimal demo, after the
+  system's own Playwright checks; screens merge into `dev` as taste pending; the build may call
+  `/ax:explore`;
+- five owner-facing status words, liveness from heartbeat plus process; the shared agent chat
+  as an untrusted, optional adapter; environment rules for sleep, secrets and external tools.
+
+Rejected for now: the Agent SDK launcher, cloud agents and more checks in CI (the owner plans a
+server of their own to run this). Not yet done: `field-run-1/results.md` (the measurement
+plan's analysis).
+
 ## Next
 
 1. Owner smoke test (below), and the taste tries of T30, T31, T33, T37, T54.

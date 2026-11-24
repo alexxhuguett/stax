@@ -80,6 +80,14 @@ Status: ⬜ open · 🟨 in discussion · ✅ decided
 - Rules for secrets and personal data.
 - Token/cost budgets per run and per day; what happens when one is hit.
 
+### W13. Runtime ✅ direction decided 2026-11-24; design open
+- A deterministic layer under every command for jobs, launching, capacity, accounts, budgets,
+  liveness and recovery, schedules and event logs; flow rules per command as tested code (the
+  build autopilot); the coordinator for judgment only. See `decisions.md` 2026-11-24.
+- To design: the job record and its storage, the capacity settings in the project config, the
+  account pool, budget enforcement, the autopilot rules and their tests, and how each command
+  hands work to the runtime. Reference implementation: the field-run machinery.
+
 ## Part 2: the plugin (this repo)
 
 ### P1. Packaging and distribution ✅
