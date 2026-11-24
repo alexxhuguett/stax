@@ -85,8 +85,7 @@ through what changed and decided, all in `decisions.md` under 2026-11-24:
   as an untrusted, optional adapter; environment rules for sleep, secrets and external tools.
 
 Rejected for now: the Agent SDK launcher, cloud agents and more checks in CI (the owner plans a
-server of their own to run this). Not yet done: `field-run-1/results.md` (the measurement
-plan's analysis).
+server of their own to run this). The measurement plan's analysis is in `field-run-1/results.md`.
 
 ## Next
 
