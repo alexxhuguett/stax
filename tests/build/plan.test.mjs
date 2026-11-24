@@ -1,6 +1,4 @@
-// Tests for plan.mjs. Run: node --test skills/build/scripts/plan.test.mjs
-// It sits next to the script because this skill's ticket owns only skills/build/;
-// moving it to tests/build/ (so that scripts/check.mjs runs it) is a follow-up.
+// Tests for skills/build/scripts/plan.mjs (run by scripts/check.mjs).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,11 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide, conflictRounds } from './plan.mjs';
+import { checkArgs, slots as rawSlots, readFolder, readJson, runState, decide, conflictRounds, readHeartbeats, withRuntimeHeartbeats, maxJobsFromConfig } from '../../skills/build/scripts/plan.mjs';
 
 const slots = (list, o) => rawSlots(readJson(JSON.stringify(list), 'test'), o);
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'plan.mjs');
+const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../skills/build/scripts/plan.mjs');
 const run = (args, input = '') => spawnSync(process.execPath, [SCRIPT, ...args], { input, encoding: 'utf8' });
 
 test('one valid input is accepted and echoed', () => {
@@ -276,4 +274,129 @@ test('the conflict round shows on the command line and two of them at the limit 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Batches (decision 2026-11-24, "Small related tickets are built and verified as a batch").
+const batchCheck = (list, batch, run = ACTIVE, limit = 2) => {
+  const tickets = readJson(JSON.stringify(list), 'test');
+  return decide(rawSlots(tickets, { parent: 'P', limit, nowMs: NOW }), tickets, { run, batch });
+};
+
+test('a batch of three tickets on one branch holds one slot, and each counts as running', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-forms', heartbeat_at: '2026-11-11T11:58Z', owns: ['a/'] }),
+    T({ id: 'B', state: 'in progress', claimed_by: 't/A-forms', owns: ['b/'] }),
+    T({ id: 'C', state: 'in progress', claimed_by: 't/A-forms', owns: ['c/'] }),
+    T({ id: 'N', owns: ['n/'] }),
+  ];
+  const r = slots(list, { parent: 'P', limit: 2, nowMs: NOW });
+  assert.equal(r.slots_used, 1);
+  assert.equal(r.free_slots, 1);
+  assert.deepEqual(r.slot_holders, ['A', 'B', 'C']);
+  assert.deepEqual(r.running, ['A', 'B', 'C']);
+  assert.deepEqual(r.claimed_not_running, []);
+  assert.deepEqual(r.start, ['N']);
+  assert.equal(r.children_total, 4);
+});
+
+test('a batch launches on one free slot; a blocker inside the batch must come first', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', heartbeat_at: '2026-11-11T11:58Z', owns: ['a/'] }),
+    T({ id: 'D', owns: ['d/'] }),
+    T({ id: 'E', owns: ['e/'], blocked_by: ['D'] }),
+    T({ id: 'F', owns: ['f/'] }),
+  ];
+  const ok = batchCheck(list, ['D', 'E', 'F']);
+  assert.equal(ok.launch.ok, true, ok.launch.why);
+  assert.match(ok.launch.why, /one slot for 3 tickets \(2 of 2 once launched\)/);
+  const order = batchCheck(list, ['E', 'D']);
+  assert.equal(order.launch.ok, false);
+  assert.match(order.launch.why, /E is blocked by D, which comes later in the batch/);
+  // No free slot once another holder starts.
+  list.push(T({ id: 'G', state: 'in progress', claimed_by: 't/G-g', owns: ['g/'] }));
+  const full = batchCheck(list, ['D', 'F']);
+  assert.equal(full.launch.ok, false);
+  assert.match(full.launch.why, /no free slot \(2 of 2 in use\)/);
+});
+
+test('a batch waits on overlap with outside work, a blocker outside it, or a paused run', () => {
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'H', state: 'verifying', claimed_by: 't/H-h', owns: ['src/lib/'] }),
+    T({ id: 'D', owns: ['src/lib/date.ts'] }),
+    T({ id: 'F', owns: ['f/'] }),
+    T({ id: 'K', owns: ['k/'], blocked_by: ['H'] }),
+    T({ id: 'M', state: 'merged', owns: ['m/'] }),
+  ];
+  assert.match(batchCheck(list, ['D', 'F']).launch.why, /D: owns overlap with H/);
+  assert.match(batchCheck(list, ['F', 'K']).launch.why, /K: blocker H is verifying/);
+  assert.match(batchCheck(list, ['F', 'M']).launch.why, /M is merged, not approved/);
+  assert.match(batchCheck(list, ['F', 'X']).launch.why, /X is not a ticket here/);
+  assert.match(batchCheck(list, ['F', 'K'], { state: 'paused', line: 3 }).launch.why, /run is paused/);
+});
+
+test('--batch on the command line: exit 0 or 1, and its usage rules', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-batch-'));
+  const list = [
+    { id: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'D', owns: ['d/'] }),
+    T({ id: 'F', owns: ['f/'] }),
+  ];
+  const json = path.join(dir, 'tickets.json');
+  fs.writeFileSync(json, JSON.stringify(list));
+  const log = path.join(dir, 'run-log.md');
+  fs.writeFileSync(log, '2026-11-11T09:00Z run-start P /ax:build P, limit 2\n');
+  const ok = run(['slots', '--parent', 'P', '--from', json, '--run-log', log, '--now', '2026-11-11T12:00Z', '--batch', 'D,F']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /launch: ok D,F: one slot for 2 tickets/);
+  assert.match(ok.stdout, /children: 2/);
+  fs.appendFileSync(log, '2026-11-11T10:00Z paused - owner away\n');
+  assert.equal(run(['slots', '--parent', 'P', '--from', json, '--run-log', log, '--batch', 'D,F']).status, 1);
+  for (const bad of [['--batch', 'D'], ['--batch', 'D,D'], ['--batch', 'D, F'], ['--batch', 'D,F', '--for', 'D']]) {
+    const r = run(['slots', '--parent', 'P', '--from', json, ...bad]);
+    assert.equal(r.status, 2, bad.join(' '));
+  }
+});
+
+test('a runtime heartbeat makes a claimed ticket running; the later of the two counts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-plan-hb-'));
+  const hb = path.join(dir, 'heartbeats.jsonl');
+  fs.writeFileSync(hb, '{"t":"2026-11-11T11:20:00.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:57:30.000Z","ticket":"A","job":"build-a"}\n{"t":"2026-11-11T11:00:00.000Z","ticket":"B","job":"build-b"}\n{"t":"2026-11-11T11:58:00.000Z","ticket":"C","job":"build-c"}\n');
+  fs.mkdirSync(path.join(dir, 'jobs'));
+  for (const [id, state] of [['build-a', 'running'], ['build-b', 'running'], ['build-c', 'cancelled']]) fs.writeFileSync(path.join(dir, 'jobs', `${id}.json`), JSON.stringify({ id, state }));
+  const beats = readHeartbeats(hb);
+  assert.equal(beats.has('C'), false, 'a fresh heartbeat of a job that is no longer running does not count');
+  assert.equal(beats.get('A'), '2026-11-11T11:57:30Z');
+  const tickets = readJson(JSON.stringify([
+    { id: 'P', title: 'P', state: 'in progress', wave: 0, owns: [], blocked_by: [] },
+    T({ id: 'A', state: 'in progress', claimed_by: 't/A-a', owns: ['a/'] }),
+    T({ id: 'B', state: 'in progress', claimed_by: 't/B-b', heartbeat_at: '2026-11-11T11:55Z', owns: ['b/'] }),
+  ]), 'test');
+  const r = rawSlots(withRuntimeHeartbeats(tickets, beats), { parent: 'P', limit: 4, nowMs: NOW });
+  assert.deepEqual(r.running, ['A', 'B'], 'B keeps its own, later heartbeat');
+  assert.deepEqual(readHeartbeats(path.join(dir, 'none.jsonl')), new Map());
+  fs.writeFileSync(hb, 'oops\n');
+  assert.throws(() => readHeartbeats(hb), /heartbeats\.jsonl:1: not a JSON line/);
+});
+
+test('the slot limit from settings is runtime.max_jobs, never parallel_limit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stax-plan-cfg-'));
+  const cfg = path.join(dir, 'config.yml');
+  fs.writeFileSync(cfg, 'version: 1\nparallel_limit: 9\nruntime:\n  max_jobs: 2\n');
+  assert.equal(maxJobsFromConfig(cfg), 2);
+  fs.writeFileSync(cfg, 'version: 1\nparallel_limit: 9\n');
+  assert.equal(maxJobsFromConfig(cfg), 4, 'the runtime default');
+});
+
+test('a ticket resumed alone is reported, so the pass does not pause the run again', () => {
+  const log = (...lines) => lines.map((l) => `${l}\n`).join('');
+  const text = log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z stopped - stop', '2026-11-11T11:05Z resumed A continues from none');
+  assert.deepEqual(runState(text), { state: 'stopped', line: 2, resumed: ['A'] });
+  assert.deepEqual(runState(log('2026-11-11T10:00Z run-start P x', '2026-11-11T11:00Z paused - x', '2026-11-11T11:05Z resumed A go', '2026-11-11T11:06Z stopped - again')).resumed, []);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-plan-'));
+  fs.writeFileSync(path.join(dir, 'run-log.md'), text);
+  const r = run(['run', '--run-log', path.join(dir, 'run-log.md')]);
+  assert.equal(r.stdout, 'run: stopped\nresumed tickets: A\n');
 });

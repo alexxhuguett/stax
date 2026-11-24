@@ -30,6 +30,10 @@ the morning.
 - **To decide then:** how it notifies me, how to capture critique quickly (voice, comments,
   screenshots), and which changes count as taste-sensitive.
 - Added 2026-11-10.
+- **Decided 2026-11-24** (`decisions.md`, "The frontend gate is the owner's review page"):
+  self-check with Playwright first, then a review page with fresh side-by-side shots and a
+  minimal local demo; verdicts per screen; screens merge into dev as taste pending and the
+  verdict gates Ship; the build may call `/ax:explore` for a blocking product decision.
 
 ## B3. Codebase gardener
 An agent that regularly reviews the codebase on its own and cleans up or refactors: dead
@@ -118,6 +122,9 @@ brief.
   - At each check-in it sends a short status: done, parked decisions, the next window's
     plan and estimate. If I don't answer, it carries on within the agreed hours and
     limits, then stops safely (`/ax:pause`) at the end.
+  - **Decided 2026-11-24** (`decisions.md`, "Runs outside work hours"): two variants, guard
+    mode with notifications and guard mode with quiet hours, set in the project config; no
+    idle schedules.
   - Origin: the stax v1 build, where T00 stalled on questions and a decision made in
     advance got it moving again. Added 2026-11-11.
   - Default rule for decisions without a pre-agreed answer: the W7/W8 refinement of
@@ -134,6 +141,8 @@ brief.
 - **To decide then:** which managers to support first, how a worker gets a scoped secret,
   and how this fits the never-read list in each domain config.
 - Added 2026-11-10.
+- **Decided in part 2026-11-24** (same decision): long-running services get secrets while the
+  owner is present or from a service account.
 
 ## B10. Review the design after real use
 Once the system runs on real tickets, go back through every settled component (W1–W12,
@@ -158,6 +167,93 @@ it), two tickets touching the same file (the parallel-safety check must catch it
 budget that runs out mid-ticket. A full `/ax:build` run there becomes the end-to-end test
 before real projects see a change to `build`, `verify-ticket` or `merge-ticket`.
 - Added 2026-11-10.
+
+## B12. Measured machine capacity (from field report 1)
+Gate every launch on swap used, free pages and disk free (load only as a secondary signal), with
+per-machine thresholds recorded from an observed limit in the project config: stop launching,
+freeze the newest non-lane jobs and kill their test processes, stop container work. A frozen job
+still holds its memory. See `field-report-1.md`, "What cost time" 2 and 3.
+- Added 2026-11-18.
+- **Decided 2026-11-24** (`decisions.md`, "Capacity gates on current pressure"): current
+  pressure, not swap level; per-machine limits with a margin below the lag point.
+
+## B13. Test tiers and a merge train (from field report 1)
+Scoped checks before a push (changed packages and their importers, related frontend tests), CI
+as the full gate, and a merge train that verifies a batch of reviewed PRs once and merges it; no
+re-verify when `dev` moved on files the branch does not touch; red-CI rate watched, scoped set
+widened when it rises; CI and local timeouts kept equal by a check. Revisits the 2026-11-11
+decision "Nobody pushes without a passing check".
+- Added 2026-11-18.
+- **Decided 2026-11-24** (`decisions.md`, "Field run 1 debrief"): CI is the full gate, a full
+  local check runs only when the machine has spare capacity (no fixed merge train), merge `dev`
+  in instead of rebasing, re-check only on overlap or risky paths, revert at once when `dev`
+  goes red, and small related tickets go through as one batch PR. Still to build: the switch in
+  the project config, the risky-path list, catch-up jobs, batch briefs, and per-ticket progress
+  inside a batch; W8's merge checklist and `merge-ticket` need rewriting to match.
+
+## B14. A heavy-work lane with owner, lease and queue (from field report 1)
+Lock records owner, start and purpose; expires unless renewed; a holder never waits on anything
+else; waiters are served by age; the coordinator can reserve the lane (for an end-to-end run).
+- Added 2026-11-18.
+
+## B15. Hang, leak and disk watchdogs (from field report 1)
+A single test over a set time is stopped; a lock with no live owner is cleared; build-cache disk
+use is watched and cleaned when no build runs.
+- Added 2026-11-18.
+- **Decided 2026-11-24** (same decision): the runtime cleans caches, binaries, worktrees, test
+  databases and containers itself when nothing runs.
+
+## B16. Account pool with health checks (from field report 1; relates to B9)
+Assign builders to subscriptions by remaining window; detect "Failed to authenticate" and usage
+limits on the first failed call, park the job, notify the owner at once, resume after login.
+- Added 2026-11-18.
+
+## B17. Recovery by resuming from the worktree (from field report 1)
+Every interruption (pause, crash, limit, login, network) is recovered by a fresh session with a
+RESUMING brief pointing at the original brief and the worktree. `/pause` checkpoints and stops
+sessions instead of freezing them. Headless runs set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`.
+- Added 2026-11-18.
+
+## B18. Briefs generated from ticket records and validated (from field report 1)
+Refuse to launch a brief that is empty, has placeholders, names a PR or branch that does not
+match its ticket, or writes into an existing output folder; briefs cite acceptance criteria
+instead of paraphrasing them.
+- Added 2026-11-18.
+
+## B19. Reviewer brief pattern as the verifier default (from field report 1)
+"Only a real problem blocks" with a per-ticket list, "try first to break" with coordinator-chosen
+attacks, a different account or model from the builder, follow-ups instead of extra rounds.
+- Added 2026-11-18.
+- **Decided 2026-11-24** (`decisions.md`, "Verification checks the output"): read to aim, run
+  to block; separate backend and frontend verifiers; attacks generated from a project rules
+  list. Follow-ups vs extra rounds is still open.
+
+## B20. Scheduled spec and design audits (from field report 1)
+A spec audit of every acceptance criterion against merged code at milestones and before Ship
+(the run found 53 of 152 criteria partly or not met with nearly all tickets closed); for UI
+projects a design audit with motion (prototype and app side by side, frame captures, timings).
+- Added 2026-11-18.
+- **Decided 2026-11-24** (same decision): a whole-system audit every few days, plus real-model
+  and real-scale runs before a demo or delivery.
+
+## B21. Scope freeze and ticket budget (from field report 1)
+A mode where new findings go to a later list unless they block delivery, a cap on open tickets
+per parent, and growth reported in the digest. Also: "done when" cites the spec's acceptance
+criteria and is checked in the real app path; no merging with follow-up tickets (a gap blocks or is
+written off in the PR body); hand teammates only clean, unstarted tickets.
+- Added 2026-11-18.
+- **Decided 2026-11-24** (`decisions.md`, "No follow-up tickets"): block or write off, never a
+  follow-up; a new ticket from an existing one only on a spec change the owner approves; a hard
+  cap per parent; audits and feedback count against the cap. Still to build: the cap in the
+  ticket contract, the write-off section in PR bodies, growth in the digest.
+
+## B22. Status from processes and the code host; mechanical shared-resource safety (from field report 1)
+The status view reads processes, PRs, CI and tickets directly and adds new tickets itself; hooks
+stop agents from killing processes or removing locks they did not start, from bare `git stash`,
+and from touching ports reserved for the owner.
+- Added 2026-11-18.
+- **Decided 2026-11-24** (`decisions.md`, "Status words, the shared agent chat"): five owner
+  words, liveness from heartbeat plus process, views built from tickets and batches.
 
 ## v1.1: fail-safe follow-ups from the v1 build (after Ship)
 Moved out of v1 by the owner's 2026-11-11 rule (fail-safe follow-ups wait for v1.1).

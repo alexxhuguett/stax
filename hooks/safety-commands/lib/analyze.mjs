@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { parseShell, ShellParseError } from './shell.mjs';
+import { loadJobRecord } from './config.mjs';
 
 /** A value the grammar needs is only known when the shell runs (variable, glob, ...). */
 export class Unknown extends Error {
@@ -201,10 +202,32 @@ function gitConfig(st, dir, key) {
   return st.configCache.get(k);
 }
 
-/** The agent's own branch: the session folder's current branch, when it is a t/ branch. */
+/** The runtime's record of this session's job ($STAX_JOB), read once per command. */
+function jobOf(st) {
+  if (st.job === undefined) st.job = loadJobRecord(st.settings, st.deps);
+  return st.job;
+}
+
+/**
+ * The agent's own branch: the session folder's current branch, when it is a ticket
+ * branch and neither the integration nor the production branch. In a runtime job
+ * ($STAX_JOB) whose record names a branch, only that branch is own (a batch branch need
+ * not start with t/); a job record that can't be read right means no own branch (fail
+ * closed: everything that needs one asks). With no job or no record, a ticket branch is
+ * one that starts with t/.
+ */
 function ownBranch(st) {
+  if (st.own !== undefined) return st.own;
   const b = branchAt(st, st.sessionCwd);
-  return b && b.startsWith('t/') ? b : null;
+  let own = null;
+  if (b && b !== st.settings.production && b !== st.settings.integration) {
+    const job = jobOf(st);
+    if (job.state === 'error') own = null;
+    else if (job.state === 'ok' && typeof job.job.branch === 'string') own = job.job.branch === b ? b : null;
+    else own = b.startsWith('t/') ? b : null;
+  }
+  st.own = own;
+  return own;
 }
 
 function kindOf(st, b) {
@@ -1095,6 +1118,13 @@ function ghCommand(words, env, st, holder = { network: true }) {
 
   // Always-stop.
   if (group === 'api') { ghApiAsk(sub, after, st); return; }
+  if (group === 'pr' && (sub === 'create' || sub === 'ready')) {
+    const subAt = rest.slice(1).findIndex((w) => isUnknown(w) || !w.text.startsWith('-'));
+    const why = subAt !== 0 ? 'options before the subcommand are not read by this hook'
+      : sub === 'create' ? ghPrCreateAsk(after, st) : ghPrReadyAsk(after, st);
+    if (why) st.asks.push(`"gh pr ${sub}": ${why}`);
+    return;
+  }
   if (GH_READ_GROUPS.has(group)) return;
   if (Object.hasOwn(GH_READ, group)) {
     if (sub === null || GH_READ[group].includes(sub) || sub === 'help') return;
@@ -1106,6 +1136,76 @@ function ghCommand(words, env, st, holder = { network: true }) {
     return;
   }
   st.asks.push(`"gh ${group}" is not a gh command this hook knows (it may be an extension or alias)`);
+}
+
+// gh pr create: the options a ticket PR needs. Any other option asks (reviewers and
+// assignees notify people; --web needs a browser; the rest this hook does not model).
+const GH_PR_CREATE_VALUED = ['-t', '--title', '-b', '--body', '-F', '--body-file', '-B', '--base', '-H', '--head', '-l', '--label', '-T', '--template'];
+const GH_PR_CREATE_BOOL = ['-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '--no-maintainer-edit', '--dry-run'];
+
+/** A pull request number as gh pr ready takes it. */
+const PR_NUMBER_RE = /^[1-9][0-9]{0,9}$/;
+
+/** Parse gh pr options; an option this hook does not model becomes an ask reason. */
+function prOpts(after, what, spec) {
+  try {
+    return { p: parseOpts(after, what, spec) };
+  } catch (err) {
+    if (err instanceof Unknown) return { why: err.reason };
+    throw err;
+  }
+}
+
+/**
+ * Ask reason for "gh pr create", or null when it opens a PR from the session's own
+ * ticket branch into the integration branch, named with --base (decision 2026-11-24,
+ * "Field run 1 debrief": headless workers open their own PRs, drafts included).
+ */
+function ghPrCreateAsk(after, st) {
+  const { p, why } = prOpts(after, 'gh pr create', { valued: GH_PR_CREATE_VALUED, bool: GH_PR_CREATE_BOOL });
+  if (why) return why;
+  if (p.pos.length || p.rest.length) return 'it has arguments "gh pr create" does not take';
+  const own = ownBranch(st);
+  if (!own) return 'the session is not on its own ticket branch, so this is not a worker\'s ticket PR';
+  const base = p.get('-B', '--base').pop();
+  if (!base) return `it names no "--base", so gh would pick the repository's default branch; name the integration branch "${st.settings.integration}"`;
+  const baseText = stripHeads(val(base.value, 'the base of "gh pr create"'));
+  if (baseText === st.settings.production) return `it opens a PR into the production branch "${baseText}"`;
+  if (baseText !== st.settings.integration) return `its base "${baseText}" is not the integration branch "${st.settings.integration}"`;
+  const head = p.get('-H', '--head').pop();
+  if (head) {
+    const headText = val(head.value, 'the head of "gh pr create"');
+    return headText === own ? null : `its head "${headText}" is not your own ticket branch "${own}"`;
+  }
+  const here = branchAt(st, needCwd(st, 'gh pr create'));
+  return here === own ? null : `it runs in a folder whose branch is not your own ticket branch "${own}"`;
+}
+
+/**
+ * Ask reason for "gh pr ready", or null when it marks the session's own ticket PR ready:
+ * no argument (the PR of the folder's branch), the own branch by name, or the PR number
+ * the job record names for the own branch. A batch PR is a draft until then.
+ */
+function ghPrReadyAsk(after, st) {
+  const { p, why } = prOpts(after, 'gh pr ready', { valued: [], bool: [] });
+  if (why) return why;
+  const args = [...p.pos, ...p.rest];
+  if (args.length > 1) return 'it names more than one pull request';
+  const own = ownBranch(st);
+  if (!own) return 'the session is not on its own ticket branch, so this is not a worker\'s ticket PR';
+  if (args.length === 0) {
+    const here = branchAt(st, needCwd(st, 'gh pr ready'));
+    return here === own ? null : `it runs in a folder whose branch is not your own ticket branch "${own}"`;
+  }
+  const arg = val(args[0], 'the pull request of "gh pr ready"');
+  if (arg === own) return null;
+  if (PR_NUMBER_RE.test(arg)) {
+    const job = jobOf(st);
+    const pr = job.state === 'ok' ? job.job.pr : null;
+    if (job.state === 'ok' && job.job.branch === own && pr !== null && pr !== undefined && String(pr) === arg) return null;
+    return `PR #${arg} is not the PR your job record names; on your own branch use "gh pr ready" with no number`;
+  }
+  return `"${arg}" is not your own ticket branch "${own}"`;
 }
 
 function ghRepoTargets(sub, after, repoText, st) {

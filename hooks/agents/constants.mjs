@@ -36,7 +36,10 @@ export const FIELD_CWD = 'cwd';
 
 // Agent names this plugin ships (agents/<name>.md, plugin `ax`), bare and plugin-scoped.
 // The bare name is matched too, so a session started with that agent name is covered.
-export const VERIFIER_TYPES = ['verifier', 'ax:verifier'];
+// The verifier is split by side (backend-verifier, frontend-verifier); `verifier` stays for
+// launches that still name the combined agent. All three get the same write limits.
+export const VERIFIER_NAMES = ['verifier', 'backend-verifier', 'frontend-verifier'];
+export const VERIFIER_TYPES = VERIFIER_NAMES.flatMap((n) => [n, `ax:${n}`]);
 export const WORKER_TYPES = ['worker', 'ax:worker'];
 
 // Tools that write files, and the tool_input field holding the path. NotebookEdit's

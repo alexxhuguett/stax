@@ -156,7 +156,7 @@ describe('always-stop: must ask', () => {
     // Sending messages to people.
     ['gh pr comment', 'gh pr comment 12 --body "Done"', /other people see/],
     ['gh issue create', 'gh issue create --title "Bug" --body "x"', /other people see/],
-    ['gh pr create', 'gh pr create --fill', /other people see/],
+    ['gh pr create with no base', 'gh pr create --fill', /names no "--base"/],
     ['gh pr review', 'gh pr review 12 --approve', /other people see/],
     ['gh api POST', 'gh api repos/{owner}/{repo}/issues/1/comments -f body=hi', /POST/],
     ['gh api -X DELETE', 'gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/t/T99-other', /DELETE/],

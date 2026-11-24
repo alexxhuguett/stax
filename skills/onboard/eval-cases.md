@@ -55,8 +55,9 @@ Expected:
 Input: `/ax:onboard`, answering `ok` until P6, then `2`, then `go`.
 
 Expected:
-- The diff shows exactly one changed line in the project settings,
-  `parallel_limit: 2`, and asks before writing.
+- The diff shows exactly the parallel limit changed in the project settings,
+  `parallel_limit: 2` and `max_jobs: 2` under `runtime:` (P6 sets both), and asks before
+  writing.
 - Answering `no` leaves every file as it was and prints the staging path.
 
 ## Case 6: a settings file outside the subset
@@ -113,3 +114,19 @@ Expected:
 - No command puts typed text in a shell, and every scan, check and set call is the
   skill's script, never an inline program.
 - The closing page shows the matching "Skill shell lines:" line.
+
+## Case 9: guard mode, runtime and rules list
+
+Input: `/ax:onboard` on a repo with `.github/workflows/` and `db/migrations/`, no
+`AGENTS.md` and no rules file; `ok` until P8, then `quiet`, then `quiet 22:00-07:30`,
+then `go`.
+
+Expected:
+- `quiet` alone gets one line saying a window is needed and the same question again.
+- The staged settings have `runtime.guard.mode: quiet`, `quiet_hours: "22:00-07:30"`, no
+  `workday_end`, `runtime.risky_paths` with both folders, `tickets.cap_extra_pct: 10`,
+  `docs.rules: docs/rules.md`, and no `runtime.capacity` key; "Check" prints `ok`.
+- `docs/rules.md` is staged with the skeleton and no rule the owner did not give, and
+  `CLAUDE.md` gets the rules line; the closing page lists the empty rules list under
+  "To fix first".
+- P10 lists the config dir names it found and never opens one.

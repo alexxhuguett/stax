@@ -38,7 +38,7 @@ test('help lists exactly the user-invocable skills, each once', () => {
   const names = listed(help());
   assert.equal(new Set(names).size, names.length, 'no command listed twice');
   assert.deepEqual([...names].sort(), userInvocable());
-  assert.equal(names.length, 14, 'decision P2: 14 commands');
+  assert.equal(names.length, 15, 'decision P2 plus /ax:clean (2026-11-24): 15 commands');
 });
 
 test('the comparison rejects a listing with a missing, extra or internal command', () => {

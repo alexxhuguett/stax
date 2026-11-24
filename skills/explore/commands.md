@@ -45,27 +45,75 @@ because the command hooks block git in a substitution.
   Start at the first letter not taken (`a` on a new slug), so a new round never reuses
   a branch name.
 
-## Check a prototype
+## The runtime
 
-For each report, with its branch and commit:
+Jobs go through the runtime CLI, `RT` below: `node "<plugin root>/scripts/runtime.mjs"`
+followed by the command, run from the project's repo or one of its worktrees. The runtime
+finds the project's settings and its folder itself (the same lookup from any worktree), so
+this session, `/ax:status` and the runner use the same queue; `RT status` names the folder
+on its first line. Write briefs to files in a new temporary folder `<briefs>` (`mktemp -d`, outside the
+repo), one per job, so no brief lands in a commit.
+
+## Research job
+
+The brief is the question, the scope (files, libraries or sites to read) and the report
+form: "a source for every claim (file and line, or URL and section); say plainly what
+you could not find". Queue it with an id `research-<slug>[-<n>]`, profile `light`:
 
 ```sh
-git -C <main> rev-parse --verify proto/<slug>-<letter>
-git -C <main> merge-base --is-ancestor <integration branch> proto/<slug>-<letter>
-git -C <main> diff --stat <integration branch>...proto/<slug>-<letter>
+RT queue --kind research --id research-order-search --brief <briefs>/research.md --profile light
 ```
 
-The first must print the reported commit, and the second must exit 0 (built on the
-current integration branch). Otherwise mark the prototype failed with what differed. The
-last line of the third gives the "Size of change" row.
+The runtime launches it with the researcher's agent definition (`ax:researcher`, read-only
+tools), and the brief still starts with the researcher's rules: "Edit nothing, run nothing
+that changes files, start no other agents." Wait until `RT status --json` lists it in
+`jobs` as `finished` with outcome `ok`, then read its answer with `RT result
+research-order-search` (refused for any other end). A job that failed is reported
+as "research failed: <outcome>"; never answer it yourself in its place.
+
+## Queue the prototypes
+
+For each letter, in `<main>`:
+
+```sh
+git -C <main> worktree add -b proto/<slug>-<letter> <main>-proto/<slug>-<letter> <integration branch>
+```
+
+Then, as its own command:
+
+```sh
+RT queue --kind prototype --id prototype-<slug>-<letter> --brief <briefs>/<letter>.md --branch proto/<slug>-<letter> --worktree <main>-proto/<slug>-<letter> --profile cpu
+```
+
+`<base commit>` in the brief is `git -C <main> rev-parse <integration branch>`. The
+runtime refuses a brief that still holds a placeholder or names another branch, so fill
+every `<...>` of prototype-brief.md first. The job runs in its worktree on its
+branch; it never sees the others.
+
+## Check a prototype
+
+When `RT status --json` shows `prototype-<slug>-<letter>` as `finished` with outcome
+`ok` (any other end is a failed prototype, with that outcome as its reason):
+
+```sh
+git -C <main> log -1 --format=%H proto/<slug>-<letter>
+git -C <main> merge-base --is-ancestor <integration branch> proto/<slug>-<letter>
+git -C <main> diff --stat <integration branch>...proto/<slug>-<letter>
+git -C <main> show proto/<slug>-<letter>:proto-note.md
+```
+
+The first gives the commit; the second must exit 0 (built on the current integration
+branch); the third's last line gives the "Size of change" row; the fourth is the note,
+which must have every section of the template. Otherwise mark the prototype failed with
+what is missing.
 
 ## Save the notes
 
-1. Screenshots first, when the report lists any:
+1. Screenshots first, when the note lists any:
    `mkdir -p <notes>/<letter>-shots` then `cp <worktree>/proto-shots/*.png <notes>/<letter>-shots/`.
 2. Each note: `write note` to `<notes>/<letter>-<approach>.md`, where `<approach>` is the
-   approach name in lowercase joined by `-` (`b-search-page.md`), with the note text from
-   the report, screenshot links pointing at `<letter>-shots/`. Re-read it; a difference
+   approach name in lowercase joined by `-` (`b-search-page.md`), with the text of the
+   branch's `proto-note.md`, screenshot links pointing at `<letter>-shots/`. Re-read it; a difference
    is a lost edit, so stop and report.
 3. The comparison: `write note` to `<notes>/comparison.md`, then re-read it.
 

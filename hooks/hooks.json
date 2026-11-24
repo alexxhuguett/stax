@@ -93,7 +93,7 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "^(ax:)?(worker|verifier)$",
+        "matcher": "^(ax:)?(worker|verifier|backend-verifier|frontend-verifier)$",
         "hooks": [
           {
             "type": "command",

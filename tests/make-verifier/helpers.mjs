@@ -175,7 +175,7 @@ export function makeVerifier(p) {
   let r = mv(p, 'render', '--spec', p.spec, '--target', settings.verify_skill, '--out', staged);
   assert.equal(r.status, 0, r.stderr);
   r = mv(p, 'diff', '--staged', staged, '--installed', settings.verify_skill_abs);
-  assert.match(r.stdout, /diff: 4 file\(s\) would change/);
+  assert.match(r.stdout, /diff: 5 file\(s\) would change/);
   r = mv(p, 'install', '--staged', staged, '--to', settings.verify_skill_abs);
   assert.equal(r.status, 0, r.stderr);
   return { settings, doctor: mv(p, 'doctor', '--skill', settings.verify_skill_abs) };

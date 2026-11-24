@@ -3,7 +3,9 @@
 `verify.json` holds every fact the generated verify skill needs. It is the only input of
 `render.mjs render`, it is copied into the skill folder, and the generated `helpers.mjs`
 reads it at run time. Every key is required; use `null`, `[]` or `{}` when a key does not
-apply. Unknown keys, missing keys and secret-looking values are rejected with the field
+apply. The exception is `rules`, `backend` and `frontend`, added later: a `verify.json`
+written before them still renders (their parts of `sides.md` then say "not set up"), but
+make-verifier always writes all three on a re-run. Unknown keys, missing keys and secret-looking values are rejected with the field
 named, so that a wrong guess fails at render time instead of in a verifier run.
 
 ## Fields, where to find them, and what to ask
@@ -32,6 +34,9 @@ repo doesn't settle it. The recommended answer is what you offer with the questi
 | `behaviour` | `{name, command}`: integration and end-to-end tests (L1) | `e2e`, `integration` scripts, Playwright or Cypress config | never ask; `[]` if none |
 | `drive` | `{tool, entry, notes}` | `tool`: the browser, HTTP client or shell agents use here; `entry`: start URL, base URL, CLI command or import name | ask for the browser tool on web projects; recommend the project's own Playwright if installed |
 | `cleanup` | extra commands after stop and database drop | containers started by `setup` | never ask; `[]` if none |
+| `rules` | repo path of the **rules list** (`.md`), or `null` when the owner wants none | an existing rules, data-policy or privacy doc that `AGENTS.md` or `CLAUDE.md` points to | ask; recommend `docs/rules.md`, created from the skeleton |
+| `backend` | `{paths, repeat, runs}` or `null` (no backend side): `paths` are repo path prefixes of business logic, data, routes and jobs; `repeat` reruns tests with `{targets}` (the changed packages or test files) and race detection where the language has it; `runs` from 2 to 20 | source folders, the test command and its race or count flags (`go test -race -count=1 {targets}`, `npx vitest run {targets}`) | ask only for the paths when the layout is unclear; recommend `runs` 5 |
+| `frontend` | `{paths, languages, design, demo}` or `null` (no screens): `paths` are prefixes of screens, styles and client code; `languages` every supported language code; `design` where the design lives (repo folder or link); `demo` is `{command, ready_url}` for the built app with a fake model, on `{port}`, or `null` | `runtime.frontend_paths` in the project settings first (the autopilot picks the frontend verifier from it, so both lists must be equal); else the client folder, the translation files, a design folder; the build and start scripts and the fake-model switch | ask for the languages, the design location and the fake-model switch; when `runtime.frontend_paths` is unset or differs from `paths`, tell the owner to set it to the same list, since otherwise no PR gets the frontend verifier |
 
 ## Placeholders
 
@@ -78,6 +83,14 @@ two workers running side by side: ports, database names, output folders.
   "formal": [{ "name": "types", "command": "npm run typecheck" }, { "name": "lint", "command": "npm run lint" }, { "name": "unit", "command": "npm test" }],
   "behaviour": [{ "name": "e2e", "command": "npx playwright test" }],
   "drive": { "tool": "the project's Playwright (npx playwright)", "entry": "http://localhost:{port}/", "notes": ["Sign in at /login first."] },
-  "cleanup": []
+  "cleanup": [],
+  "rules": "docs/rules.md",
+  "backend": { "paths": ["src/server/", "src/lib/"], "repeat": "npx vitest run {targets}", "runs": 5 },
+  "frontend": {
+    "paths": ["src/app/", "src/components/", "src/styles/"],
+    "languages": ["en", "nl"],
+    "design": "design/ (one PNG per screen)",
+    "demo": { "command": "npm run build && npm run start -- --fake-model", "ready_url": "http://localhost:{port}/" }
+  }
 }
 ```

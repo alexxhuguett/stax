@@ -308,9 +308,10 @@ export function readSettings(file) {
       if (k.endsWith('_tokens')) {
         if (!isCount(v)) throw new InputError(`${file}: "budgets.${k}" must be an integer >= 0 or null`);
         s[k] = v;
-      } else if (isCount(v)) s[k] = v;
-      else if (typeof v === 'string' && /^[0-9]+(?:\.[0-9]+)?$/.test(v)) s[k] = Number(v);
-      else throw new InputError(`${file}: "budgets.${k}" must be a whole number of dollars, a quoted decimal like "12.5", or null`);
+      } else if (isCount(v) && v > 0) s[k] = v;
+      else if (typeof v === 'string' && /^[0-9]+(?:\.[0-9]+)?$/.test(v) && Number(v) > 0) s[k] = Number(v);
+      // Above 0, like the runtime and onboarding: a cap of 0 would block every launch.
+      else throw new InputError(`${file}: "budgets.${k}" must be above 0: a whole number of dollars, a quoted decimal like "12.5", or null`);
     }
   }
   for (const k of ['timezone', 'project', 'run_folder']) {

@@ -10,8 +10,11 @@ dir.
 | `domain/domain.yml` | `<cfg>/stax/domain.yml` | domain setup (own diff and question, before the project questions) |
 | `domain/projects/<repo>.yml` | `<cfg>/stax/projects/<repo>.yml` | P1 answered `domain` |
 | `repo/.stax/config.yml` | `<repo>/.stax/config.yml` | P1 answered `repo` |
+| `domain/machine.yml` | `<cfg>/stax/machine.yml` | P10 or P11 set something (accounts, reserved, capacity limits): they belong to this machine, never to a committed file |
 | `domain/adapters/<name>/ADAPTER.md` | `<cfg>/stax/adapters/<name>/ADAPTER.md` | a tracker or docs location with no adapter ([adapter.md](adapter.md)) |
 | `repo/CLAUDE.md` | `<repo>/CLAUDE.md` | always (the start-here pointer, below) |
+| `repo/AGENTS.md` | `<repo>/AGENTS.md` | only when it exists and P14 set a rules list (the rules line of the pointer, below) |
+| `repo/<docs.rules>` | the rules list | only when it doesn't exist and P14 chose a new file |
 | `repo/<docs.start_here>` | the start-here note | only when it doesn't exist and `docs.location` is `repo` |
 | `repo/<docs.decisions>` | the decision log | only when it doesn't exist and `docs.location` is `repo` |
 | `repo/<tickets folder>/.gitkeep` | the tickets folder | plain files, only when the folder doesn't exist |
@@ -75,6 +78,7 @@ docs:
   location: repo
   path: docs
   start_here: docs/start-here.md
+  rules: docs/rules.md
 
 branches:
   integration: dev
@@ -84,19 +88,52 @@ worktree:
   copy:
     - .env.test
 
+tickets:
+  cap_extra_pct: 10
+
 parallel_limit: 4
 
-workday_end: "18:00"
 timezone: Europe/London
 
 # Commands the always-stop hook asks about before they run.
 deploy:
   commands:
     - npm run deploy
+
+# The runtime (runtime.md, "Settings"): only the keys P6, P8 and P12 set.
+runtime:
+  max_jobs: 4
+  guard:
+    mode: quiet
+    quiet_hours: "00:00-09:00"
+  risky_paths:
+    - .github/workflows/
+    - db/migrations/
+  full_local_check: idle
 ```
 
-Quoting, from the stax YAML subset: quote `workday_end` (`"18:00"`), any pattern that
-starts with `*` or `~`, and any value with `: ` or `#` in it. An empty list is `[]`.
+## machine.yml
+
+Only what P10 and P11 set; the runtime refuses any other key here.
+
+```yaml
+# stax machine settings: limits and accounts of this machine; never committed.
+version: 1
+runtime:
+  accounts:
+    - name: main
+      config_dir: "~/.claude-example-work"
+  reserved: []
+  capacity:
+    max_load5: 30
+    min_disk_gb: 40
+```
+
+With P8 answered `stop 18:00`, the file has `workday_end: "18:00"` and no `guard` key.
+
+Quoting, from the stax YAML subset: quote `workday_end` (`"18:00"`), `quiet_hours`
+(`"00:00-09:00"`), any path or pattern that starts with `*` or `~`, and any value with
+`: ` or `#` in it. An empty list is `[]`.
 
 ## The start-here pointer in CLAUDE.md
 
@@ -108,6 +145,15 @@ is no `CLAUDE.md`), with the real path:
 Read [docs/start-here.md](docs/start-here.md) first: status, how to run, rules and what
 to read next. stax settings: `.stax/config.yml`.
 ```
+
+When P14 set a rules list, add a third line, with the real path:
+
+```markdown
+Rules every agent follows before changing anything: [docs/rules.md](docs/rules.md).
+```
+
+An existing `AGENTS.md` gets that line too, at the end of its first section, so other
+people's agents, which may read only `AGENTS.md`, see the rules as well.
 
 With settings in the domain, the second line names that file. With a docs adapter, the
 first line names the note in that location instead of a link. If a `## Start here`
@@ -143,6 +189,32 @@ None.
 
 "How to run" holds only commands found in the repo (README, package scripts, Makefile);
 a command you could not find is left out, not invented.
+
+## New rules list
+
+Only the owner's rules, as they gave them; a heading with none says so. Never invent a
+rule, since the verifier writes attacks from every line.
+
+```markdown
+# Rules
+
+Every agent reads this before implementing a ticket; the verifier attacks each rule.
+One checkable rule per line. A rule stated only in a chat or a brief does not count.
+
+## Privacy
+- None yet.
+
+## Data
+- Test and demo data are synthetic; real data is never read or measured.
+
+## Statistics
+- None yet.
+
+## Domain
+- None yet.
+```
+
+The "Data" line above is an example of the form; write it only when the owner gives it.
 
 ## New decision log
 

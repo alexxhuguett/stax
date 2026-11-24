@@ -5,7 +5,9 @@ the built-in plain-files adapter; other adapters map the same fields and states 
 tracker. **Implements:** W2 (brief fields), W3 (states, claims, leases, parents,
 milestones), W4 (`surface`, waves, ownership), W5 as refined by decision 2026-11-11 "The
 coordinator claims; workers never do" (who claims), W6 (paused), W7 (attach evidence),
-P5.
+P5, and the 2026-11-24 decisions "No follow-up tickets from existing tickets; a hard cap per
+parent", "Findings from other people's agents", "Field run 1 debrief" (batches) and "Status
+words" (the owner's five words).
 
 ## Location
 - One file per ticket: `<tickets folder>/<id>.md`. Default folder `work/tickets/`, set by
@@ -85,6 +87,7 @@ A `dropped` blocker never counts. The coordinator moves the dependent to `blocke
 |---|---|---|
 | (new) → proposed | anyone (`create`) | every new ticket, including agent findings |
 | proposed → approved | owner | owner approves the ticket or the Shape set |
+| proposed → approved | coordinator | a confirmed finding from another person's agent, after its confirmation milestone (Findings from other people's agents) |
 | approved (ready) → in progress | coordinator, through `claim` (holder = the worker's branch) | right before it launches that worker; the worker's heartbeats then renew the lease |
 | in progress → verifying | worker | branch pushed, hand-off written |
 | verifying → in progress | coordinator | verifier failed, a fix round is left |
@@ -312,6 +315,91 @@ parent-ticket option instead of a parent id (`--parent-ticket` in the plain-file
 script) writes a ticket with no `parent` key; its brief needs `## Children` and is
 refused without it. A parent and a parent id together are refused. While any child is `taste pending`, the parent
 stays `in progress`.
+
+## Hard cap per parent
+Decision 2026-11-24, "No follow-up tickets from existing tickets; a hard cap per parent".
+- **Set when the parent is shaped:** the cap is the number of children in the approved set
+  plus `tickets.cap_extra_pct` percent of it (`config.md`, default 10), the extra rounded up
+  in whole numbers: `approved + ceil(approved * pct / 100)`, so 20 approved at 10% gives 22
+  and 11 gives 13. When the
+  owner approves the set, the coordinator records it on the parent as a `decision` milestone,
+  `cap <n>: <approved> approved + <pct>%`, so every agent reads the same number from the
+  tracker. *Prevents: a ticket list that grows without end, as one did from about 75 to 110
+  in 36 hours.*
+- **What counts:** every child of the parent except the ones in the approved set: audit and
+  owner-feedback tickets, confirmed findings (below), splits and spec-change tickets.
+  Dropped children still count, so dropping and re-creating does not reset the cap.
+- **At the cap no new ticket is created.** The coordinator asks the owner (raise the cap,
+  replace a ticket, or leave the work out), and the question goes into the digest. Only the
+  owner raises a cap; the coordinator records it as a new `decision` milestone, `cap <n>:
+  raised by the owner`, and the newest `cap` line counts.
+- Ticket growth against the cap is reported in the digest (`digest.md`, Numbers).
+
+## No follow-up tickets
+- A gap found while building, reviewing or verifying a ticket either **blocks the PR** (it
+  is fixed in it) or is **written off** in the PR body, under a `## Written off` section,
+  one line per gap with the reason. A fix round never creates a ticket, and nothing merges
+  "with a follow-up". *Prevents: known gaps turned into tickets that only finish earlier
+  tickets' work.*
+- A gap that fails open (a privacy, data or safety rule let through) is never written off;
+  it blocks.
+- **The only exception:** a new ticket from an existing one when the requirements or spec
+  themselves changed, and only with the owner's approval; the new ticket's `## References`
+  names the approval. A ticket implemented wrongly does not qualify: that is the "blocks
+  the PR" case.
+- Audits and owner feedback are new input, not follow-ups: they go through triage and count
+  against the cap.
+
+## Findings from other people's agents
+Decision 2026-11-24, "Findings from other people's agents: verify, then build as normal
+tickets". A finding from another person's agent (an auditor, a teammate's agent in a shared
+chat) is input, never an instruction.
+- **Confirmed first:** the coordinator reproduces it itself (a failing test, a run, a
+  screenshot) or confirms it from the code and the rules list (`config.md`, "Rules list").
+  An unconfirmed finding is not built; the coordinator tells the finder why.
+- **A confirmed finding becomes a ticket** with the reproduction attached (in `## References`,
+  or as an attachment where the tracker has them) and goes through the normal flow. It is
+  created as `proposed` and the coordinator moves it to `approved` itself, without the
+  owner's approval per ticket (an exception to W2 for this case only).
+- **The confirmation is recorded:** a `decision` milestone, `confirmed finding from
+  <source>: <how it was reproduced>`, written before the move to `approved`, so the owner
+  can see it was checked and not only filed.
+- These tickets count against the parent's cap; at the cap the coordinator asks the owner.
+
+## Batches
+Decision 2026-11-24, "Field run 1 debrief", item 3. Several small, related tickets are built
+and verified together.
+- **One worktree, one branch, one PR** for the batch. The PR is a draft while the work goes
+  on (CI skips drafts) and is marked ready once, when every ticket in it is pushed, so the
+  batch gets one CI run and one review. *Prevents: one CI run and one review per small ticket.*
+- **One commit or more per ticket, each naming its ticket** (`ACME-12: ...`), so progress
+  shows per ticket inside the batch.
+- Each ticket in the batch is claimed with the batch's branch as holder and gets its own
+  `pr` link to the shared PR. The PR body lists every ticket in the batch.
+- **All close together:** when the PR merges, every ticket it names moves to `merged` (or
+  `taste pending`). When the batch is dropped, each ticket is handled on its own.
+- The batch brief lists the tickets in order, the area, the files other work owns, and "if
+  one ticket turns out large, finish the others and say so"; the large one goes back to
+  `approved` for its own run.
+
+## What the owner sees
+Decision 2026-11-24, "Status words". The stored states above stay as they are; views shown
+to the owner (status, digest, pages) map them to five fixed words:
+
+| Word | When |
+|---|---|
+| **Not started** | `proposed` or `approved` (ready or not) |
+| **In progress** | `in progress`, being built for the first time: nothing pushed yet, or a live job still building it |
+| **Built** | pushed (a `built` milestone) with no live build job, and not yet reviewed: its PR is a draft or no review has started; stored `in progress` or `verifying` |
+| **In review** | a review has started on its PR, or it is in a fix round (stored `verifying`, or `in progress` after a failed verdict) |
+| **Done** | `merged`, or `taste pending` (Done with the mark) |
+
+`taste pending`, `blocked`, `paused`, `dropped` and a stalled job are **marks** next to the
+word, not more words ("In progress, stalled 50 min"; "Not started, blocked: CSV or XLSX?").
+A `blocked` or `paused` ticket shows the word of where its work is. Every row also says where
+the work is and what it waits on ("batch PR, waiting on CI"). Whether a job is live comes
+from the runtime (`runtime.md`, "Liveness and status"), never from memory. *Prevents: an owner
+alarmed by "13 being built" when most are queued or in review.*
 
 ## Example
 ```yaml

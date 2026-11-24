@@ -13,15 +13,20 @@
 //       Prints JSON: main checkout, project, settings files, tracker adapter and its file,
 //       tickets folder, run folder, digests folder, budgets. Exit 1 on unreadable settings.
 //   node status.mjs show '<argument>' [--tickets <folder> | --get '<command with {id}>'] [--find-ready '<command>']
+//                   [--jobs '<runtime status --json command>' [--sample '<runtime sample command>']]
 //                   [--run-folder <dir>] [--digests <dir>] [--now <UTC timestamp>]
 //       Checks the grammar first (usage and exit 2, nothing read), then reads and prints the
 //       scope. Plain files: --tickets is the tickets folder, every entry of which is read
 //       (as /ax:ship reads it). Other trackers: --get and --find-ready are the adapter's
 //       rows for those verbs, with --json. Every scope but `digest` needs one of the two.
+//       --jobs is the runtime's `status --json` (liveness: process check plus grade); with it,
+//       every row shows the owner's five words (runtime-view.mjs), and the folder it names
+//       (`runtime_dir`) is read for job records, accounts and lanes. --sample (agents only)
+//       is the runtime's capacity sample, shown as printed.
 //
 // Accepted grammar (the whole argument, after trimming spaces at both ends):
 //   (empty)      /^$/                          overview
-//   agents       /^agents$/                    running workers and verifiers
+//   agents       /^agents$/                    runtime jobs, queue, accounts, capacity, lanes, workers
 //   digest       /^digest$/                    newest digest plus "Decided for you" since it
 //   wave <n>     /^wave (0|[1-9][0-9]*)$/      roll-up of one wave
 //   <id>         /^[A-Za-z0-9][A-Za-z0-9_-]*$/ one ticket, or the roll-up of a parent ticket;
@@ -38,6 +43,10 @@ import {
   ID_RE, WAVE_LINE_RE, LIST_LINE_RE, TreeInputError, shown, naturalCompare, expandRange, childIds, parseBody, otherEol,
   readTicketsFolder, walkTree, descendantsOf,
 } from '../../../scripts/lib/tree.mjs';
+import { runtimeSettings, mergeSettings, machineProblems } from '../../../scripts/lib/runtime/config.mjs';
+import {
+  parseJobsJson, readRuntime, jobsOf, ownerStatus, rowLine, otherJobs, runtimeIdle, runtimeSections, showDoneRow, jobPhrase, hasLiveJob, RuntimeError, LIVE_GRADES,
+} from './runtime-view.mjs';
 
 // The ticket tree (the "## Children" grammar, heading allow-list, ranges, whole-tree walk and
 // line endings) is scripts/lib/tree.mjs, the same module /ax:ship's gate uses.
@@ -60,7 +69,7 @@ export const USAGE = `usage: /ax:status [scope]
   (nothing)     one-screen overview
   <ticket id>   one ticket: state, worker, last milestones, evidence   (ACME-12)
   <parent id>   roll-up of a parent ticket's children                  (ACME-10)
-  agents        running workers and verifiers
+  agents        runtime jobs, queue, accounts, capacity, lanes, workers
   wave <n>      roll-up of one wave                                    (wave 2)
   digest        the latest morning digest, and "Decided for you" since it`;
 
@@ -139,7 +148,7 @@ export function clock(ms, now) {
 
 export const EVENTS = ['approved', 'started', 'built', 'verifying', 'verified', 'failed', 'merged', 'blocked', 'dropped',
   'needs-decision', 'decision', 'signal', 'proposed', 'granted', 'paused', 'resumed', 'stopped', 'budget-hit',
-  'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end'];
+  'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end', 'revert', 'fix-forward', 'written-off', 'handover'];
 const LINE_RE = /^(\S+) (\S+) (\S+)(?: (.*))?$/;
 const DFY_CHECKED = /^decided[- ]for[- ]you/i;
 // Lines checked against DFY_RE: the contract's `decision` lines whose detail starts with
@@ -261,6 +270,33 @@ export function runLogFooter(log, now) {
 // ---------------------------------------------------------------------------
 // Decided for you (digest.md, run-log.md)
 
+// The coordinator's other decisions taken alone (run-log.md, "Merges and handovers"), each
+// with its own accepted grammar, matched against the whole line.
+const TS = '([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z)';
+export const MERGE_EVENT_RES = {
+  revert: new RegExp(`^${TS} revert - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); ([^;]+); (\\S.*)$`),
+  'fix-forward': new RegExp(`^${TS} fix-forward - (#[1-9][0-9]*|-) ([0-9a-f]{7,40}); tickets ([A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*); fix (#[1-9][0-9]*|-); (\\S.*)$`),
+  'written-off': new RegExp(`^${TS} written-off ([A-Za-z0-9_][A-Za-z0-9_-]*) (#[1-9][0-9]*|-); ([^;]+); (\\S.*)$`),
+  handover: new RegExp(`^${TS} handover - from ([A-Za-z0-9_.-]+); to ([A-Za-z0-9_.-]+); (\\S.*)$`),
+};
+const SHAPES = {
+  revert: '"revert - <pr> <sha>; tickets <ids>; <failing check>; <note>"',
+  'fix-forward': '"fix-forward - <pr> <sha>; tickets <ids>; fix <pr>; <note>"',
+  'written-off': '"written-off <id> <pr>; <gap>; <reason>"',
+  handover: '"handover - from <who>; to <who>; <note>"',
+};
+
+/** The digest line for one of those events, or { rule } when the line is malformed. */
+export function mergeEventLine(event, raw) {
+  const m = MERGE_EVENT_RES[event].exec(raw);
+  if (!m) return { rule: `${event} line does not match ${SHAPES[event]}` };
+  if (event === 'revert') return { line: `- Reverted ${m[2]} (${m[3]}; ${m[4].split(',').join(', ')}) after ${m[5].trim()} failed. ${sentence(m[6])}` };
+  if (event === 'fix-forward') return { line: `- Fixed forward after ${m[2]} (${m[3]}; ${m[4].split(',').join(', ')}) instead of reverting; fix ${m[5] === '-' ? 'PR not open yet' : m[5]}. ${sentence(m[6])}` };
+  // The same words as a gap read from a PR body's "## Written off" section (digest.md).
+  if (event === 'written-off') return { line: `- ${m[2]}: written off (fails safe): ${m[4].trim()}. ${sentence(m[5])}` };
+  return { line: `- Coordination handed over from ${m[2]} to ${m[3]}. ${sentence(m[4])}` };
+}
+
 /** The first rule a checked line breaks, or null when it is accepted. */
 export function dfyRule(raw) {
   const m = DFY_RE.exec(raw);
@@ -288,6 +324,13 @@ export function decidedForYou(text, after = 0) {
     const n = i + 1;
     const raw = rawLine.replace(/\r$/, '');
     if (n <= after) return;
+    const event = (LINE_RE.exec(raw) ?? [])[2];
+    if (Object.hasOwn(MERGE_EVENT_RES, event ?? '')) {
+      const r = mergeEventLine(event, raw);
+      if (r.rule) malformed.push(`- Malformed run-log line ${n}: ${r.rule}.`);
+      else decisions.push(r.line);
+      return;
+    }
     if (!looksDecidedForYou(raw)) return;
     const rule = dfyRule(raw);
     if (rule) return malformed.push(`- Malformed run-log line ${n}: ${rule}.`);
@@ -331,6 +374,8 @@ function git(args, cwd) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+const isMapping = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 /** Where everything is, for the project the current directory belongs to. */
 export function where(cwd = process.cwd(), env = process.env) {
   const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
@@ -371,6 +416,21 @@ export function where(cwd = process.cwd(), env = process.env) {
     if (v !== null && typeof v !== 'number') throw new Fail(`${settingsFile}: ${what} must be a number or null`);
     return v;
   };
+  // The accounts the runtime uses: the same layers as the runtime (runtime.md, "Settings"):
+  // domain defaults, the project file, then the machine file, which is where accounts live.
+  const machineFile = path.join(cfg, 'stax', 'machine.yml');
+  const machine = fs.existsSync(machineFile) ? readYamlFile(machineFile) : null;
+  const mp = machineProblems(machine);
+  if (mp.length) throw new Fail(`${machineFile}: ${mp.join('; ')}`);
+  const layered = mergeSettings(isMapping(dig(d, 'defaults')) ? dig(d, 'defaults') : {}, p ?? {});
+  let section = Object.hasOwn(layered, 'runtime') ? layered.runtime : null;
+  if (isMapping(machine?.runtime)) section = mergeSettings(isMapping(section) ? section : {}, machine.runtime);
+  let rs;
+  try {
+    rs = runtimeSettings(section);
+  } catch (err) {
+    throw new Fail(`${settingsFile ?? domainFile}${machine?.runtime ? ` (with ${machineFile})` : ''}: runtime: ${err.message}`);
+  }
   return {
     main,
     project,
@@ -384,6 +444,7 @@ export function where(cwd = process.cwd(), env = process.env) {
     space: str(dig(p, 'tracker', 'space'), 'tracker.space'),
     github: dig(d, 'identity', 'github'),
     run_folder: runFolder,
+    runtime: { accounts: rs.accounts.map((a) => a.name), reserved: rs.reserved },
     docs_location: docsLocation,
     digests: docsLocation === 'repo' ? path.join(main, digestsRel) : null,
     digests_setting: digestsRel,
@@ -703,23 +764,60 @@ function label(t) {
   return `${t.id} ${t.title}`;
 }
 
-/** One line describing an in-flight ticket. */
-function flightLine(t, events, now) {
+/**
+ * The text for a ticket's stored state, as the "where" of its row when no runtime job says
+ * more: running only from a heartbeat, a verifier from the run log, readiness from find ready.
+ */
+function ticketWhere(t, ctx) {
+  const { events, now, ready, tickets } = ctx;
   const live = liveness(t, now);
-  if (live?.kind === 'running') return `- ${label(t)}: running (${t.claimed_by}), heartbeat ${since(now - live.age, now)}.`;
-  if (live?.kind === 'not-running') return `- ${label(t)}: claimed, not running. ${cap(live.why)} (${t.claimed_by}).`;
-  if (live?.kind === 'no-claim') return `- ${label(t)}: in progress with no claim, not running.`;
+  if (live?.kind === 'running') return `running (${t.claimed_by}), heartbeat ${since(now - live.age, now)}`;
+  if (live?.kind === 'not-running') return `claimed, not running: ${live.why} (${t.claimed_by})`;
+  if (live?.kind === 'no-claim') return 'in progress with no claim, so nobody is on it';
   if (t.state === 'verifying') {
     const v = openVerifier(t.id, events);
-    return v ? `- ${label(t)}: verifying, verifier launched ${since(v.ts, now)} (run log line ${v.n}).`
-      : `- ${label(t)}: verifying; no open verifier launch in the run log.`;
+    return v ? `verifying, verifier launched ${since(v.ts, now)} (run log line ${v.n})` : 'verifying; no open verifier launch in the run log';
   }
-  if (t.state === 'paused') return `- ${label(t)}: paused (${t.claimed_by ?? 'no claim'}).`;
-  return `- ${label(t)}: ${t.state}.`;
+  if (t.state === 'paused') return `paused (${t.claimed_by ?? 'no claim'})`;
+  if (t.state === 'proposed') return 'proposed, not approved yet';
+  if (t.state === 'approved') {
+    if ((ready ?? []).includes(t.id)) return 'ready';
+    const open = waitsFor(t, tickets);
+    return `waits for ${open || 'a blocker on the same surface to clear taste'}`;
+  }
+  return t.state;
+}
+
+/** The owner's word, marks and where for a ticket, from its jobs (when read) and the ticket. */
+function statusOf(t, ctx) {
+  if (!ctx.st) ctx.st = new Map();
+  if (!ctx.st.has(t.id)) {
+    ctx.st.set(t.id, ownerStatus(t, ctx.rt ? jobsOf(ctx.rt.jobs, t.id) : [], { now: ctx.now, live: liveness(t, ctx.now), ticketWhere: ticketWhere(t, ctx), verifierOpen: openVerifier(t.id, ctx.events) !== null }));
+  }
+  return ctx.st.get(t.id);
+}
+
+const row = (t, ctx) => rowLine(t, statusOf(t, ctx));
+const ACTIVE_WORDS = ['In progress', 'In review', 'Built'];
+
+/** One section per active word, rows in wave and id order; empty words print nothing. */
+function wordSections(list, ctx, out) {
+  for (const w of ACTIVE_WORDS) {
+    const rows = list.filter((t) => t.state !== 'dropped' && statusOf(t, ctx).word === w);
+    section(`${w} (${rows.length})`, rows.map((t) => row(t, ctx)), out);
+  }
+}
+
+/** Done rows merged in the last 30 minutes; older ones drop to the "Done (n)" summary. */
+function freshDone(list, ctx, out) {
+  const rows = list.filter((t) => statusOf(t, ctx).word === 'Done' && showDoneRow(t, ctx.events, ctx.now));
+  section('Done in the last 30 min', rows.map((t) => row(t, ctx)), out);
 }
 
 /** The Needs-you line for in-progress work that is not running (no heartbeat, or no claim). */
-function livenessLines(t, now) {
+function livenessLines(t, now, ctx = null) {
+  // A live runtime job is the work itself: its process is checked, so a missing heartbeat is no alarm.
+  if (ctx?.rt && hasLiveJob(ctx.rt.jobs, t.id)) return [];
   const live = liveness(t, now);
   if (live?.kind === 'not-running') return [`- ${label(t)}: claimed, not running. ${cap(live.why)} from ${t.claimed_by}; restart or release it.`];
   if (live?.kind === 'no-claim') return [`- ${label(t)}: in progress with no claim, so nobody is on it; claim it for a worker or move it back.`];
@@ -727,8 +825,8 @@ function livenessLines(t, now) {
 }
 
 /** Items that need the owner, over a set of tickets and the run log. */
-function needsYou(list, all, events, errors, now) {
-  const out = list.flatMap((t) => livenessLines(t, now));
+function needsYou(list, all, events, errors, now, ctx = null) {
+  const out = list.flatMap((t) => livenessLines(t, now, ctx));
   for (const t of list.filter((x) => x.state === 'blocked')) out.push(`- ${label(t)}: blocked. ${sentence(t.blocked_reason ?? 'No reason given')}`);
   for (const t of list.filter((x) => x.state === 'proposed')) {
     const day = proposedSince(t);
@@ -753,24 +851,26 @@ function needsYou(list, all, events, errors, now) {
   return out;
 }
 
-function counts(list) {
-  const c = { done: 0, taste: 0, flight: 0, blocked: 0, left: 0, dropped: 0 };
+function counts(list, ctx) {
+  const c = { done: 0, taste: 0, 'In progress': 0, 'In review': 0, Built: 0, 'Not started': 0, blocked: 0, dropped: 0 };
   for (const t of list) {
-    if (t.state === 'merged') c.done++;
-    else if (t.state === 'taste pending') { c.done++; c.taste++; }
-    else if (['in progress', 'verifying', 'paused'].includes(t.state)) c.flight++;
-    else if (t.state === 'blocked') c.blocked++;
-    else if (t.state === 'dropped') c.dropped++;
-    else c.left++;
+    if (t.state === 'dropped') { c.dropped++; continue; }
+    const w = statusOf(t, ctx).word;
+    if (w === 'Done') {
+      c.done++;
+      if (t.state === 'taste pending') c.taste++;
+    } else c[w]++;
+    if (t.state === 'blocked') c.blocked++;
   }
   c.total = list.length - c.dropped;
+  c.flight = c['In progress'] + c['In review'] + c.Built;
   return c;
 }
 
 function countLine(c) {
-  const parts = [`${c.done} of ${c.total} done${c.taste ? ` (${c.taste} taste pending)` : ''}`, `${c.flight} in flight`];
+  const parts = [`${c.done} of ${c.total} done${c.taste ? ` (${c.taste} taste pending)` : ''}`,
+    `${c['In progress']} in progress`, `${c['In review']} in review`, `${c.Built} built`, `${c['Not started']} not started`];
   if (c.blocked) parts.push(`${c.blocked} blocked`);
-  parts.push(`${c.left} left`);
   if (c.unreadable) parts.push(`${c.unreadable} unreadable`);
   return parts.join(', ');
 }
@@ -821,7 +921,7 @@ function subtree(id, ctx) {
 /** Counts for a root's subtree; a listed child with no readable ticket counts as unreadable, never done. */
 function subtreeCounts(id, ctx) {
   const s = subtree(id, ctx);
-  const c = counts(s.list);
+  const c = counts(s.list, ctx);
   c.unreadable = s.missing;
   c.total += s.missing;
   return c;
@@ -837,27 +937,21 @@ function rollup(heading, list, ctx, scope = null, missing = 0, self = null) {
   list = [...list].sort(byOrder);
   const ids = scope ?? new Set(list.map((t) => t.id));
   const unreadable = errors.filter((e) => ids.has(e.id) || list.some((t) => t.blocked_by.includes(e.id)));
-  const c = counts(list);
+  const c = counts(list, ctx);
   c.unreadable = missing;
   c.total += missing;
   const out = [`${heading}: ${countLine(c)}.`];
   // The rolled-up ticket itself, when it is claimed work (a claimed parent): running only from its heartbeat.
   const own = self && liveness(self, now) ? [self] : [];
-  const needs = [...own.flatMap((t) => livenessLines(t, now)), ...needsYou(list, tickets, events, unreadable, now), ...treeLines(tree, ids)];
+  const needs = [...own.flatMap((t) => livenessLines(t, now, ctx)), ...needsYou(list, tickets, events, unreadable, now, ctx), ...treeLines(tree, ids)];
   if (needs.length) section('Needs you', needs, out);
   else out.push('', 'Needs you: nothing.');
-  section('In flight', [...own, ...list.filter((t) => ['in progress', 'verifying', 'paused'].includes(t.state))].map((t) => flightLine(t, events, now)), out);
+  wordSections([...own, ...list], ctx, out);
   section('Taste to try', list.filter((t) => t.state === 'taste pending').map((t) => `- ${label(t)}`), out);
-  const left = list.filter((t) => ['approved', 'proposed'].includes(t.state));
-  const readyHere = ready.filter((id) => left.some((t) => t.id === id)).map((id) => tickets.get(id));
-  const waiting = left.filter((t) => !ready.includes(t.id));
-  const leftLines = readyHere.map((t) => `- ${label(t)}: ready.`);
-  for (const t of waiting) {
-    if (t.state === 'proposed') { leftLines.push(`- ${label(t)}: proposed, not approved yet.`); continue; }
-    const open = waitsFor(t, tickets);
-    leftLines.push(`- ${label(t)}: waits for ${open || 'a blocker on the same surface to clear taste'}.`);
-  }
-  section(`Left (${left.length})`, leftLines, out);
+  const left = list.filter((t) => t.state !== 'dropped' && statusOf(t, ctx).word === 'Not started');
+  const readyFirst = [...left.filter((t) => ready.includes(t.id)).sort((x, y) => ready.indexOf(x.id) - ready.indexOf(y.id)), ...left.filter((t) => !ready.includes(t.id))];
+  section(`Not started (${left.length})`, readyFirst.map((t) => row(t, ctx)), out);
+  freshDone(list, ctx, out);
   const done = list.filter((t) => ['merged', 'taste pending'].includes(t.state)).map((t) => t.id);
   if (done.length) out.push('', ...wrapIds(`Done (${done.length}):`, done));
   const dropped = list.filter((t) => t.state === 'dropped').map((t) => t.id);
@@ -872,7 +966,7 @@ function rollup(heading, list, ctx, scope = null, missing = 0, self = null) {
   if (left.length || c.flight) {
     const sizes = ['S', 'M', 'L'].map((s) => [s, left.filter((t) => t.size === s).length]).filter(([, k]) => k).map(([s, k]) => `${k} ${s}`);
     const m = median(spans);
-    out.push(`Pace: ${left.length} left${sizes.length ? ` (${sizes.join(', ')})` : ''}, ${c.flight} in flight${m === null ? '; no merged ticket with a start in the run log yet' : `; a ticket took a median ${ago(m)} from start to merge (${spans.length} merged)`}.`);
+    out.push(`Pace: ${left.length} not started${sizes.length ? ` (${sizes.join(', ')})` : ''}, ${c.flight} in progress, in review or built${m === null ? '; no merged ticket with a start in the run log yet' : `; a ticket took a median ${ago(m)} from start to merge (${spans.length} merged)`}.`);
   }
   if (ctx.gathered) out.push(SHORT_NOTE);
   return out;
@@ -885,15 +979,27 @@ function viewOverview(ctx) {
   const parents = all.filter((t) => isParent(t) && ['approved', 'in progress'].includes(t.state)).sort(byOrder);
   const out = [`Status at ${clock(now, now)}`];
   for (const p of parents) out.push(`${label(p)}: ${countLine(subtreeCounts(p.id, ctx))}.`);
-  if (!parents.length && children.length) out.push(`${countLine(counts(children))}.`);
-  const needs = [...needsYou(all, tickets, events, errors, now), ...treeLines(tree)];
+  if (!parents.length && children.length) out.push(`${countLine(counts(children, ctx))}.`);
+  const needs = [...needsYou(all, tickets, events, errors, now, ctx), ...treeLines(tree)];
+  // Work comes from every ticket and every runtime job, so a new kind of work cannot fall off.
+  const work = all.filter((t) => !isParent(t) || liveness(t, now)).sort(byOrder);
+  if (ctx.rt) {
+    if (ctx.rt.paused) out.push('Launches are paused; running jobs go on to their end. /ax:resume allows new ones.');
+    const busy = work.some((t) => ['In progress', 'In review'].includes(statusOf(t, ctx).word));
+    if (runtimeIdle(ctx.rt.jobs) && !busy) out.push(`Idle: nothing is queued or running.${needs.length ? ' What would unblock work is under Needs you.' : ''}`);
+  }
   out.push('', needs.length ? 'Needs you' : 'Needs you: nothing.', ...needs);
-  section('In flight', all.filter((t) => (!isParent(t) || liveness(t, now)) && ['in progress', 'verifying', 'paused'].includes(t.state)).sort(byOrder).map((t) => flightLine(t, events, now)), out);
+  wordSections(work, ctx, out);
   section('Taste to try', children.filter((t) => t.state === 'taste pending').sort(byOrder).map((t) => `- ${label(t)}`), out);
   if (ready.length) {
     const first = ready.slice(0, 5).map((id) => tickets.get(id)).filter(Boolean).map((t) => `- ${label(t)}`);
     const more = parents.length === 1 ? `/ax:status ${parents[0].id}` : '/ax:status <parent id>';
     section(`Next up (${ready.length} ready)`, ready.length > 6 ? [...first, `- ... ${ready.length - 5} more: ${more}`] : ready.map((id) => tickets.get(id)).filter(Boolean).map((t) => `- ${label(t)}`), out);
+  }
+  freshDone(children.sort(byOrder), ctx, out);
+  if (ctx.rt) {
+    const other = otherJobs(ctx.rt.jobs, new Set(tickets.keys()), now);
+    section(`Other jobs (${other.length})`, other.map((j) => `- ${sentence(cap(jobPhrase(j, now)))}${j.tickets.length ? ` Names ${j.tickets.join(', ')}, not in the tickets read.` : ''}`), out);
   }
   if (ctx.gathered) out.push('', SHORT_NOTE);
   const footer = runLogFooter(log, now);
@@ -904,11 +1010,10 @@ function viewOverview(ctx) {
 function viewTicket(t, ctx) {
   const { tickets, events, now } = ctx;
   const live = liveness(t, now);
-  const state = live?.kind === 'running' ? 'in progress, running' : live?.kind === 'not-running' ? 'in progress, claimed, not running'
-    : live?.kind === 'no-claim' ? 'in progress with no claim, not running' : t.state;
-  const out = [`${label(t)}: ${state}.`];
-  if (live?.kind === 'not-running') out.push(`Needs you: ${live.why} from ${t.claimed_by}; restart or release it.`);
-  if (live?.kind === 'no-claim') out.push('Needs you: nobody holds it; claim it for a worker or move it back.');
+  const out = [row(t, ctx).slice(2), `Stored state: ${t.state}.`];
+  const jobAlive = ctx.rt && hasLiveJob(ctx.rt.jobs, t.id);
+  if (live?.kind === 'not-running' && !jobAlive) out.push(`Needs you: ${live.why} from ${t.claimed_by}; restart or release it.`);
+  if (live?.kind === 'no-claim' && !jobAlive) out.push('Needs you: nobody holds it; claim it for a worker or move it back.');
   if (t.state === 'blocked') out.push(`Needs you: ${sentence(t.blocked_reason ?? 'no reason given')}`);
   if (t.state === 'taste pending') out.push('Needs you: taste to try; its code is on the integration branch.');
   if (t.state === 'proposed') out.push('Needs you: waiting for approval.');
@@ -933,6 +1038,10 @@ function viewTicket(t, ctx) {
   out.push('', `Last milestones (${ms.length} of ${t.milestones.length})`, ...ms.map((m) => `- ${m.line}`));
   const mine = events.filter((e) => e.ticket === t.id).slice(-5);
   if (mine.length) out.push('', `Run log (last ${mine.length})`, ...mine.map((e) => `- ${clock(e.ts, now)} ${e.event}${e.detail ? ` ${e.detail}` : ''}`));
+  if (ctx.rt) {
+    const js = jobsOf(ctx.rt.jobs, t.id);
+    out.push('', `Runtime jobs (${js.length})`, ...(js.length ? js.map((j) => `- ${sentence(cap(jobPhrase(j, now)))}`) : ['- None.']));
+  }
   return out;
 }
 
@@ -976,12 +1085,22 @@ function viewAgents(ctx) {
   const children = [...tickets.values()].filter((t) => !isParent(t)).sort(byOrder);
   const workers = [...tickets.values()].filter((t) => liveness(t, now) !== null).sort(byOrder);
   const verifiers = children.filter((t) => t.state === 'verifying');
-  const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind).length;
-  const head = [`${k('running')} worker${k('running') === 1 ? '' : 's'} running`];
+  // With the runtime read, "running" is its live jobs (process check plus grade, the same
+  // count as the Runtime section below), and a ticket a live job works on is never flagged.
+  const liveJob = (t) => Boolean(ctx.rt) && hasLiveJob(ctx.rt.jobs, t.id);
+  const k = (kind) => workers.filter((t) => liveness(t, now).kind === kind && !(kind !== 'running' && liveJob(t))).length;
+  const liveRt = ctx.rt ? ctx.rt.jobs.filter((j) => j.state === 'running' && LIVE_GRADES.has(j.grade)) : null;
+  const nWorkers = liveRt ? liveRt.filter((j) => j.kind !== 'review').length : k('running');
+  const head = [`${nWorkers} worker${nWorkers === 1 ? '' : 's'} running`];
+  if (liveRt) {
+    const nReviews = liveRt.length - nWorkers;
+    head.push(`${nReviews} review${nReviews === 1 ? '' : 's'} running`);
+  }
   if (k('not-running')) head.push(`${k('not-running')} claimed, not running`);
   if (k('no-claim')) head.push(`${k('no-claim')} in progress with no claim`);
   head.push(`${verifiers.length} ticket${verifiers.length === 1 ? '' : 's'} verifying`);
   const out = [`Agents at ${clock(now, now)}: ${head.join(', ')}.`];
+  if (ctx.rt) out.push(...runtimeSections(ctx.rt, { now, accounts: ctx.runtimeCfg?.accounts ?? [], reserved: ctx.runtimeCfg?.reserved ?? [], sample: ctx.sample }), '', 'From ticket heartbeats');
   const spend = (id) => {
     if (!budget) return '';
     const s = budget.get(id);
@@ -1088,10 +1207,29 @@ export async function show(arg, opts = {}) {
     g = { ...got, errors: got.errors.filter((e) => !named.has(e.id) && !(scope.kind === 'id' && e.id === scope.id)), gathered: true, failedScope: got.errors.find((e) => e.id === scope.id) };
   }
   markNotTickets(log, g.notTickets);
-  const ctx = { ...g, tree, events: log.events, log, now };
+  const run = opts.run ?? runShell;
+  let rt = null;
+  if (opts.jobs !== undefined) {
+    // Liveness comes from the runtime's own status (process check plus grade), never memory.
+    const r = await run(opts.jobs);
+    if (r.status !== 0) throw new Fail(`status: the runtime status failed: ${(r.stderr || '').split('\n')[0] || `exit ${r.status}`}`);
+    try {
+      rt = readRuntime(parseJobsJson(r.stdout));
+    } catch (err) {
+      if (err instanceof RuntimeError) throw new Fail(err.message);
+      throw err;
+    }
+  }
+  const ctx = { ...g, tree, events: log.events, log, now, rt };
   if (scope.kind === 'overview') return viewOverview(ctx).join('\n');
   if (scope.kind === 'agents') {
-    return viewAgents({ ...ctx, budget: readBudget(path.join(runFolder, 'budget.jsonl')), caps: w.budgets ?? { per_ticket_usd: null, per_ticket_tokens: null } }).join('\n');
+    let sample = null;
+    if (rt && opts.sample !== undefined) {
+      // `runtime.mjs sample` exits 0 (launches may go on) or 1 (the gate says stop); both are answers.
+      const r = await run(opts.sample);
+      sample = (r.status === 0 || r.status === 1) && r.stdout.trim() ? { lines: r.stdout.trim().split('\n') } : { error: (r.stderr || '').split('\n')[0] || `exit ${r.status}` };
+    }
+    return viewAgents({ ...ctx, sample, runtimeCfg: w.runtime ?? null, budget: readBudget(path.join(runFolder, 'budget.jsonl')), caps: w.budgets ?? { per_ticket_usd: null, per_ticket_tokens: null } }).join('\n');
   }
   if (scope.kind === 'wave') {
     const list = [...g.tickets.values()].filter((t) => !isParent(t) && t.wave === scope.wave);
@@ -1133,7 +1271,10 @@ async function main(argv) {
     const [arg, ...flags] = rest;
     if (!parseScope(arg)) throw new Fail(`status: "${shown(arg)}" is not a scope; nothing was read.\n${USAGE}`, 2);
     const opts = {};
-    const names = { '--tickets': 'tickets', '--get': 'get', '--find-ready': 'findReady', '--run-folder': 'runFolder', '--digests': 'digests', '--now': 'now' };
+    const names = {
+      '--tickets': 'tickets', '--get': 'get', '--find-ready': 'findReady', '--run-folder': 'runFolder', '--digests': 'digests', '--now': 'now',
+      '--jobs': 'jobs', '--sample': 'sample',
+    };
     for (let i = 0; i < flags.length; i += 2) {
       const key = names[flags[i]];
       if (!key || flags[i + 1] === undefined) throw new Fail(`status: unknown or incomplete option "${shown(flags[i])}"`, 2);

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Checks a domain or project settings file against docs/contracts/config.md before
 // onboarding writes it: the stax YAML subset (read with scripts/lib/yaml.mjs), every key
-// known, every value of the right type, no domain-only key in a project file.
+// known, every value of the right type, no domain-only key in a project file. The `runtime:`
+// section is checked by the runtime's own code (scripts/lib/runtime/config.mjs), so a file
+// onboarding accepts is one the runtime accepts.
 //
 // Usage:
 //   node check-settings.mjs domain  <file>
 //   node check-settings.mjs project <file>
+//   node check-settings.mjs machine <file>   (<config dir>/stax/machine.yml: only
+//       version and runtime.capacity, .accounts, .reserved, .slots; runtime.md, "Settings")
 //
 // Exit 0 and "ok <file>" when the file is valid. Exit 1 with one line per problem on
 // stderr ("<file>: <key>: <problem>") when it is not. Exit 2 on bad usage.
@@ -13,6 +17,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../../../scripts/lib/yaml.mjs';
+import { validateRuntime, runtimeSettings, machineProblems } from '../../../scripts/lib/runtime/config.mjs';
 
 const DOMAIN_ONLY = ['identity', 'allowed', 'never_read', 'password_manager'];
 const ROLES = ['coordinator', 'worker', 'verifier', 'prototyper', 'researcher'];
@@ -34,11 +39,27 @@ const strOrNull = (v) => (v === null || isStr(v) ? null : 'expected a string or 
 const rel = (v) => (isRel(v) ? null : 'expected a repo-relative path without ".."');
 const relOrNull = (v) => (v === null ? null : rel(v));
 const capOrNull = (v) => (v === null || (Number.isInteger(v) && v > 0) ? null : 'expected a whole number above 0, or null');
+// USD caps may also be a quoted decimal ("12.5"), as the runtime and the budget script read them.
+const usdOrNull = (v) => (v === null || (Number.isInteger(v) && v > 0) || (typeof v === 'string' && /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(v) && Number(v) > 0) ? null : 'expected a number above 0 (a decimal is quoted, "12.5"), or null');
 const listOf = (check, what) => (v) => {
   if (!Array.isArray(v)) return `expected a list of ${what} (write [] for none)`;
   for (const [i, item] of v.entries()) {
     const p = check(item);
     if (p) return `item ${i + 1}: ${p}`;
+  }
+  return null;
+};
+const nonNegIntOrNull = (v) => (v === null || (Number.isInteger(v) && v >= 0) ? null : 'expected a whole number of at least 0, or null');
+// The runtime's checks name their own keys ("runtime.guard.mode: ..."), so their problems are
+// passed on as they are. runtimeSettings adds what validateRuntime leaves out (an account
+// entry missing name or config_dir).
+const runtimeSection = (v) => {
+  const problems = validateRuntime(v);
+  if (problems.length) return problems;
+  try {
+    runtimeSettings(v);
+  } catch (err) {
+    return err.problems ?? [err.message];
   }
   return null;
 };
@@ -104,8 +125,10 @@ const PROJECT = {
         decisions: relOrNull,
         handoffs: relOrNull,
         digests: relOrNull,
+        rules: relOrNull,
       },
     },
+    tickets: { required: [], keys: { cap_extra_pct: nonNegIntOrNull } },
     branches: {
       required: [],
       keys: {
@@ -117,7 +140,7 @@ const PROJECT = {
     parallel_limit: (v) => (v === null || (Number.isInteger(v) && v >= 1) ? null : 'expected a whole number of at least 1'),
     budgets: {
       required: [],
-      keys: { per_ticket_usd: capOrNull, per_day_usd: capOrNull, per_ticket_tokens: capOrNull, per_day_tokens: capOrNull },
+      keys: { per_ticket_usd: usdOrNull, per_day_usd: usdOrNull, per_ticket_tokens: capOrNull, per_day_tokens: capOrNull },
     },
     workday_end: (v) => (v === null || (typeof v === 'string' && HHMM_RE.test(v)) ? null : 'expected "HH:MM" (quoted) or null'),
     timezone: (v) => (v === null || (isStr(v) && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/.test(v)) ? null : 'expected an IANA name such as Europe/London'),
@@ -127,6 +150,7 @@ const PROJECT = {
       required: [],
       keys: Object.fromEntries(ROLES.map((r) => [r, { required: [], keys: { model: strOrNull, effort: strOrNull } }])),
     },
+    runtime: runtimeSection,
     run_folder: (v) => (v === null || (isStr(v) && (v.startsWith('/') || v.startsWith('~/'))) ? null : 'expected an absolute path, one starting with ~/, or null'),
   },
 };
@@ -134,7 +158,8 @@ const PROJECT = {
 function walk(value, schema, where, problems) {
   if (typeof schema === 'function') {
     const p = schema(value);
-    if (p) problems.push(`${where}: ${p}`);
+    if (Array.isArray(p)) problems.push(...p);
+    else if (p) problems.push(`${where}: ${p}`);
     return;
   }
   if (!isMap(value)) {
@@ -157,6 +182,12 @@ function walk(value, schema, where, problems) {
 /** Returns the list of problems with a settings value of the given kind. */
 export function checkSettings(kind, data) {
   const problems = [];
+  if (kind === 'machine') {
+    // The runtime's own checks: only machine keys, then the same runtime validation.
+    problems.push(...machineProblems(data));
+    if (!problems.length && isMap(data) && Object.hasOwn(data, 'runtime')) problems.push(...(runtimeSection(data.runtime) ?? []));
+    return problems;
+  }
   if (kind === 'project' && isMap(data)) {
     for (const k of DOMAIN_ONLY) {
       if (Object.hasOwn(data, k)) problems.push(`${k}: domain-only key; it belongs in domain.yml, never in project settings`);
@@ -171,8 +202,8 @@ export function checkSettings(kind, data) {
 
 function main(argv) {
   const [kind, file, ...extra] = argv;
-  if (!['domain', 'project'].includes(kind) || !file || extra.length) {
-    process.stderr.write('usage: node check-settings.mjs domain|project <file>\n');
+  if (!['domain', 'project', 'machine'].includes(kind) || !file || extra.length) {
+    process.stderr.write('usage: node check-settings.mjs domain|project|machine <file>\n');
     return 2;
   }
   let text;

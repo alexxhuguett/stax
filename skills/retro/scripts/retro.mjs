@@ -46,9 +46,9 @@ export const EVENTS = new Set([
   'approved', 'started', 'built', 'verifying', 'verified', 'failed', 'merged', 'blocked',
   'dropped', 'needs-decision', 'decision', 'signal', 'proposed', 'granted', 'paused',
   'resumed', 'stopped', 'budget-hit', 'dev-broken', 'dev-fixed', 'digest', 'run-start',
-  'run-end',
+  'run-end', 'revert', 'fix-forward', 'written-off', 'handover',
 ]);
-const ASK_EVENTS = new Set(['blocked', 'needs-decision', 'granted', 'stopped', 'budget-hit', 'dev-broken', 'decision']);
+const ASK_EVENTS = new Set(['blocked', 'needs-decision', 'granted', 'stopped', 'budget-hit', 'dev-broken', 'decision', 'revert', 'fix-forward', 'written-off', 'handover']);
 
 // docs/contracts/run-log.md, "Decided for you".
 const DFY_CHECKED_RE = /^decided[- ]for[- ]you/i;

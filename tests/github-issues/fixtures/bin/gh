@@ -9,7 +9,7 @@
 // issues { "<n>": { number, title, body, labels [names], state, stateReason,
 // assignees [logins], parent (number|null), blockedBy [numbers], comments [REST] } },
 // checks { "<target>": { exit, stdout, stderr } }, check_runs { "<sha>": [runs] },
-// refs { "<branch>": "<sha>" } (branch heads, also moved by the fake git's push),
+// refs { "<branch>": "<sha>" } (branch heads),
 // barrier { need, arrived } (issue comment waits until `need` callers arrived),
 // inject_before_comment [{ issue, login, body }] (posted just before the next comment
 // on that issue, as if another writer got there first),

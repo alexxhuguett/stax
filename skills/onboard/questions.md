@@ -9,7 +9,7 @@ from" column names; the recommended answer comes from that, never from a guess.
 One question per message, then wait. Every question has this shape:
 
 ```text
-3 of 9 · Branches
+3 of 14 · Branches
 Verified work merges into an integration branch; only /ax:ship reaches production.
 Recommended: dev and main (main exists, dev doesn't yet; I'll create it from main).
 Reply ok, or give your two names.
@@ -50,16 +50,59 @@ always.
 | P3 | Docs location and start-here | `docs.location`, `docs.path`, `docs.start_here` | an existing `docs/` folder, a start-here note, `defaults.docs` | `repo`, `docs`, `docs/start-here.md` (created if missing) | ok, a folder, or a docs adapter name (vault, wiki) |
 | P4 | Branches | `branches.integration`, `branches.production` | local and remote branches; the remote's default branch | `dev` and the default branch (usually `main`); a missing integration branch is created from production | two branch names |
 | P5 | Worktree setup | `worktree.copy` | untracked, ignored files at the repo root that tests need, listed by name only (`.env.test`, local settings); never open them | the test env file if there is one, else `[]` | ok, `none`, or repo-relative paths |
-| P6 | Parallel limit | `parallel_limit` | none | `4` (decision W1; raise it once runs are calm) | a whole number from 1 |
+| P6 | Parallel limit | `parallel_limit` and `runtime.max_jobs`, always the same value | none | `4` (decision W1; raise it once runs are calm) | a whole number from 1 |
 | P7 | Budgets | `budgets.*` | none | no caps for the first run: stax has no token prices yet, so a USD cap can't be checked (cost reads as unknown), and token counts include cache reads; set token caps from the first digest's numbers | `none`, or token caps per ticket and per day |
-| P8 | Workday end | `workday_end`, `timezone` | the system time zone (`readlink /etc/localtime`, or `date +%Z`) | `"18:00"` in the system time zone; Build starts nothing new after it | `HH:MM`, `none`, and optionally an IANA zone |
+| P8 | Outside work hours (guard mode) | `runtime.guard.mode`, `runtime.guard.quiet_hours`, or `workday_end`; and `timezone` | the system time zone (`readlink /etc/localtime`, or `date +%Z`) | `quiet 00:00-09:00` in the system time zone: work goes on, nothing reaches you in that window, it waits for the digest. See "Guard mode" below | `notify`, `quiet HH:MM-HH:MM`, `stop HH:MM`, each optionally with an IANA zone |
 | P9 | Deploy commands | `deploy.commands` | package scripts, Makefile targets and CI steps whose names say deploy, release, publish or a production migration | the commands found; `[]` when none | ok, `none`, or command prefixes |
+| P10 | Accounts pool | `runtime.accounts`, `runtime.reserved`, in the machine file `<config dir>/stax/machine.yml` (never a committed file) | the names of Claude config dirs in the home folder (`ls -d ~/.claude*`, names only; never open them, they hold logins) | `none`: jobs run on this session's account. Offer the other config dirs found as a pool, and ask which one the owner keeps for their own use (`reserved`), so jobs never use up the owner's own account | `none`, or `name=config dir` pairs, then names to reserve |
+| P11 | Machine limits | `runtime.capacity.*`, in the machine file `<config dir>/stax/machine.yml` (limits belong to this machine, not the project) | the machine's memory and cores (`sysctl -n hw.memsize hw.ncpu`, or `nproc` and `free -g`), and free disk (`df -g ~`) | the defaults of the runtime's Settings table, which came from one field run's machine; ask "does this machine lag before that?" Limits are where the machine starts to lag; the runtime stops launches a margin below them | `ok`, or values where it lags: load, free disk in GB, swap-out per minute |
+| P12 | Risky paths and the full local check | `runtime.risky_paths`, `runtime.full_local_check` | CI config (`.github/workflows/`, `.gitlab-ci.yml`), migration folders, the storage layer (folders named `db`, `migrations`, `schema`, `storage`) | the paths found; `idle`: a full local check only when nothing is building, since CI is the full gate | ok, `none` or paths; then `idle`, `never` or `always` |
+| P13 | Ticket cap | `tickets.cap_extra_pct` | none | `10`: a parent may grow by 10% over the approved set, then the coordinator asks you | a whole number from 0 |
+| P14 | Rules list | `docs.rules` | an existing file of rules agents read: `AGENTS.md`, `CLAUDE.md`, or a docs file whose name says rules, privacy, data or security | the file found; else `docs/rules.md`, created with the skeleton of [files.md](files.md). See "Rules list" below | ok, a repo-relative file, or `none` |
+
+## Guard mode (P8)
+
+Runs may go on outside the owner's hours (decision 2026-11-24, "Runs outside work hours").
+Ask in this shape, so the owner sees all three options at once:
+
+```text
+8 of 14 · Outside work hours
+notify: work goes on and alerts reach you at any hour.
+quiet HH:MM-HH:MM: work goes on; nothing reaches you in that window, it waits for the digest.
+stop HH:MM: Build starts nothing new after that time.
+Recommended: quiet 00:00-09:00 (Europe/London). Reply ok, or one of the three.
+```
+
+- `notify` writes `runtime.guard.mode: notify`; `quiet` writes `mode: quiet` and the
+  window, quoted (`"00:00-09:00"`); `stop` writes `workday_end` (quoted) and no guard key.
+  `quiet` without a window is re-asked, so quiet mode never runs with no window to hold
+  alerts in.
+- On a re-run with only `workday_end` set, the recommendation is `stop <that time>`, so the
+  re-run changes nothing unless the owner says so.
+
+## Rules list (P14)
+
+The project's privacy, data, statistics and domain rules, which the verifier attacks and
+every agent reads (decisions 2026-11-24, "Verification checks the output" and "Findings
+from other people's agents").
+- It must be a file **in the repo** that the agent instructions point to, even when the
+  docs live elsewhere: a rule only in a chat or a brief is not read by other people's
+  agents.
+- A new file is staged with the skeleton of [files.md](files.md) and the owner's rules as
+  they give them; never invent a rule. An empty skeleton goes on the closing page under
+  "To fix first", so verification never runs on an empty list unnoticed.
+- With the settings in the domain (P1 `domain`) and no rules file in the repo, recommend
+  `none` and list "rules list missing" under "To fix first": adding a file to a team repo
+  is the team's call.
 
 Write every key a question set, so the file shows what the owner chose. Leave out the
 keys no question asks about (`project`, `docs.decisions`, `docs.handoffs`,
-`docs.digests`, `verify_skill`, `roles`, `run_folder`), and answers of `none` for a key
-whose default is `null` or `[]`, so the built-in defaults of `config.md` apply and a later
-stax release can improve them.
+`docs.digests`, `verify_skill`, `roles`, `run_folder`, and every `runtime` key other than
+those P6, P8 and P12 set), answers of `none` for a key whose default is `null` or
+`[]`, and P11's `ok` (the capacity defaults), so the built-in defaults of `config.md` apply
+and a later stax release can improve them. P10 and P11 go only into the machine file, and
+only when they set something; a machine file that already exists is edited, not replaced,
+since other projects on this machine share it.
 
 ## Skill shell lines (S1, asked after the server-side boundary)
 

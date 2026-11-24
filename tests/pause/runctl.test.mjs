@@ -1,4 +1,4 @@
-// Tests for runctl.mjs. Run: node --test skills/pause/scripts/runctl.test.mjs
+// Tests for skills/pause/scripts/runctl.mjs. Run: node --test tests/pause/runctl.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp, fit } from './runctl.mjs';
+import { checkArgs, formatLog, parseLog, runState, inflight, main, stamp, fit } from '../../skills/pause/scripts/runctl.mjs';
 
-const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runctl.mjs');
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'pause', 'scripts', 'runctl.mjs');
 const NOW = Date.UTC(2026, 10, 10, 13, 30, 42);
 
 function run(args, input = '') {
@@ -22,14 +22,17 @@ function tmpLog(text) {
   return file;
 }
 
-test('args: pause and resume accept only no argument', () => {
+test('args: pause and clean accept only no argument; resume nothing or one ticket id', () => {
   assert.deepEqual(checkArgs('pause', ''), { ok: 'ok' });
   assert.deepEqual(checkArgs('pause', '\n'), { ok: 'ok' });
-  assert.deepEqual(checkArgs('resume', '  \n'), { ok: 'ok' });
+  assert.deepEqual(checkArgs('clean', '  \n'), { ok: 'ok' });
+  assert.deepEqual(checkArgs('resume', '  \n'), { ok: 'whole-run' });
+  assert.deepEqual(checkArgs('resume', 'ACME-12'), { ok: 'ticket', id: 'ACME-12' });
   for (const bad of ['now', 'ACME-12', '--force', '\t', 'x y']) {
     assert.ok(checkArgs('pause', bad).reason, `pause ${JSON.stringify(bad)}`);
-    assert.ok(checkArgs('resume', bad).reason, `resume ${JSON.stringify(bad)}`);
+    assert.ok(checkArgs('clean', bad).reason, `clean ${JSON.stringify(bad)}`);
   }
+  for (const bad of ['now', 'all', '--force', '\t', 'x y', 'acme-12']) assert.ok(checkArgs('resume', bad).reason, `resume ${JSON.stringify(bad)}`);
 });
 
 test('args: stop accepts nothing (whole run) or exactly one ticket id (one ticket)', () => {
@@ -208,4 +211,13 @@ test('fit command line: reads the slot report from a file or stdin', () => {
   assert.equal(r.status, 2);
   r = run(['fit', 'ACME-11']);
   assert.equal(r.status, 2);
+});
+
+test('log: revert, fix-forward, written-off and handover lines are written only in their shapes', () => {
+  const at = Date.UTC(2026, 10, 24, 9, 0);
+  assert.deepEqual(formatLog({ event: 'handover', ticket: '-', detail: 'from pool-a; to pool-b; pool-a hit its limit' }, at), ['2026-11-24T09:00Z handover - from pool-a; to pool-b; pool-a hit its limit']);
+  assert.deepEqual(formatLog({ event: 'fix-forward', ticket: '-', detail: '#52 9c1e4b7; tickets ACME-19; fix -; two tests miss a table' }, at), ['2026-11-24T09:00Z fix-forward - #52 9c1e4b7; tickets ACME-19; fix -; two tests miss a table']);
+  assert.deepEqual(formatLog({ event: 'written-off', ticket: 'ACME-11', detail: '#50; no index; the table is small' }, at), ['2026-11-24T09:00Z written-off ACME-11 #50; no index; the table is small']);
+  assert.throws(() => formatLog({ event: 'revert', ticket: '-', detail: '54 4d2a0e1; tickets ACME-20; unit; no hash sign' }, at), /must match its shape/);
+  assert.throws(() => formatLog({ event: 'handover', ticket: '-', detail: 'pool-b took over' }, at), /must match its shape/);
 });

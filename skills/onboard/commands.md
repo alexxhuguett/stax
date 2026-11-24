@@ -89,13 +89,15 @@ file the hooks would reject:
 ```sh
 node "${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" domain "$STAGE/domain/domain.yml"
 node "${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" project "$STAGE/repo/.stax/config.yml"
+node "${CLAUDE_SKILL_DIR}/scripts/check-settings.mjs" machine "$STAGE/domain/machine.yml"
 ```
 (or `"$STAGE/domain/projects/$REPO.yml"` when P1 put the settings in the domain)
 <!-- cc:end -->
 
 Exit 0 prints `ok <file>`. Exit 1 prints one `<file>: <key>: <problem>` line each: fix the
 staged file and check again. It checks the stax YAML subset, every key and value type of
-`config.md`, and refuses a domain-only key in a project file.
+`config.md`, and refuses a domain-only key in a project file and anything but machine keys
+in the machine file (checked only when one is staged).
 
 ## Diff
 

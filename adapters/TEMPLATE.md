@@ -75,9 +75,10 @@ Every field and state of `docs/contracts/tickets.md` has a home, or an emulation
 
 | Verb | Backend call | Emulation and notes | Fails when |
 |---|---|---|---|
-| `open PR` | <call> | <base defaults to the integration branch; never production outside `/ax:ship`> | <branch not pushed> |
+| `open PR` | <call> | <base defaults to the integration branch; never production outside `/ax:ship`; `draft: true` opens a draft (CI and review skip it), or says how a host without drafts emulates it> | <branch not pushed> |
+| `mark PR ready` | <call> | <turns the draft into a PR ready for review, once, at the end of a batch; already ready is success> | <PR not found; base is production outside `/ax:ship`> |
 | `CI status` | <call> | <maps to pending, pass, fail or none, plus failing names> | <host unreachable> |
-| `merge` | <call> | <one at a time through the coordinator; returns the merge SHA> | <not rebased; CI not green; conflicts> |
+| `merge` | <call> | <the host's merge commit of the PR, pinned to the reviewed head commit, then the branch deleted; never squash, rebase or force; one at a time; the caller has checked review, CI, overlap and risky paths; returns the merge commit SHA> | <head moved since the review; draft or closed PR; base is not the target; conflict; host refuses> |
 
 ## Emulating missing features
 Pick the emulation for each feature the backend lacks, and say which you chose.

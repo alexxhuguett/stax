@@ -25,8 +25,8 @@ const SRC = () => path.join(w.repo, 'src', 'a.js');
 
 // ---- File tools ----
 
-test('the verifier editing source is blocked, for every file tool and both agent names', () => {
-  for (const agent of ['verifier', 'ax:verifier']) {
+test('the verifier editing source is blocked, for every file tool and every verifier name', () => {
+  for (const agent of ['verifier', 'ax:verifier', 'backend-verifier', 'ax:backend-verifier', 'frontend-verifier', 'ax:frontend-verifier']) {
     for (const [tool, input] of [
       ['Write', { file_path: SRC(), content: 'x' }],
       ['Edit', { file_path: SRC(), old_string: 'a', new_string: 'b' }],
@@ -46,6 +46,8 @@ test('the verifier writing inside its evidence folder is allowed (folder not cre
     const file_path = path.join(w.evidence(), rel);
     assert.deepEqual(run(payload('ax:verifier', 'Write', { file_path, content: 'x' })), { decision: 'allow' }, rel);
     assert.deepEqual(run(payload('verifier', 'Edit', { file_path, old_string: 'a', new_string: 'b' })), { decision: 'allow' }, rel);
+    assert.deepEqual(run(payload('ax:backend-verifier', 'Write', { file_path, content: 'x' })), { decision: 'allow' }, rel);
+    assert.deepEqual(run(payload('ax:frontend-verifier', 'Write', { file_path, content: 'x' })), { decision: 'allow' }, rel);
   }
   fs.mkdirSync(w.evidence(), { recursive: true });
   assert.equal(run(payload('ax:verifier', 'Write', { file_path: path.join(w.evidence(), 'verdict.md'), content: 'x' })).decision, 'allow');

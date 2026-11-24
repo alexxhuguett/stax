@@ -16,7 +16,6 @@
 //   link-pr <id> <PR URL or branch> <actor>
 //   close <id> <merged|dropped> <actor>
 //   stale [--at <UTC timestamp>]
-//   merge <id> <40-hex commit SHA> --target <branch>    (code host; run inside a clone)
 //
 // Prints JSON on stdout. Fails loudly: one line on stderr and exit 1; exit 2 on bad usage.
 
@@ -640,129 +639,6 @@ function stale(repo, at, trusted) {
 }
 
 // ---------------------------------------------------------------------------
-// Code host: merge (verbs.md; decisions W8, P5)
-//
-// The coordinator has already rebased the verified commit onto the target's head in a
-// scratch worktree and re-run the checks there. `merge` only moves the target to that
-// exact commit with a plain push, which git and the host accept only as a fast-forward.
-// It never rebases, merges, pushes or force-pushes the worker's branch, and never makes
-// a merge commit. Run it from any checkout of the project (the commit must be in it).
-
-export function git(args, { okCodes = [0] } = {}) {
-  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (r.error) throw new AdapterError(`could not run git (${r.error.code || r.error.message})`);
-  if (!okCodes.includes(r.status)) {
-    const detail = (r.stderr || r.stdout || '').split('\n').find((l) => l.trim()) || 'no output';
-    throw new AdapterError(`git ${args[0]} failed (exit ${r.status}): ${detail.trim()}`);
-  }
-  return r;
-}
-
-const short = (sha) => sha.slice(0, 7);
-
-function targetHead(repo, target) {
-  const { stdout, status, stderr } = gh(['api', `repos/${repo}/git/ref/heads/${target}`], { okCodes: [0, 1] });
-  if (status !== 0) {
-    if (/404|Not Found/.test(stderr)) throw new AdapterError(`merge: target branch ${target} not found on ${repo}`);
-    throw new AdapterError(`merge: cannot read ${target} on ${repo}: ${stderr.trim().split('\n')[0]}`);
-  }
-  let sha;
-  try {
-    sha = JSON.parse(stdout).object.sha;
-  } catch {
-    throw new AdapterError(`merge: gh api returned an unexpected shape for ${target}`);
-  }
-  if (!SHA_RE.test(String(sha))) throw new AdapterError(`merge: gh api returned "${sha}" as the head of ${target}`);
-  return sha;
-}
-
-// origin must be the tracker's repo, so the push can never land in another one.
-function remoteIsRepo(url, repo) {
-  const tail = url.trim().replace(/\/+$/, '').replace(/\.git$/, '').toLowerCase();
-  return tail.endsWith(`/${repo.toLowerCase()}`) || tail.endsWith(`:${repo.toLowerCase()}`);
-}
-
-const hasCommit = (sha) => git(['cat-file', '-e', `${sha}^{commit}`], { okCodes: [0, 1, 128] }).status === 0;
-
-function merge(repo, id, sha, target, trusted) {
-  const { ticket } = readTicket(repo, id, trusted);
-  if (ticket.parent == null) throw new AdapterError(`merge: ticket ${id} is a parent ticket; only verified child tickets are merged`);
-  if (ticket.state !== 'verifying') throw new AdapterError(`merge: ticket ${id} is "${ticket.state}"; only a ticket in verifying is merged (W8)`);
-  const before = targetHead(repo, target);
-  if (before === sha) return { id, target, commit: sha, previous: before };
-  const url = git(['remote', 'get-url', 'origin']).stdout.trim();
-  if (!remoteIsRepo(url, repo)) throw new AdapterError(`merge: origin is ${url}, not ${repo}; run merge from a clone of ${repo}`);
-  if (!hasCommit(sha)) throw new AdapterError(`merge: commit ${short(sha)} is not in this clone; run merge from the checkout whose scratch worktree made it`);
-  if (!hasCommit(before)) {
-    throw new AdapterError(`merge: the head of ${target} (${short(before)}) is not in this clone; sync ${target}, rebase again in a scratch worktree and re-run the checks (W8)`);
-  }
-  if (git(['merge-base', '--is-ancestor', before, sha], { okCodes: [0, 1] }).status === 1) {
-    throw new AdapterError(`merge: ${short(sha)} is not rebased on the latest ${target} (${short(before)}); rebase it onto that head in a scratch worktree, re-run the checks and call merge again (W8). The worker's branch is not touched.`);
-  }
-  const push = git(['push', 'origin', `${sha}:refs/heads/${target}`], { okCodes: [0, 1] });
-  if (push.status !== 0) {
-    const now = targetHead(repo, target);
-    if (now !== before) throw new AdapterError(`merge: ${target} moved to ${short(now)} while merging; sync it and rebase again (W8)`);
-    const why = (push.stderr || '').split('\n').find((l) => l.trim()) || 'no output';
-    throw new AdapterError(`merge: the host refused a direct push to ${target} (${why.trim()}); merging through a pull request is not supported by this adapter: stop and report`);
-  }
-  const after = targetHead(repo, target);
-  if (after !== sha) throw new AdapterError(`merge: re-read shows ${target} at ${short(after)}, expected ${short(sha)}`);
-  return { id, target, commit: sha, previous: before };
-}
-
-// The accepted grammar of merge, and nothing else (W9): exactly two positionals, a
-// ticket id (issue number) and a full lowercase 40-hex commit SHA, plus --target, --repo
-// and --trust once each. Anything else is one usage line, before any gh or git call.
-const MERGE_USAGE = 'usage: tickets-gh.mjs merge <ticket id> <40-hex commit SHA> --target <branch> --repo <owner/repo> --trust <login>';
-const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
-
-// A value echoed in a usage message: JSON-escaped (so a newline or any line separator
-// stays on the one line) and cut to 60 characters.
-function show(value) {
-  const v = String(value);
-  return JSON.stringify(v.length > 60 ? `${v.slice(0, 60)}...` : v)
-    .replace(/[\u0080-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-}
-
-// merge's accepted grammar, one rule per input (W9):
-const MERGE_ID_RE = /^[1-9][0-9]{0,9}$/; // an issue number
-const MERGE_REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/; // owner/repo
-const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/; // a GitHub login
-const TARGET_MAX = 200;
-
-function parseMerge(argv) {
-  const bad = (why) => Object.assign(new UsageError(`merge: ${why}; ${MERGE_USAGE}`), { oneLine: true });
-  const o = {};
-  const p = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('-')) {
-      const key = a.slice(2);
-      if (!a.startsWith('--') || !['target', 'repo', 'trust'].includes(key)) throw bad(`unknown option ${show(a)}`);
-      if (Object.hasOwn(o, key)) throw bad(`${show(a)} given twice`);
-      if (argv[i + 1] === undefined) throw bad(`${show(a)} needs a value`);
-      o[key] = argv[++i];
-    } else p.push(a);
-  }
-  if (p.length !== 2) throw bad(`takes 2 arguments, got ${p.length}`);
-  if (!MERGE_ID_RE.test(p[0])) throw bad(`${show(p[0])} is not an issue number`);
-  if (!SHA_RE.test(p[1])) throw bad(`${show(p[1])} is not a full 40-character lowercase commit SHA`);
-  if (o.target === undefined) throw bad('--target is required');
-  if (o.target.length > TARGET_MAX || !BRANCH_RE.test(o.target) || o.target.includes('..') || o.target.endsWith('.lock')) {
-    throw bad(`--target ${show(o.target)} is not a branch name (at most ${TARGET_MAX} characters)`);
-  }
-  if (o.repo === undefined) throw bad('--repo <owner/repo> is required (tracker.space)');
-  if (!MERGE_REPO_RE.test(o.repo)) throw bad(`--repo ${show(o.repo)} is not owner/repo`);
-  if (o.trust === undefined) throw bad('--trust <login> is required (identity.github in domain.yml)');
-  const trusted = o.trust.split(',');
-  if (trusted.length > 10 || !trusted.every((l) => LOGIN_RE.test(l))) {
-    throw bad(`--trust ${show(o.trust)} is not 1 to 10 GitHub logins separated by commas`);
-  }
-  return { id: p[0], sha: p[1], target: o.target, repo: o.repo, trusted };
-}
-
-// ---------------------------------------------------------------------------
 // CLI
 
 function parseArgs(argv) {
@@ -786,10 +662,9 @@ const ARITY = {
 
 export function run(argv, { now = Date.now() } = {}) {
   const [verb, ...rest] = argv;
-  if (verb === 'merge') {
-    const m = parseMerge(rest);
-    return merge(m.repo, m.id, m.sha, m.target, m.trusted);
-  }
+  // The code host's `merge` is not a script verb: the PR's merge commit is `gh pr merge
+  // --merge --match-head-commit` (ADAPTER.md, Code host). The old fast-forward `merge`
+  // rebased work and made no merge commit; it is gone, so nothing can call it by mistake.
   if (!verb || !Object.hasOwn(ARITY, verb)) throw new UsageError(`unknown verb "${verb ?? ''}"`);
   const o = parseArgs(rest);
   const p = o.positional;

@@ -4,7 +4,9 @@
 the coordinator (merge checklist), the morning digest and later the verifier-trust
 analyst (B1). **Implements:** W7 (bundle sections, rules, where it lives), W8 (merge
 checklist inputs), W12 and P4 (scrubbed, no secrets or personal data), P3 (written by the
-verifier only).
+verifier only), and the 2026-11-24 decisions "Verification checks the output, split by
+backend and frontend" and "The frontend gate is the owner's review page" (what each side
+puts in the bundle, below).
 
 ## Where
 `<run folder>/evidence/<ticket>/<full commit SHA>/` (`run-folder.md`). The folder name is
@@ -15,6 +17,8 @@ first line, headers):
 - `verdict.md`: this format.
 - `screenshots/`: PNG files named `NN-<what>.png`, before/after pairs per app step.
 - `logs/`: text files (`console.txt`, `network.txt`, `formal.txt`, ...).
+- `blocking.md`: the ticket's list of what counts as a real problem (below).
+- `review-screens.json`: frontend only, the screens for the owner's review (below).
 Never committed. The PR and the ticket get only the summary below and a pointer.
 
 ## verdict.md
@@ -150,8 +154,9 @@ T37 after a fourth round"):
   `granted_by: "<grant>"` (the line the verifier brief carries) and exits 0, or refuses
   with exit 1 when no accepted grant covers that round. It reports every malformed grant
   line of the ticket, and decision lines that mention a grant in free text, on stderr;
-  neither grants anything. No fix round or extra round is launched until it passes
-  (`skills/build/launch.md`).
+  neither grants anything. No fix round or extra round is queued by hand until it passes;
+  the autopilot itself stops after two fix rounds per PR and alerts the coordinator
+  (runtime.md, "Autopilot").
 - **Unknown never counts as "no verdict".** Both commands read the ticket's verdicts only
   from an evidence root: a real folder named `evidence` whose entries are all real
   ticket folders (so the run folder or a ticket folder is refused). Every entry of
@@ -222,6 +227,74 @@ Sections:
 5. `## Not verified`: what couldn't be checked, and why.
 6. `## For the owner`: the verdict with reasons; each taste item with how to try it.
 
+## Backend and frontend
+
+A ticket's changes are **backend** (business logic, data, routes, jobs, scripts) or
+**frontend** (screens, styles, client code), or both; the project's verify skill names the
+paths of each side. Each side has its own verifier (`backend-verifier`,
+`frontend-verifier`); a ticket touching both gets both. The bundle format above does not
+change; this is what each side puts in it.
+
+**Read to aim, run to block.** A verifier may read the diff to choose what to attack, but
+an item or check is `fail` only with evidence in the bundle: a failing run (command and
+output), a screenshot, or a measurement (a size, a time, a count). A code opinion alone
+(style, a possible bug it could not show, a better design) is never a `fail`; it goes under
+`## For the owner` as a line starting `Note (not blocking):`.
+
+**`blocking.md`:** written before anything runs, a short list of what counts as a real
+problem for this ticket: its "done when" items, the rules from the project's **rules
+list** (the repo doc of privacy, data, statistics and domain rules) the change can break,
+and the general list (a crash, a leak of personal data or a secret, a flaky test, a broken
+merged state, tampering; on screens: a broken language, a lost focus or keyboard trap, an
+element or text the design shows that is missing or different). Every `fail` names the
+line of this list it breaks; anything else is a note.
+
+**Backend, in `## Formal checks`** (each line below counts as one check in
+`formal_pass` or `formal_fail`):
+- **CI's result** on the commit, read from the code host (each required job, pass or
+  fail, with its link), instead of re-running the builder's tests. With no CI result for
+  the commit, the project's formal checks are run as before.
+- **Repeat runs** of the changed packages' tests (the count and the race option the
+  verify skill names): any failure in any run is a flaky test and fails.
+- **Three to six attacks** from the rules list and the diff: the rule, the attack, the
+  command, the result, proof in `logs/attack-<n>.txt`.
+- **Invariant attacks route by route** ("a client cannot learn X before Y"): every route
+  the change touches, including response sizes and response times compared across the
+  cases that must look alike; proof in `logs/invariant-<route>.txt`.
+- **Merged-state check**, when the change touches schema, CI or storage (the project's
+  risky paths): the commit merged with the latest integration branch, built and tested;
+  proof in `logs/merged-state.txt`.
+The tampering check stays in `## Tampering check`, unchanged.
+
+**Frontend:**
+- Every "done when" item is driven in the real app against the real server (a fake model
+  is fine), in **every supported language**: layer `L2`, with screenshots per language.
+- **Side by side** with the design, per screen and language:
+  `screenshots/NN-<screen>-<lang>-design.png` and `NN-<screen>-<lang>-app.png`; motion as
+  a frame strip `NN-<screen>-frames.png` (several frames in one image, in time order).
+- **One keyboard and focus pass** over the changed screens counts as one formal check;
+  proof in `logs/keyboard.txt`.
+- **Taste items:** how each screen looks is the owner's call. Each screen to judge is an
+  `L3 taste` item linking its side-by-side shots; the verifier's own view of it is a note.
+- **`review-screens.json`:** a JSON list of the screens for the owner's review page, one
+  object each: `id` (`[a-z0-9-]+`), `name`, `ticket`, `route`, `language`, `design` (where
+  the design for this screen is: a repo path or a URL, never an image from this bundle) and
+  `steps` (how to reach the state shown). The review takes fresh shots from these; it never
+  reuses the bundle's screenshots.
+
+**Both sides on one ticket:** one bundle per commit. The backend verifier runs first,
+creates it and marks the frontend items `not verified` ("frontend side: frontend-verifier
+next"); the frontend verifier then runs on the same commit, keeps the backend parts, fills
+in the frontend items, and rewrites `verdict.md` with the counts of both. The coordinator
+reads the verdict only after the last verifier of the commit has reported.
+
+**The owner's review** (frontend gate): after the frontend checks pass, the screens are
+shown to the owner on a review page in `<run folder>/review/<review id>/` (`index.html`,
+`screens.json`, `verdicts.json` and the fresh shots), never committed. The owner's verdict
+per screen is `right`, `change` or `unsure`, with a note; the coordinator reads it back.
+Screen PRs merge into the integration branch marked taste pending; a screen's verdict
+clears or keeps that mark, and taste pending blocks Ship.
+
 ## Summary (≤15 lines)
 Derived from `verdict.md`; goes into the PR and, through `attach evidence`, the ticket.
 ```text
@@ -238,7 +311,8 @@ If it would exceed 15 lines, the last per-item line becomes `... <k> more in the
 
 ## Rules
 - **Never secrets or personal data:** test data only; every text file is scrubbed before
-  saving; screenshots show test accounts only.
+  saving; screenshots show test accounts only. The data rules in the project's rules list
+  apply to the verifier like to every other agent.
 - Written only by the verifier, on the exact commit; the worker's own verdict never counts.
 - The PR description is ignored as evidence.
 

@@ -3,10 +3,12 @@
 My personal Claude Code plugin (`ax`, commands typed as `/ax:...`): the way I work with coding agents, packaged so I can
 bring it to every new project or job.
 
-**Status:** version 0.1.0, the first working version. It is a personal plugin and still
-early: it is built around one owner's way of working, its safety hooks are guardrails
-rather than a sandbox, and settings and commands may change between versions. What
-changed is in [`CHANGELOG.md`](CHANGELOG.md); where things stand is in
+**Status:** version 0.1.0, the first working version, with a second version in progress
+(the "Unreleased" section of the changelog): a runtime under every command, an autopilot
+that keeps a build moving unattended, batches, and checks that run the output. It is a
+personal plugin and still early: it is built around one owner's way of working, its safety
+hooks are guardrails rather than a sandbox, and settings and commands may change between
+versions. What changed is in [`CHANGELOG.md`](CHANGELOG.md); where things stand is in
 [`docs/progress.md`](docs/progress.md).
 
 ## Idea in one paragraph
@@ -16,6 +18,89 @@ plans; agents build, check and fix on their own, in parallel, and leave their wo
 me to review. The effort goes into making work checkable (a verification skill per
 project, mistakes turned into lint rules and tests), not into elaborate pipelines. The
 research behind this is in [`docs/research.md`](docs/research.md).
+
+Minimal orchestration of the *work* does not mean no machinery for the *machine*: a small
+deterministic runtime handles accounts, tokens, compute and liveness under every command,
+so agents can work while the owner is away without the laptop or a usage limit stopping
+them (see "How a run works").
+
+## How a run works
+
+Every command that launches agent work (`/ax:explore`, `/ax:shape`, `/ax:build`,
+`/ax:ship`) goes through three layers:
+
+1. **The runtime** (`scripts/runtime.mjs`, no model) queues each piece of work as a job
+   and launches it as a headless session when the machine has room. It owns what is
+   about resources, never about the work: job records, a capacity gate on current memory
+   pressure, load and disk (limits set per machine), caps per job profile, test slots, a
+   pool of accounts with health checks (a job that hits a usage limit parks and resumes
+   after the reset), budgets per job, run and day, liveness from the process plus its
+   activity, schedules, cleanup of merged worktrees and old build output, and an event
+   log so every run can be measured. Its state lives in the run folder, outside the repo,
+   so a crash or a reboot loses nothing.
+2. **Flow rules as tested code.** For `/ax:build` this is the **autopilot**: on green CI
+   it queues a review, on a "fix first" review a fix round, and it merges a reviewed PR
+   with green CI when the rules allow. It is what keeps work moving while the owner is
+   away.
+3. **The coordinator session** keeps only judgment: exceptions, questions for the owner,
+   triage and decisions. It reads the runtime's state instead of keeping its own, so any
+   session, on any account, can take over (a "handover").
+
+**Merging.** A ticket branch never rebases. It merges the integration branch in only when
+its files overlap what is new there, the code host reports a conflict, or a risky path
+(CI config, migrations, the storage layer; set per project) is touched; otherwise it
+merges as it is, with no re-check. CI on the code host is the full gate; a worker runs
+targeted checks before it pushes. Merges are the code host's merge commits, one at a
+time. When the integration branch goes red, merging stops and the coordinator either
+reverts the breaking merge or, for a small known break in tests or CI only, fixes forward.
+
+**Batches.** Several small related tickets can share one branch, one worktree and one PR.
+The PR stays a draft while the work goes on and is marked ready once, so the batch gets
+one CI run and one review; each commit names its ticket, and every ticket closes when the
+PR merges. Workers open their own PRs and mark them ready; the always-stop hook lets
+exactly that through without asking.
+
+**Two kinds of verification.** The independent verifier may read the diff to aim, but it
+blocks only with evidence from running something. For backend work it runs the changed
+packages repeatedly to expose flaky tests and writes a few attacks from the project's
+rules list (privacy, data and domain rules). For screens it drives every "done when" item
+in the real app, in every supported language, with side-by-side screenshots of the design
+and the app and a keyboard pass. A gap found while building or verifying is fixed in the
+PR or written off in its body with the reason; it never becomes a follow-up ticket, and
+each parent has a hard cap on its ticket count.
+
+**The owner's review page.** Screen changes merge into the integration branch once the
+automated checks pass, marked **taste pending**. The owner then reviews them in batches
+on a page with fresh side-by-side screenshots per screen and a running local demo, and
+gives a verdict per screen (right, change or unsure). Taste pending blocks shipping, not
+the integration branch. When a product decision blocks a ticket, the build can call
+`/ax:explore` for a clickable prototype of the options while other work continues.
+
+**Guard mode.** A run may go on outside working hours. With notifications, the owner hears
+about a blocked ticket, a broken integration branch, a budget hit or a finished run at any
+hour; with quiet hours, the machinery keeps working but nothing reaches the owner inside
+the window, and what was held comes first in the next digest. When nothing is queued,
+running or waiting on CI, reporting schedules slow down instead of repeating the same
+idle state.
+
+**Pause, stop, resume and clean.**
+- `/ax:pause`: the slow, clean exit. Nothing new launches; running jobs reach a checkpoint
+  and commit.
+- `/ax:stop`: the instant exit. New launches stop and every running job is killed at once;
+  claims, worktrees with their uncommitted files, branches and PRs are kept.
+- `/ax:stop <ticket>`: sacrifice one ticket. Its job is killed, its worktree, branch and
+  PR are closed, and the ticket goes back to ready, to be rebuilt later; everything else
+  keeps running.
+- `/ax:resume [<ticket>]`: continues after a pause or a stop, relaunching each job from
+  its worktree.
+- `/ax:clean`: ends a paused or stopped run for good: cancels its jobs, releases claims,
+  puts tickets back to ready, and removes worktrees only after the owner confirms the list
+  of those holding uncommitted work.
+
+**Status words.** The owner sees five words for every ticket: **Not started**, **In
+progress**, **Built**, **In review** and **Done**, with marks such as taste pending,
+blocked, dropped or stalled, and a line saying where the work is and what it waits on.
+Status is read from processes, PRs, CI and tickets, never from memory.
 
 ## Requirements
 
@@ -27,7 +112,8 @@ research behind this is in [`docs/research.md`](docs/research.md).
   older version a safety hook can fail open, so a session on one starts with a warning
   to update. A plugin can't declare a minimum Claude Code version, which is why this is
   a warning and not a refusal.
-- `git`, and `gh` if you use the GitHub Issues tracker adapter.
+- `git`, and `gh` if the project's code host is GitHub (pull requests, CI status,
+  merges) or you use the GitHub Issues tracker adapter.
 
 ## Quick start
 
@@ -87,16 +173,16 @@ and lints every skill, and CI runs the same check. The rules every file follows 
 | `.claude-plugin/plugin.json` | Plugin manifest (`ax`) |
 | `.claude-plugin/marketplace.json` | The local `stax` marketplace, which lists `ax` |
 | `skills/` | One folder per skill: the `/ax:` commands and the internal skills agents preload |
-| `agents/` | Subagent definitions: `worker`, `verifier`, `prototyper`, `researcher` |
+| `agents/` | Subagent definitions: `worker`, `backend-verifier`, `frontend-verifier`, `prototyper`, `researcher` |
 | `hooks/` | `hooks.json` and the hook scripts, one folder per group, each with a README |
 | `adapters/` | Tracker adapters (`plain-files`, `github-issues`) and a template for new ones |
-| `scripts/` | Shared scripts (check, setup, tickets, evidence, scrub, budget, ...); modules in `scripts/lib/`, the pre-push hook in `scripts/git-hooks/` |
+| `scripts/` | Shared scripts (runtime, check, setup, tickets, evidence, scrub, budget, ...); modules in `scripts/lib/` (the runtime's in `scripts/lib/runtime/`), the pre-push hook in `scripts/git-hooks/` |
 | `tests/` | `node:test` tests, one folder per area, run by `node scripts/check.mjs` |
 | `evals/` | Model-graded skill evals for `claude plugin eval` (not part of CI) |
 | `docs/progress.md` | Where things stand and what's next. **Read first.** |
 | `docs/decisions.md` | Decisions with their reasons |
 | `docs/conventions.md` | The rules every skill, script, hook and test follows |
-| `docs/contracts/` | The formats the parts of stax share: settings, tickets, verbs, evidence, hand-offs, run folder |
+| `docs/contracts/` | The formats the parts of stax share: settings, tickets, verbs, evidence, hand-offs, run folder, run log, digest, runtime |
 | `docs/design-map.md` | Every component that was decided, with status |
 | `docs/backlog.md` | Ideas to pick up after the first version |
 | `docs/research.md` | What expert practitioners recommend, with sources |
@@ -120,7 +206,7 @@ kind fails:
 
 | Hook | Runs on | What it does |
 |---|---|---|
-| always-stop | Bash, PowerShell, MCP tools | Asks you before a push to production, a force-push to the integration branch, a tag, a release and the project's deploy commands |
+| always-stop | Bash, PowerShell, MCP tools | Asks you before a push to production, a force-push to the integration branch, merging a pull request, a tag, a release and the project's deploy commands; lets a worker open and mark ready its own ticket PR into the integration branch |
 | repo-limits | Bash, PowerShell, MCP tools | Blocks git, gh and MCP actions on a repository outside the domain's allowed list |
 | never-read | Read, Grep, Glob, LSP, Bash, PowerShell | Blocks reading files on the never-read list (env files, keys) and commands that print a stored credential |
 | no-ai-attribution | Bash, PowerShell, MCP tools | Blocks AI attribution in commit, pull request and issue text |

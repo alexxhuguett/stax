@@ -130,7 +130,71 @@ export function loadProjectSettings(cwd, deps) {
       });
     }
   }
-  return { ...branches, deployCommands, source: file, root: project.mainCheckout };
+  const projectName = typeof data.project === 'string' && data.project !== '' ? data.project : project.name;
+  const runFolder = Object.hasOwn(data, 'run_folder') ? data.run_folder : null;
+  return { ...branches, deployCommands, source: file, root: project.mainCheckout, project: projectName, runFolder };
+}
+
+// A job id as the runtime writes it (docs/contracts/runtime.md, "Job record").
+const JOB_ID_RE = /^[a-z0-9][a-z0-9-]{0,199}$/;
+
+/**
+ * The runtime's record of the job this session runs, named by $STAX_JOB
+ * (docs/contracts/runtime.md: the launcher sets it). Looked up in the runtime folders the
+ * runtime may have used: $STAX_RUNTIME_DIR, else `<run_folder>/runtime`, else
+ * `<config dir>/stax/runs/<project>/runtime` for the session's config dir and for
+ * `~/.claude` (a job launched on a pool account has that account's config dir, while the
+ * runtime ran with the owner's).
+ * Returns { state: 'none' } when there is no job or no record (callers fall back to the
+ * t/ pattern), { state: 'ok', job } for a valid record, and { state: 'error', reason }
+ * for anything wrong: an id outside the grammar, a read error, a record that is not JSON
+ * or names another job. Never throws, so callers can fail closed without blocking
+ * unrelated commands.
+ */
+export function loadJobRecord(settings, deps) {
+  try {
+    const env = deps.env || {};
+    const id = env.STAX_JOB;
+    if (id === undefined || id === '') return { state: 'none' };
+    if (typeof id !== 'string' || !JOB_ID_RE.test(id)) return { state: 'error', reason: `STAX_JOB "${String(id)}" is not a job id` };
+    if (!settings || typeof settings.project !== 'string') return { state: 'none' };
+    const dirs = [];
+    if (typeof env.STAX_RUNTIME_DIR === 'string' && env.STAX_RUNTIME_DIR !== '') {
+      if (!path.isAbsolute(env.STAX_RUNTIME_DIR)) return { state: 'error', reason: 'STAX_RUNTIME_DIR is not an absolute path' };
+      dirs.push(env.STAX_RUNTIME_DIR);
+    }
+    const home = typeof deps.homedir === 'string' ? deps.homedir : '';
+    if (settings.runFolder !== null && settings.runFolder !== undefined) {
+      if (typeof settings.runFolder !== 'string' || settings.runFolder === '') return { state: 'error', reason: '"run_folder" is not a path' };
+      const rf = settings.runFolder.replace(/^~(?=\/|$)/, home);
+      if (!path.isAbsolute(rf)) return { state: 'error', reason: '"run_folder" is not an absolute path' };
+      dirs.push(path.join(rf, 'runtime'));
+    } else {
+      const roots = [];
+      if (typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR !== '') roots.push(env.CLAUDE_CONFIG_DIR);
+      if (home) roots.push(path.join(home, '.claude'));
+      for (const r of roots) dirs.push(path.join(r, 'stax', 'runs', settings.project, 'runtime'));
+    }
+    for (const dir of [...new Set(dirs)]) {
+      const file = path.join(dir, 'jobs', `${id}.json`);
+      const text = deps.readFile(file);
+      if (text === null) continue;
+      let job;
+      try {
+        job = JSON.parse(text);
+      } catch {
+        return { state: 'error', reason: `${file} is not valid JSON` };
+      }
+      if (!isMapping(job) || job.id !== id) return { state: 'error', reason: `${file} is not the record of job "${id}"` };
+      if (job.branch !== null && job.branch !== undefined && (typeof job.branch !== 'string' || !BRANCH_RE.test(job.branch))) {
+        return { state: 'error', reason: `${file} has a "branch" that is not a branch name` };
+      }
+      return { state: 'ok', job, file };
+    }
+    return { state: 'none' };
+  } catch (err) {
+    return { state: 'error', reason: `could not read the job record: ${err && err.message ? err.message : String(err)}` };
+  }
 }
 
 /**

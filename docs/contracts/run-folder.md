@@ -1,9 +1,11 @@
 # Contract: run folder
 
-**Purpose:** where machine state lives: the run log and evidence bundles. It is not
-documentation and is never committed. **Implements:** W7 (evidence outside the repo, per
-project, ticket and commit, kept ~30 days), W10 (run logs and evidence are machine state,
-not docs), W6 (state the coordinator rereads every pass), W12 (scrubbed before saving).
+**Purpose:** where machine state lives: the run log, evidence bundles and the runtime's
+state. It is not documentation and is never committed. **Implements:** W7 (evidence outside
+the repo, per project, ticket and commit, kept ~30 days), W10 (run logs and evidence are
+machine state, not docs), W6 (state the coordinator rereads every pass), W12 (scrubbed
+before saving), W13 (the runtime's state, decision 2026-11-24 "A shared runtime under every
+command").
 
 ## Location
 ```text
@@ -31,12 +33,19 @@ runs/example-app/
           network.txt
           formal.txt
   budget.jsonl                                 # budget.mjs only; format below
+  runtime/                                     # the runtime's state (runtime.md)
+    jobs/  briefs/  out/  run/  lanes/
+    events.jsonl  machine.jsonl  runner.pid  autopilot.pid  pause
 ```
+- `runtime/` is the runtime's own folder; its layout and formats are in
+  `runtime.md`, "Where state lives". Only the runtime writes there; the
+  coordinator and agents use its command line. *Prevents: two writers of one job record,
+  and state lost on a reboot, as a temporary folder lost it in the field run.*
 - One evidence folder per ticket and exact commit, named after the **full 40-character
   SHA**, never a short one (`evidence.md`, "Where"). A second verification round on a new
   commit gets its own folder; a re-run on the same commit replaces the folder.
 - Scripts may keep their own state files at the top level, named after the script
-  (`budget.jsonl`). Nothing else goes there.
+  (`budget.jsonl`), and the runtime its folder (`runtime/`). Nothing else goes there.
 - Paths inside the run folder are written relative to it in tickets, PRs and digests
   (`evidence/ACME-12/3f2a9c1.../`), so no home folder or user name leaks out.
 
@@ -75,6 +84,14 @@ object per line (UTF-8, LF, no blank lines), appended only.
   use test data only (W12).
 - **Kept ~30 days:** at the start of each `/ax:build`, evidence folders whose
   `verdict.md` date is older than 30 days are deleted, and run-log lines older than 30
-  days are removed. Nothing else deletes from the run folder.
+  days are removed.
+- **The runtime cleans its own folder** (decision 2026-11-24, "Capacity gates on current
+  pressure; the runtime cleans up after itself"): when no job runs, it deletes the record,
+  brief and outputs (`jobs/`, `briefs/`, `out/`) of every job that ended more than
+  `runtime.cleanup.keep_days` ago (default 30), never those of a queued, running or parked
+  job, and reports the space it actually got back. A lane is removed only by its owner or
+  when its owner's process is gone or its lease expired (runtime.md, "Lanes and slots" and
+  "Cleanup"). These are the only deletions in the run folder. *Prevents: job outputs piling
+  up on disk, and a cleanup that deletes what a live job still reads.*
 - **Writers:** the verifier writes only its own evidence folder; the coordinator writes
-  the run log; scripts write their own state file.
+  the run log; scripts write their own state file; the runtime writes `runtime/`.

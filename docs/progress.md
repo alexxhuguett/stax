@@ -51,6 +51,74 @@ notes in `work/handoffs/`, and the run log and evidence in the run folder
 - The pre-push check hook is installed on this repo (2026-11-13).
 - Fail-safe leftovers and v1.1 work are in `backlog.md` ("v1.1: fail-safe follow-ups").
 
+## Field report 1 (2026-11-18)
+
+A six-day autonomous client build ran on improvised machinery, not stax (it started before v1
+shipped). Its lessons are in `field-report-1.md` and backlog items B12 to B22, all proposals for
+the owner. The biggest: measure capacity by swap, not "free %" or load; one full-suite test lane
+was the bottleneck (fixed with test tiers and a merge train); spec and design audits found what
+per-ticket verification missed; recovery always came from resuming in the worktree.
+
+## Field run 1 debrief (2026-11-24)
+
+The run went on after field report 1 to the end of its parent (every ticket merged) on the
+same improvised machinery, which grew an autopilot, batches and catch-up jobs. The owner went
+through what changed and decided, all in `decisions.md` under 2026-11-24:
+- merge `dev` in, never rebase; re-check only on overlap or risky paths; revert a red `dev` at
+  once;
+- CI is the full gate; a full local check only when the machine has nothing to build;
+- small related tickets as one batch PR;
+- verification checks the output ("read to aim, run to block"), split into backend and
+  frontend; whole-system audits every few days;
+- no follow-up tickets from existing tickets; a hard cap per parent;
+- other people's agents: findings verified by the coordinator, then built as normal tickets;
+  data rules in the repo docs every agent reads;
+- guard mode with notifications or with quiet hours; no idle schedules;
+- a shared runtime under every command (new design component W13): resources, accounts,
+  budgets, liveness, cleanup; the autopilot is guard mode's engine; the coordinator only judges;
+- capacity gated on current memory pressure, not swap level; the runtime cleans up after
+  itself;
+- the frontend gate is the owner's review page with fresh shots and a minimal demo, after the
+  system's own Playwright checks; screens merge into `dev` as taste pending; the build may call
+  `/ax:explore`;
+- five owner-facing status words, liveness from heartbeat plus process; the shared agent chat
+  as an untrusted, optional adapter; environment rules for sleep, secrets and external tools.
+
+Rejected for now: the Agent SDK launcher, cloud agents and more checks in CI (the owner plans a
+server of their own to run this). The measurement plan's analysis is in `field-run-1/results.md`.
+
+## v2 build (2026-11-24)
+
+Built from the field-run-1 debrief decisions (`decisions.md`, 2026-11-24) by parallel builders in
+worktrees, integrated on `v2-integration` and merged into `dev`:
+- a runtime under every command (`scripts/runtime.mjs`, `docs/contracts/runtime.md`): jobs,
+  launcher with agent definitions, capacity gate on current pressure, account pool, lanes and
+  test slots, budgets, liveness and heartbeats, guard-mode schedules, cleanup, events, a machine
+  settings file;
+- the autopilot (`/ax:build`'s flow rules): reviews by backend and frontend verifiers, fix rounds
+  (credited only to the head they pushed, capped at two), catch-ups, merges pinned to the
+  reviewed head, revert or fix forward, released tickets while paused;
+- `/ax:build` as a coordinator over the runtime, batches with draft PRs, no follow-up tickets
+  and a ticket cap; output verification split by backend and frontend with the owner's review
+  page; status in five words; pause, stop, resume and the new clean; Explore's quick decision
+  form; onboarding for the new settings; the safety hook lets a worker open and ready its own PR.
+
+Verification: an independent end-to-end verifier (fake `claude` and `gh`, a local origin) ran six
+rounds; every blocking finding was fixed with a test first. Final verdict "merge" at `6fde5d3`;
+`node scripts/check.mjs`: 83 test files (2,736 tests), lint clean.
+
+Known limits (written off, from the last verification):
+- the registry of runtime folders is filled only by commands run without `--runtime-dir`, so the
+  emergency stop with unreadable settings may fall back to the `run_folder` scan or the default
+  folder;
+- a job with no worktree in another repo's runtime folder needs `--runtime-dir` to be stopped
+  when settings are unreadable;
+- a ticket resumed on its own while the run is paused keeps running until `/ax:pause` or a stop;
+- budgets count only ended jobs, not the cost of jobs still running;
+- a malformed `Pushed:` line costs an extra review (never a wrong merge).
+
+Not yet done: a real run on a project (the smoke test now covers v2), and `claude plugin eval`.
+
 ## Next
 
 1. Owner smoke test (below), and the taste tries of T30, T31, T33, T37, T54.

@@ -136,33 +136,38 @@ code-host section instead.
 
 | Verb | Action |
 |---|---|
-| `open PR` | no PR. Check the branch exists: `git rev-parse --verify <branch>`; refuse `base` = the production branch outside `/ax:ship`. The output is the branch name, stored with `link PR`. Title and the ≤15-line summary go in the hand-off note and the ticket's `verdict` lines. |
+| `open PR` | no PR. Check the branch exists: `git rev-parse --verify <branch>`; refuse `base` = the production branch outside `/ax:ship`. The output is the branch name, stored with `link PR`. Title and the ≤15-line summary go in the hand-off note and the ticket's `verdict` lines. `draft: true` is emulated: the branch is simply not handed to review until `mark PR ready`. |
+| `mark PR ready` | no PR. The worker's report (or the batch's last hand-off note) says the branch is ready; the output is the branch name. Nothing else changes, since there is no host to tell. |
 | `CI status` | `none`: there is no host CI. The verifier's formal checks (`Formal:` in the summary) stand in for it. |
-| `merge` | `merge <id> <commit>`: fast-forward the target to the verified, already rebased commit (W8, P5); see below |
+| `merge` | `merge <branch> <head>`: a `--no-ff` merge commit of the reviewed branch into the target in the main checkout, pushed without force when there is a remote; see below |
 
-`merge` (`verbs.md`, Code host; decisions W8 and P5). By the time it is called, the
-coordinator has rebased the verified commit onto the target's head in a detached scratch
-worktree and re-run the checks there (internal skill `merge-ticket`). `merge` only moves
-the target; it never rebases, merges or pushes the worker's branch and never makes a merge
-commit. `C` is the commit, `T` the target (`branches.integration`, default `dev`), run by
-the coordinator, one merge at a time. In the commands, `<MAIN>`, `<C>` and `<T>` are typed
-as literal values, never as variables, so that the command hooks let them run:
+`merge` (`verbs.md`, Code host; decision 2026-11-24, "Field run 1 debrief", which revises
+W8). The caller has already decided the branch may merge (review says merge, the
+verifier's checks pass, and the branch contains the target or shares no files with what is
+new on it, unless a path in `runtime.risky_paths` is touched). `merge` never rebases the
+branch, never force-pushes and never resolves a conflict. `B` is the branch, `H` its
+reviewed head (full SHA), `T` the target (`branches.integration`, default `dev`), run by
+the coordinator, one merge at a time. In the commands, `<MAIN>`, `<B>`, `<H>` and `<T>`
+are typed as literal values, never as variables, so that the command hooks let them run:
 
-1. **Grammar.** Exactly a ticket id and a commit; `C` must match `^[0-9a-f]{40}$`
-   (`printf '%s' <C> | grep -Eq '^[0-9a-f]{40}$'`). Anything else (a short SHA, a branch
-   name, an extra argument) stops with one line,
-   `usage: merge <ticket id> <40-hex commit SHA>`, and nothing runs.
-2. **Ticket.** `node "$TP" get <id> --dir "$DIR"` shows a child in `verifying`;
-   otherwise stop.
-3. **Fast-forward check.** `git -C <MAIN> merge-base --is-ancestor <T> <C>`: exit 1
-   means `C` is not on the latest `T` (or `T` moved); stop, sync `T` and rebase again in
-   a scratch worktree. `MAIN` must have `T` checked out with nothing uncommitted outside
-   the tickets folder, or the fast-forward could stop halfway.
-4. **Update.** If the repo has a remote (`git -C <MAIN> remote` prints `origin`), first
-   `git -C <MAIN> push origin <C>:refs/heads/<T>`, a plain push that the remote accepts
-   only as a fast-forward (never `--force`); on refusal, change nothing locally and stop.
-   Then `git -C <MAIN> merge --ff-only <C>`, which moves `T` without a merge commit.
-5. **Output.** `git -C <MAIN> rev-parse <T>`, which must equal `C`.
+1. **Grammar.** Exactly a branch and a head; `H` must match `^[0-9a-f]{40}$`. Anything
+   else (a short SHA, a ticket id, an extra argument) stops with one line,
+   `usage: merge <branch> <40-hex head SHA>`, and nothing runs.
+2. **Pinned head.** `git -C <MAIN> rev-parse <B>` must print `H`; otherwise the branch
+   has new commits since the review: stop.
+3. **Clean target.** `git -C <MAIN> symbolic-ref --short HEAD` prints `T`, and
+   `git -C <MAIN> status --porcelain` shows nothing outside the tickets folder; otherwise
+   stop, since the merge could stop halfway.
+4. **Merge.** `git -C <MAIN> merge --no-ff --no-edit <B>`. A conflict:
+   `git -C <MAIN> merge --abort` and stop; the branch gets a catch-up (merge `T` in, never
+   rebase) from its worker.
+5. **Push.** If the repo has a remote (`git -C <MAIN> remote` prints `origin`),
+   `git -C <MAIN> push origin <T>`, never `--force`; refused because `T` moved: stop and
+   report, never overwrite.
+6. **Output.** `git -C <MAIN> rev-parse <T>`: the merge commit.
+
+The earlier mapping (fast-forward the target to a commit rebased in a scratch worktree) is
+gone: it rebased work, and gave a revert no merge commit to take back.
 
 Merging into `branches.production` happens only inside `/ax:ship`, after the owner's
 explicit approval; the always-stop hook asks anyway.

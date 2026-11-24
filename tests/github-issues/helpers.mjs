@@ -70,7 +70,7 @@ export function setup(extra = {}, { tree } = {}) {
     GH_HOST: 'example.invalid',
   };
   delete env.NODE_TEST_CONTEXT;
-  // The fake gh and git take this same lock (a directory next to the state file) for
+  // The fake gh takes this same lock (a directory next to the state file) for
   // every read-modify-write; the test takes it too, so a test reading or opening a gate
   // while fake processes run in parallel never sees a half-written file or loses an update.
   const lock = `${statePath}.lock`;
