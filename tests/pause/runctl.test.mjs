@@ -212,3 +212,12 @@ test('fit command line: reads the slot report from a file or stdin', () => {
   r = run(['fit', 'ACME-11']);
   assert.equal(r.status, 2);
 });
+
+test('log: revert, fix-forward, written-off and handover lines are written only in their shapes', () => {
+  const at = Date.UTC(2026, 10, 24, 9, 0);
+  assert.deepEqual(formatLog({ event: 'handover', ticket: '-', detail: 'from pool-a; to pool-b; pool-a hit its limit' }, at), ['2026-11-24T09:00Z handover - from pool-a; to pool-b; pool-a hit its limit']);
+  assert.deepEqual(formatLog({ event: 'fix-forward', ticket: '-', detail: '#52 9c1e4b7; tickets ACME-19; fix -; two tests miss a table' }, at), ['2026-11-24T09:00Z fix-forward - #52 9c1e4b7; tickets ACME-19; fix -; two tests miss a table']);
+  assert.deepEqual(formatLog({ event: 'written-off', ticket: 'ACME-11', detail: '#50; no index; the table is small' }, at), ['2026-11-24T09:00Z written-off ACME-11 #50; no index; the table is small']);
+  assert.throws(() => formatLog({ event: 'revert', ticket: '-', detail: '54 4d2a0e1; tickets ACME-20; unit; no hash sign' }, at), /must match its shape/);
+  assert.throws(() => formatLog({ event: 'handover', ticket: '-', detail: 'pool-b took over' }, at), /must match its shape/);
+});

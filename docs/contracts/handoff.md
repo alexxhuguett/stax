@@ -38,7 +38,7 @@ headings, in this order, and one optional sixth. A section with nothing to say c
 |---|---|
 | `ticket` | ticket id |
 | `branch` | the ticket branch |
-| `base` | the integration-branch commit the branch is rebased on (short SHA, quoted) |
+| `base` | the latest integration-branch commit the branch contains: where it started, or the last one merged in (short SHA, quoted) |
 | `date` | UTC timestamp, quoted |
 
 1. `## Built`: what exists now, as a short list with paths.

@@ -79,10 +79,14 @@ Each line is `<ticket ids> #<pr> <time>`, appended by the autopilot after a merg
    into INT as #<pr>, waiting for the owner`) when it has `taste: true`, else `set state
    <id> merged` (reason `merged as #<pr>`). Log `merged <id> #<pr> on <INT>`, adding `,
    taste pending` when flagged.
-4. **Apply the hand-off note** (`<docs.handoffs>/<id>.md`, now on `INT`): each doc under
+4. **Record the written-off gaps** of the PR body's `## Written off` section, one line
+   each, so the digest lists them under "Decided for you": `node
+   "<plugin root>/skills/pause/scripts/runctl.mjs" log --run-log RUN/run-log.md written-off
+   <id> "#<pr>; <gap>; <reason>"` (it refuses a line outside the run-log shape).
+5. **Apply the hand-off note** (`<docs.handoffs>/<id>.md`, now on `INT`): each doc under
    `## Docs to update` through `write-docs`, one write per note. Items under `## Follow-ups`
    are not tickets ([no-follow-ups.md](no-follow-ups.md)).
-5. Taste pending tickets: tell the owner they are ready to review on the review page.
+6. Taste pending tickets: tell the owner they are ready to review on the review page.
 
 ## Jobs that ended badly (`RTM status`)
 

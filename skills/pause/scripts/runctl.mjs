@@ -51,7 +51,17 @@ export const EVENTS = [
   'approved', 'started', 'built', 'verifying', 'verified', 'failed', 'merged', 'blocked',
   'dropped', 'needs-decision', 'decision', 'signal', 'proposed', 'granted', 'paused',
   'resumed', 'stopped', 'budget-hit', 'dev-broken', 'dev-fixed', 'digest', 'run-start', 'run-end',
+  'revert', 'fix-forward', 'written-off', 'handover',
 ];
+// The coordinator's decisions taken alone (run-log.md, "Merges and handovers"): each line
+// must match its grammar whole, so the digest never has to guess what one meant.
+const TS_PART = '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z';
+export const SHAPED = {
+  revert: new RegExp(`^${TS_PART} revert - (#[1-9][0-9]*|-) [0-9a-f]{7,40}; tickets [A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*; [^;]+; \\S.*$`),
+  'fix-forward': new RegExp(`^${TS_PART} fix-forward - (#[1-9][0-9]*|-) [0-9a-f]{7,40}; tickets [A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*; fix (#[1-9][0-9]*|-); \\S.*$`),
+  'written-off': new RegExp(`^${TS_PART} written-off [A-Za-z0-9_][A-Za-z0-9_-]* (#[1-9][0-9]*|-); [^;]+; \\S.*$`),
+  handover: new RegExp(`^${TS_PART} handover - from [A-Za-z0-9_.-]+; to [A-Za-z0-9_.-]+; \\S.*$`),
+};
 const NOTE_EVENTS = new Set(['paused', 'stopped']);
 const RUN_EVENTS = new Set(['run-start', 'run-end', 'paused', 'resumed', 'stopped']);
 const INFLIGHT_STATES = new Set(['in progress', 'verifying', 'paused', 'blocked']);
@@ -145,6 +155,9 @@ export function formatLog({ event, ticket, detail = '', items = [] }, nowMs) {
   oneLine(detail, 'the detail');
   if (items.length && !NOTE_EVENTS.has(event)) throw new InputError(`--item is only for paused and stopped lines, not ${event}`);
   const lines = [`${stamp(nowMs)} ${event} ${ticket}${detail === '' ? '' : ` ${detail}`}`];
+  if (Object.hasOwn(SHAPED, event) && !SHAPED[event].test(lines[0])) {
+    throw new InputError(`a ${event} line must match its shape in docs/contracts/run-log.md ("Merges and handovers"); nothing was written`);
+  }
   items.forEach((it, i) => {
     const p = parseItem(oneLine(it, `--item ${i + 1}`), `--item ${i + 1}`);
     lines.push(`  ${p.ticket} ${p.branch} ${p.commit} ${p.what}`);

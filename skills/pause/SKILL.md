@@ -44,9 +44,10 @@ the note, and the cases that need the owner.
    already paused and that `/ax:resume` continues it; anything else: say there is no <!-- cc -->
    build run to pause and stop. `PARENT` is the `parent:` it prints.
 3. **Start nothing new.** Run `JC pause`: the runtime launches nothing from now on, and
-   the output lists the jobs still `running` and those `queued`. Then end the
-   coordinator loop and the autopilot schedule, so no pass queues, reviews or merges
-   while paused: `ScheduleWakeup` with `stop: true`. <!-- cc -->
+   the output lists the jobs still `running` and those `queued`. While paused the
+   runtime's autopilot only alerts (no reviews, fix rounds or merges). Then end this
+   session's coordinator pass loop, so no pass queues or unpauses anything while paused:
+   `ScheduleWakeup` with `stop: true`. <!-- cc -->
 4. **Let running jobs end.** Send them nothing: each ends at its own checkpoint. Agents
    this session launched itself, outside the runtime, get the checkpoint message of
    [checkpoint.md](checkpoint.md) and you wait for their reports.

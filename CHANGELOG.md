@@ -58,6 +58,14 @@ that runs the output.
   can answer; merging a PR and anything aimed at the production branch still ask.
 - Findings from other people's agents are checked by the coordinator and, once
   confirmed, built as normal tickets without a per-ticket approval.
+- **Machine settings** (`<config dir>/stax/machine.yml`): capacity limits, the account
+  pool, reserved accounts and test slots live there, never in a committed project file;
+  onboarding writes them there.
+
+### Removed
+- The combined `verifier` agent: reviews launch `backend-verifier` or `frontend-verifier`
+  (the hooks still match the old name).
+- The GitHub adapter's fast-forward `merge` subcommand (`tickets-gh.mjs merge`).
 
 ## [0.1.0] - not yet released
 

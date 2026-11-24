@@ -73,8 +73,9 @@ directly for the local steps, with the exact commands in [commands.md](commands.
 7. **Merge with a merge commit.** On a code host, merge the PR with a merge commit at the
    head you checked and delete its branch (the adapter's `merge` verb; on GitHub `gh pr
    merge N --merge --match-head-commit H --delete-branch`, refused if the head moved since
-   step 3; the always-stop hook asks the owner first, by design). Never squash or rebase-merge: a revert needs one
-   merge commit to take back. No code host: [commands.md](commands.md), "Local merge".
+   step 3; the always-stop hook asks the owner first, by design). Never squash or
+   rebase-merge: a revert needs one merge commit to take back. No code host:
+   [commands.md](commands.md), "Local merge".
 8. **Watch integration CI** on the new `INT` head until `pass` or `fail` (rule 6). Only
    after `pass`, close each ticket and log `merged <id> #N on INT` (adding `, taste
    pending` when flagged): `set state <id> "taste pending"` (actor `coordinator`, reason

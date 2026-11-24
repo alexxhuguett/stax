@@ -60,8 +60,9 @@ the cases that need the owner.
      job continues in its worktree from what is committed and on disk.
    - One ticket: `JC resume --ticket ID`. Only that ticket's jobs are released and go;
      the rest stays paused.
-   - Then make sure the runner loop runs: `RT runner` in the background. A refusal
-     ("a runner already runs") means it does; that is fine.
+   - Then make sure the runtime's runner and autopilot loops run, as `/ax:build` starts
+     them: `node "<plugin root>/skills/build/scripts/loops.mjs" ensure --run RUN --main
+     MAIN` (it starts only a missing one, so it is safe to repeat).
 5. **Tickets left paused** (by `/ax:pause`, since nobody worked on them): per
    [continue.md](continue.md), each goes back to `in progress` and gets a job queued the
    way `/ax:build` queues one, continuing from its branch. With `ID`, only that ticket.
@@ -69,10 +70,11 @@ the cases that need the owner.
    "resuming; queue: <the note's queue>"`. One ticket: `CTL log --run-log LOG resumed ID
    "continues from <head>"`.
 <!-- cc:begin -->
-7. **Restart the loop**, unless one already runs in this session: invoke `/loop` with no
-   interval and this prompt: `Next /ax:build pass for <PARENT>: read <the absolute path
-   of ${CLAUDE_PLUGIN_ROOT}/skills/build/SKILL.md> and follow "Each pass".` Its passes
-   run the autopilot again. Then do the first pass now.
+7. **Restart the coordinator pass loop**, unless one already runs in this session: invoke
+   `/loop` with no interval and this prompt: `Next /ax:build pass for <PARENT>: read <the
+   absolute path of ${CLAUDE_PLUGIN_ROOT}/skills/build/SKILL.md> and follow "Each pass".`
+   Its passes handle exceptions and new work; the runtime's autopilot (step 4) does the
+   reviews and merges. Then do the first pass now.
 <!-- cc:end -->
 8. **Report**, outcome first, at most 10 lines: who coordinates now, which jobs were
    relaunched (`/ax:status agents` shows them), what stays paused and why, anything that <!-- cc -->

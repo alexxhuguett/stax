@@ -97,9 +97,10 @@ order; an empty section says `Nothing.`; one line per item, two at most:
 1. `## Needs you`: each `blocked`, `needs-decision`, `budget-hit` and open `dev-broken`
    line in scope, with your recommended answer; accounts needing a login; stalled jobs;
    proposed tickets waiting for approval; the cap if reached.
-2. `## Decided for you`: each `dev-broken` decision (revert or fix forward, and why), each
-   ticket split or confirmed finding you approved, and each `decision` line whose detail
-   starts with `decided-for-you`, in run-log order.
+2. `## Decided for you`: each `revert`, `fix-forward`, `written-off` and `handover` line,
+   each ticket split or confirmed finding you approved, and each `decision` line whose
+   detail starts with `decided-for-you`, in run-log order (`/ax:status digest` renders
+   them, malformed lines included).
 3. `## Taste to try`: each `merged ... taste pending` line in scope, with the review page.
 4. `## Merged`: one line per `merged` line in scope: id, title, PR.
 5. `## Proposed`: each `proposed` line in scope, with its source.
