@@ -44,9 +44,13 @@ hidden until open | counts only | full preview | ticket ACME-31`
    `blocked` with the reason `decision: <the decision>`; nothing else waits on it.
 6. **When the job finished `ok`,** check it (commands.md, "Check a prototype") and save
    its note as `<notes>/decision.md` with `write note`.
-7. **Give the owner one message:** the decision, the URL, the options as they appear in
-   the switcher, and one question: which option (or none). Your recommendation may come
-   after the question, marked as such; only the owner chooses.
+7. **Give the owner one message:** the decision and the URL, then ask which option with
+   the `AskUserQuestion` tool (header `Decision`): one option per switcher option, in <!-- cc -->
+   switcher order except that your pick goes first, each `preview` a short sketch of what that option shows, so the
+   owner can compare without switching tabs; "none of these" is typed in "Other". Your pick,
+   if you have one, ends in " (Recommended)" with its reason in the description; only
+   the owner chooses. With 4 options there is no room left, so
+   say in the question text that "none" can be typed.
 8. **On the owner's answer:** record it in `<notes>/decision.md` under `## Chosen` and,
    when a ticket was named, tell the coordinator (or the owner) the choice so the ticket
    leaves `blocked` through the normal ticket verbs. Explore itself changes no ticket.

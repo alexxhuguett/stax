@@ -5,8 +5,8 @@ depends on it. It uses only the generic verbs of `docs/contracts/verbs.md`, each
 through the project's adapter exactly as the `tickets` skill routes it, so the test
 exercises the same calls a build will make.
 
-Ask first, because it writes to the tracker: "Run the smoke test? It creates one
-throwaway parent and child ticket, claims, logs and drops them. Recommended: yes."
+Ask first, because it writes to the tracker: the `Smoke test` confirmation of
+questions.md, in the same call as the commit question.
 
 ## The calls
 
@@ -53,8 +53,8 @@ Child (`$STAGE/smoke-child.md`): the same `## Goal` and `## Done when`, with `##
 
 - **Every step passes:** report "Smoke test passed: <P> and <C> created, claimed, logged
   and dropped." With plain files the two files are left uncommitted in the tickets
-  folder; ask "Delete the two throwaway ticket files? Recommended: yes, they are
-  uncommitted and only the test used them." With a tracker, the dropped tickets stay
+  folder; ask (header `Cleanup`) "Delete the two throwaway ticket files?": `Delete them
+  (Recommended)`, "uncommitted, and only the test used them"; `Keep them`. With a tracker, the dropped tickets stay
   closed there, since deleting on a shared tracker is an always-stop action.
 - **A step fails:** stop the test, show the verb, its inputs and the exact error, then
   drop whatever was created (steps 6 and 7 for the ids that exist) so no live throwaway

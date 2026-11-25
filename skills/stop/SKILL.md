@@ -29,6 +29,9 @@ other tickets; type a timestamp into the run log.
 
 What `JC` prints, the batch rule and the exact commands: [levels.md](levels.md).
 
+The one question this skill may ask (the batch) uses the `AskUserQuestion` tool, safe option first. <!-- cc -->
+Without a question tool, ask in plain text, recommendation first.
+
 ## Steps
 
 1. **Check the argument, yourself, with no command.** What was typed after `/ax:stop`:
@@ -56,7 +59,8 @@ What `JC` prints, the batch rule and the exact commands: [levels.md](levels.md).
    (RESUMING ones included), and leaves every other ticket running. Then, per
    [levels.md](levels.md), "One ticket":
    1. **A shared batch** (`batch` in the output is not empty): ask the owner whether to
-      kill the batch job too; only on a yes run `JC stop-ticket ID --kill-batch`. Either
+      kill the batch job too (levels.md has the question); only on "Kill the batch too"
+      run `JC stop-ticket ID --kill-batch`. Either
       way, drop `ID` from the batch: say so in the batch PR's body, and never remove
       the shared worktree, branch or PR.
    2. **Release and reset:** `get ID` (not found: say `stop: no ticket ID in this

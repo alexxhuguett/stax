@@ -70,8 +70,16 @@ line is the GitHub form; with another code host use its adapter's close row. Nev
 pass `--delete-branch` and never push: the remote branch stays as it is.
 
 **A shared batch.** Killing a batch job stops every ticket in it, so `JC` leaves it alone
-and lists it under `batch`. Ask the owner: "ID is part of batch <job> with <tickets>; kill
-the batch job too?" Only on a yes, `JC stop-ticket ID --kill-batch`. Either way, edit the
+and lists it under `batch`. Ask the owner, after the kill of `ID`'s own jobs:
+
+```text
+header:   Batch
+question: ID is part of batch <job> with <tickets>. Kill the batch job too?
+options:  Leave it running (Recommended): the other tickets keep building; ID is dropped from the batch
+          Kill the batch too: every ticket in it stops now
+```
+
+Only on "Kill the batch too", `JC stop-ticket ID --kill-batch`. Either way, edit the
 batch PR's body to add a line under its tickets: `ID: dropped from this batch by the owner;
 it will be rebuilt on its own.` The shared worktree, branch and PR stay.
 

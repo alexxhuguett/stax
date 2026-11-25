@@ -15,7 +15,7 @@ Never merge, never push, never touch another worktree, start no other agents.
 You are building prototype <letter> for this question:
 <the question, as typed>
 
-What the owner told us (assumed = the owner typed "go" before this was asked):
+What the owner told us (assumed = read from the code, never asked):
 - <answer 1>
 - <answer 2 (assumed)>
 

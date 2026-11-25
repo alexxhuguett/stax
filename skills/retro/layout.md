@@ -21,12 +21,27 @@ Start-here: <n> of 80 lines, <ok | over: move ... to ...> (proposed when over)
 
 Doc drift
 7. <rule broken> (<count>: L.., L..): <which side is right>; <change proposed> (proposed)
-
-Which items should I turn into proposals? (numbers, "all" or "none")
 ```
 
 Number the items across the whole report (1, 2, 3 ... through doc drift), so that the
 owner can answer with numbers alone.
+
+## The question
+
+After the report, one question with `multiSelect: true`, so several items are picked in
+one answer:
+
+```text
+header:   Proposals
+question: Which items should I turn into proposals? (Others: type numbers, "all" or "none")
+options:  1. Hidden gates: fix level 1, stack lesson
+          2. Open-ended briefs: fix level 2, project lesson
+          ... one option per item, the top 4 by count
+```
+
+With more than 4 items, the rest are picked by typing their numbers in "Other". A typed
+answer that is not numbers from the report, "all" or "none" gets one line saying so and
+the same question, so a vague reply never creates tickets.
 
 ## On a pick
 

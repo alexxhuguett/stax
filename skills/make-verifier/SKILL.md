@@ -54,17 +54,18 @@ problem and exits 2; fix that problem, never work around it.
    every agent, other people's included, so it must live in the repo where they read it.
    1. Look for one (a rules, data-policy or privacy doc that `AGENTS.md` or `CLAUDE.md`
       points to). Found: use its path as `rules`; never rewrite it.
-   2. None: ask the owner whether to create it (recommend `docs/rules.md`). On yes, run
+   2. None: ask the owner whether to create it (`Create docs/rules.md (Recommended)`,
+      `No rules list`, or a path typed in "Other"). On a create, run
       `RENDER rules --to <path>` (it writes a skeleton and refuses an existing file), then
-      fill it with the owner one rule at a time: data, privacy, statistics, domain. Rules
+      fill it with the owner, one question per kind: data, privacy, statistics, domain. Rules
       you found in the README, docs or tickets are offered as drafts, never written as
-      settled; the owner answers. On no, `rules` is `null`.
+      settled; each is an option the owner keeps or not. On no, `rules` is `null`.
    3. Ask before adding one line to `AGENTS.md` (or `CLAUDE.md` when there is no
       `AGENTS.md`): "Read `<path>` before any work; its data rules apply to every agent."
       A rule that agents never read protects nothing.
-6. **Ask, one question at a time.** For each unsettled field, in the order of
-   [answers.md](answers.md), ask one question with your recommended answer and why,
-   then wait. Ask nothing you could infer. For credentials ask for names and where they
+6. **Ask.** For the unsettled fields, in the order of [answers.md](answers.md), ask with
+   your recommended answer first and why, up to 4 independent fields per call ("How to
+   ask" there). Ask nothing you could infer. For credentials ask for names and where they
    come from, never values, otherwise a secret ends up in a committed file.
 7. **Render.** Run `RENDER render --spec <tmp>/verify.json --target <verify_skill>
    --out <tmp>/staged`. If it rejects a field, fix the answer (ask the owner if the fix
@@ -74,9 +75,10 @@ problem and exits 2; fix that problem, never work around it.
    (except `helpers.mjs`, the same stax script everywhere). If it ends with
    `diff: no changes` and `installed SKILL.md: not draft`, stop and say the skill is
    already up to date; with no changes but `draft`, skip to step 11.
-9. **Ask before writing.** Ask "Write these files to `<verify_skill>`?" and wait for a
-   clear yes, so that a re-run never overwrites hand edits without consent. On no, stop
-   and give the staging path. Files marked `kept` are not generated and stay as they are.
+9. **Ask before writing:** "Write these files to `<verify_skill>`?", options `Write them
+   (Recommended)` and `Don't write`, and wait for a clear yes (only the write option), so
+   that a re-run never overwrites hand edits without consent. Otherwise stop and give
+   the staging path. Files marked `kept` are not generated and stay as they are.
 10. **Install.** Run `RENDER install --staged <tmp>/staged --to <verify_skill_abs>`.
    The installed `SKILL.md` is marked draft, even if an earlier version had passed,
    because the changed skill has never run.
@@ -98,6 +100,8 @@ problem and exits 2; fix that problem, never work around it.
 
 ## Rules
 
+- **Ask with the `AskUserQuestion` tool**, recommended option first ending in " (Recommended)", up to 4 independent questions per call, so the owner answers in clicks, not a chat protocol. <!-- cc -->
+- Without a question tool, ask in plain text, one question at a time, recommendation first.
 - **Only the doctor removes the draft note,** through step 11. Never delete it by hand,
   otherwise a skill that never ran looks trusted.
 - **Environment failures are fixed in the skill,** by changing `verify.json` and
@@ -116,9 +120,9 @@ A web project with no settings, first run (output trimmed):
 ```text
 settings  -> verify_skill .claude/skills/verify, installed false, warning: no project settings
 detect    -> package.json scripts dev, test, e2e; env_files .env.test
-ask       -> "Which browser tool should verifiers use? Recommended: the project's own
-              Playwright (npx playwright), since @playwright/test is installed."
-rules     -> none found; owner: yes, docs/rules.md -> skeleton written, 6 rules filled in with the owner
+ask       -> Browser: "Which browser tool should verifiers use?"
+             [Project's Playwright (Recommended)] [Playwright MCP] (@playwright/test is installed)
+rules     -> none found; owner: Create docs/rules.md -> skeleton written, 6 rules filled in with the owner
 diff      -> new SKILL.md, evidence-format.md, helpers.mjs, sides.md, verify.json; diff: 5 file(s) would change
 install   -> installed SKILL.md, evidence-format.md, helpers.mjs, sides.md, verify.json (marked draft ...)
 doctor    -> ok prerequisite node ... ok app ready at http://localhost:4300/api/health

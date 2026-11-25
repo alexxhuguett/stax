@@ -73,8 +73,10 @@ screen(s)` (exit 1). Act on each line:
   right, the ticket is clear for Ship.
 - **change:** owner feedback. It goes through **triage** like any new input (counted
   against the parent's cap) and is fixed before Ship; the ticket stays taste pending.
-- **unsure:** stays taste pending; ask the owner what would settle it (a prototype through
-  Explore, another state, another language) and add it to the next review.
+- **unsure:** stays taste pending; ask the owner what would settle it, with those
+  choices as the question's options (`A prototype`, `Another state`, `Another language`,
+  your pick first), the way the coordinator asks every owner question, and add it to
+  the next review.
 
 ## 6. Stop everything
 

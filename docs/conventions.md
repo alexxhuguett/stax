@@ -190,6 +190,36 @@ searching for `<!-- cc` finds all of them, and a line that is only `<!-- cc -->`
 Skill frontmatter is covered by the rule under "Other keys" above. *Prevents: a port that
 has to re-read every skill to find what is tool-specific.*
 
+### Asking the owner (decision 2026-11-25)
+
+Every question a skill puts to the owner in an interactive session goes through Claude
+Code's `AskUserQuestion` tool, not chat text. *Prevents: a wall of chat text with a
+private reply protocol (`ok`, `go`) the owner has to learn.*
+
+- **1 to 4 questions per call.** Questions whose answers don't depend on each other go in
+  one call, so a long setup is a few screens, not one round-trip per question.
+- **Each question:** a `header` chip of at most 12 characters, the question text, and 2
+  to 4 options, each a `label` of 1 to 5 words and a one-line `description` (the why, or
+  what the option writes). `multiSelect: true` only when several options can hold at once;
+  `preview` when the owner compares mockups, snippets or diffs side by side.
+- **The recommended option goes first,** its label ending in ` (Recommended)`; its
+  description says why. A skill that used to write `Recommended: X` now puts X first.
+- **No "Other" option:** the tool always adds one for typed text. A free-text answer (a
+  name, a path, a command) gets options for the likely values, the recommendation first,
+  and relies on "Other" for anything else.
+- **Yes/no confirmations** (write these files?, run this?) are questions too, with the
+  recommended choice first and the consequence in each description.
+- **An invalid typed answer** gets one line saying what is accepted, then the same
+  question again with the tool; it is never read as the nearest option.
+- **Marking:** lines that name the tool end in `<!-- cc -->` (or sit in a `cc` block), and
+  every skill that asks keeps one unmarked fallback line: without a question tool, ask in
+  plain text, one question at a time, recommendation first. No second protocol.
+- **Headless work never asks:** runtime jobs (`claude -p`), verifier and worker agents and
+  the guard-mode autopilot can't show a question. They keep blocking or notifying as their
+  skills say, and the coordinator asks the owner with the tool when it relays the question.
+- **Checked:** a skill whose files contain `(Recommended)` must name `AskUserQuestion` in
+  its `SKILL.md` on a line marked `<!-- cc -->` or inside a `cc` block.
+
 ## Writing
 
 - **English, written for a stranger** who has never seen this repo or its author's work.
@@ -210,7 +240,8 @@ requests; ticket branches are checked by their verifier, decision 2026-11-11).
 1. Runs every `tests/**/*.test.mjs` with `node --test`.
 2. Lints every `skills/*/SKILL.md`: frontmatter present and valid; `name` matches the folder
    and the allowed characters; `description` present, at most 1024 characters, with a
-   "Use when" clause; at most 500 lines (warning above 150); relative links resolve.
+   "Use when" clause; at most 500 lines (warning above 150); relative links resolve; a
+   skill whose files contain `(Recommended)` names `AskUserQuestion` on a `cc` line.
 
 It prints one line per problem, `path:line: error|warning: message`, then a summary. It
 exits 1 on any error or failing test, 0 when there are only warnings, 2 on bad usage.

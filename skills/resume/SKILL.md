@@ -32,6 +32,8 @@ says so.
 
 Read [continue.md](continue.md) before step 5: tickets left paused, offline commits, and
 the cases that need the owner.
+A case that needs the owner is asked with the `AskUserQuestion` tool, your recommendation first, so the owner answers in a click. <!-- cc -->
+Without a question tool, ask in plain text, recommendation first.
 
 ## Steps
 

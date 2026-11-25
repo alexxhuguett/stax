@@ -56,7 +56,7 @@ Draft ticket (proposed):
   <everything else>
 ```
 
-Only on "create it" does it go through `create`; its state is always `proposed`, so
+Only on "Create it" does it go through `create`; its state is always `proposed`, so
 the owner still approves it before any build picks it up.
 
 ## Draft pull request to the stax plugin (stack lesson)
@@ -85,5 +85,19 @@ repeats   -> <n>: <line numbers or "first time">
 level     -> <n> <name>: <the fix in one line> (<why not higher, short>)
 signal    -> <the line written, or "in my report" for a worker or verifier>
 proposal  -> <small fix | draft ticket "<title>" | draft PR "<title>" | none yet>
-next      -> create it, change it or drop it?
+next      -> question: Create it (Recommended) / Drop it, or a change typed
 ```
+
+## The question
+
+After the report, one question, so the proposal never turns into work without a clear
+answer:
+
+```text
+header:   Proposal
+question: Create this <draft ticket | small fix | draft PR>? A change can be typed.
+options:  Create it (Recommended): a draft ticket is created as proposed; a fix or PR is handed back as text
+          Drop it: nothing is created; the signal line stays
+```
+
+A typed change is applied to the proposal, which is shown again with the same question.

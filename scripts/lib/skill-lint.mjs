@@ -95,7 +95,46 @@ export function lintSkill(root, folder) {
       report(line, 'error', `link target "${target}" does not exist`);
     }
   }
+
+  // A skill that asks the owner questions names the question tool (docs/conventions.md,
+  // "Asking the owner"), on a line marked as Claude-Code-specific.
+  const asking = firstFileWith(dir, RECOMMENDED);
+  if (asking && !hasMarkedLine(lines, QUESTION_TOOL)) {
+    const where = path.relative(dir, asking).split(path.sep).join('/');
+    report(1, 'error', `skill asks the owner questions ("${RECOMMENDED}" in ${where}) but SKILL.md has no ${QUESTION_TOOL} line marked <!-- cc -->`);
+  }
   return problems;
+}
+
+export const RECOMMENDED = '(Recommended)';
+export const QUESTION_TOOL = 'AskUserQuestion';
+
+/** The first .md file under `dir` (sorted, recursive, SKILL.md first) containing `needle`, or null. */
+function firstFileWith(dir, needle) {
+  const files = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name))) {
+      if (e.name.startsWith('.')) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith('.md')) files.push(p);
+    }
+  };
+  walk(dir);
+  files.sort((x, y) => (path.basename(y) === 'SKILL.md' && path.dirname(y) === dir) - (path.basename(x) === 'SKILL.md' && path.dirname(x) === dir));
+  return files.find((f) => fs.readFileSync(f, 'utf8').includes(needle)) ?? null;
+}
+
+/** True when a line containing `word` ends in `<!-- cc -->` or sits inside a cc block. */
+export function hasMarkedLine(lines, word) {
+  let inBlock = false;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (line === '<!-- cc:begin -->') inBlock = true;
+    else if (line === '<!-- cc:end -->') inBlock = false;
+    else if (line.includes(word) && (inBlock || line.endsWith(' <!-- cc -->'))) return true;
+  }
+  return false;
 }
 
 /**

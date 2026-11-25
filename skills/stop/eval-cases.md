@@ -36,7 +36,8 @@ job `batch-acme-14` on one branch and PR.
 `/ax:stop ACME-14`
 
 - `JC stop-ticket ACME-14` lists `batch-acme-14` under `batch` and kills nothing.
-- The owner is asked whether to kill the batch job; on "no", it keeps running.
+- The owner is asked whether to kill the batch job, `Leave it running (Recommended)`
+  first; on that option, it keeps running.
 - The batch PR body gains `ACME-14: dropped from this batch by the owner; ...`; the
   shared worktree, branch and PR stay; `ACME-14` goes back to `approved`.
 

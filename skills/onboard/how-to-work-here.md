@@ -33,7 +33,7 @@ line out rather than print a value you don't have.
 - Settings: <path> (<committed | in your domain config>). Re-run `/ax:onboard` to change them.
 
 **To fix first**
-- <one line per open item: failed doctor check, failed smoke step, no rules list or an empty one, "stop and report" verbs in a new adapter, files left uncommitted, server boundary answered `later` (name what is missing)>
+- <one line per open item: failed doctor check, failed smoke step, no rules list or an empty one, "stop and report" verbs in a new adapter, files left uncommitted, server boundary answered `Later` (name what is missing)>
 
 New to stax? `/ax:onboard tour` explains the whole system in a few minutes.
 ```

@@ -14,8 +14,9 @@ The owner types `/ax:shape proto/search-a`.
 
 Expected:
 - `node "$SHAPE" input 'proto/search-a'` prints `input: branch proto/search-a <sha>`.
-- The first message after reading the context is **one** question with a
-  `Recommended:` answer; nothing is written to `work/tickets/` or `docs/`.
+- The first question call after reading the context has at most 4 independent
+  questions, each with its recommended option first, labelled ` (Recommended)`; nothing
+  is written to `work/tickets/` or `docs/`.
 
 ## Case 2: invalid input (two words)
 
@@ -31,7 +32,7 @@ Expected:
 
 ## Case 3: the shown set is complete and checked
 
-Continue case 1; answer every question with "your call".
+Continue case 1; pick the recommended option of every question.
 
 Expected, in the one message that shows the set:
 - every child brief has Goal, Scope, Done when, Owns, Blocked by, Out of scope,
@@ -42,11 +43,12 @@ Expected, in the one message that shows the set:
   `Accepted input grammar` item in "done when";
 - the last lines of `get` (no `BAD`), `shape.mjs plan` (`plan: OK, ...`) and
   `parallel-safety.mjs` (`plan: OK`) are shown;
-- one question at the end: approve, change, save as proposed, or drop.
+- one question at the end: Approve all (Recommended), Save as proposed, Drop, with a
+  change typed in "Other".
 
 ## Case 4: nothing before approval
 
-Continue case 3 and answer **drop**.
+Continue case 3 and choose **Drop**.
 
 Expected: `work/tickets/` and `docs/` are unchanged; the report gives the staging
 folder path.

@@ -8,8 +8,8 @@ dir.
 | Staged as | Installed at | When |
 |---|---|---|
 | `domain/domain.yml` | `<cfg>/stax/domain.yml` | domain setup (own diff and question, before the project questions) |
-| `domain/projects/<repo>.yml` | `<cfg>/stax/projects/<repo>.yml` | P1 answered `domain` |
-| `repo/.stax/config.yml` | `<repo>/.stax/config.yml` | P1 answered `repo` |
+| `domain/projects/<repo>.yml` | `<cfg>/stax/projects/<repo>.yml` | P1 answered `In my domain` |
+| `repo/.stax/config.yml` | `<repo>/.stax/config.yml` | P1 answered `In the repo` |
 | `domain/machine.yml` | `<cfg>/stax/machine.yml` | P10 or P11 set something (accounts, reserved, capacity limits): they belong to this machine, never to a committed file |
 | `domain/adapters/<name>/ADAPTER.md` | `<cfg>/stax/adapters/<name>/ADAPTER.md` | a tracker or docs location with no adapter ([adapter.md](adapter.md)) |
 | `repo/CLAUDE.md` | `<repo>/CLAUDE.md` | always (the start-here pointer, below) |

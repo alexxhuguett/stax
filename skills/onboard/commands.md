@@ -161,7 +161,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/skill-shell.mjs" get "$CFG/settings.json" "$MA
 ```
 <!-- cc:end -->
 
-**Set** it, only after the owner's `on` and then `yes`. It keeps every other key
+**Set** it, only after the owner picks `On` and then `Add it`. It keeps every other key
 (rewritten with two-space indents), creates the file if it is missing, and stops without
 writing if the file is not valid JSON or not a JSON object, so a hand-edited file is
 never overwritten:

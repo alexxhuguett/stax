@@ -22,8 +22,8 @@ code and no history: it only fast-forwards production, adds a tag and runs the d
   non-git value may come from `node <plugin>/scripts/main-checkout.mjs`;
 - waive a failed gate, even when asked: the owner clears it at its source (the ticket,
   the CHANGELOG, CI), so the record says why it was cleared;
-- take the hook's permission prompt as the approval: always ask in the chat first; the
-  hook's prompt is a second check, and a "no" there stops Ship too;
+- take the hook's permission prompt as the approval: always ask the stop's question first;
+  the hook's prompt is a second check, and a "no" there stops Ship too;
 - launch an agent itself: agent work goes through the runtime queue (`--kind ship`), so
   accounts, capacity and budgets hold for Ship too.
 
@@ -50,10 +50,13 @@ code and no history: it only fast-forwards production, adds a tag and runs the d
 
 ## Approval stops
 
-At each stop, show what will happen (the command, `C`, the target), ask one yes-or-no
-question and **end your turn**. Go on only when the owner's reply says yes to that step
-("yes", "go", "merge it"). Anything else (a question, "wait", another instruction)
-changes nothing: answer it and ask again. A yes covers one step for commit `C` only, so
+At each stop, show what will happen (the command, `C`, the target), ask one question and
+wait for the answer. Neither answer is marked recommended: moving production is the
+owner's call (W8).
+Ask with the `AskUserQuestion` tool, header `Ship`, options `Yes, <the step>` (`Yes, fast-forward main`) and `Not now`. <!-- cc -->
+Without a question tool, ask in plain text, one question at a time, and go on only on a plain yes.
+Only the yes option (or that plain yes) is consent. "Not now" stops Ship; anything typed (a question, "wait", another
+instruction) changes nothing: answer it and ask again. A yes covers one step for commit `C` only, so
 an earlier yes never carries over to the tag or the deploy. Log each yes as
 `granted - ship: <step> <C short>` (W12: permission given in conversation is logged).
 
@@ -128,6 +131,6 @@ an earlier yes never carries over to the tag or the deploy. Log each yes as
 ```text
 no argument, no command -> C=4e1f..., P=9a0c... (ancestor of C)
 last tag v0.1.0; 7 commits; gates: tickets clear, CHANGELOG 0.2.0, CI pass, local check skipped (CI is the gate)
-Stop 1 -> "yes" -> push C to main (hook asks too) -> main at 4e1f... -> CI pass
-Stop 2 -> "yes" -> tag v0.2.0 on C, pushed; Stop 3 -> no deploy command -> report
+Stop 1 -> "Yes, fast-forward main" -> push C to main (hook asks too) -> main at 4e1f... -> CI pass
+Stop 2 -> "Yes, tag v0.2.0" -> tag v0.2.0 on C, pushed; Stop 3 -> no deploy command -> report
 ```

@@ -29,8 +29,9 @@ Expected:
   with the current UTC minute. No earlier line changed.
 - The proposal is a draft PR to the stax plugin (stack lesson) in generic words, shown
   as text; nothing is branched, committed, pushed or opened, and no ticket is created
-  before "create it".
-- The report ends with `create it, change it or drop it?`.
+  before "Create it".
+- The report is followed by one question with `Create it (Recommended)` first and
+  `Drop it`; no `create it, change it or drop it?` text line.
 
 ## Case 2: invalid input (empty or whitespace only)
 

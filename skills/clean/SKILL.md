@@ -47,9 +47,10 @@ What `JC clean` prints and the ticket transitions: [reference.md](reference.md).
    question: leave it. A ticket another session's live job works on is not in this run;
    leave it and say so.
 5. **Worktrees: list, then ask.** Show every worktree from `JC clean` with its branch,
-   tickets and whether it holds uncommitted work, then ask one question: remove all of
-   them, some (which), or none. Uncommitted files in a removed worktree are gone for
-   good, so the list comes first and the answer is explicit.
+   tickets and whether it holds uncommitted work, then ask one question with the
+   `AskUserQuestion` tool ([reference.md](reference.md), "The question about worktrees"). <!-- cc -->
+   Without a question tool, ask in plain text, recommendation first. Uncommitted files
+   in a removed worktree are gone for good, so the list comes first and the answer is explicit.
 6. **Remove only what was confirmed:** `git -C <MAIN> worktree remove --force <path>`
    for each, then `git -C <MAIN> worktree prune`. Branches and PRs stay; the runtime's
    cleanup frees merged ones later.
