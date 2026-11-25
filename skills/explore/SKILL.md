@@ -1,6 +1,6 @@
 ---
 name: explore
-description: 'Explores one open question by building rival prototypes: a short interview (at most 5 questions, one at a time, skippable with "go"), then 2 or 3 genuinely different prototypes built as runtime jobs in throwaway worktrees, a one-page note per prototype and a side-by-side comparison saved as Markdown files that /ax:shape can take as input. A quick decision form ("decide: <decision> | <option> | <option>") skips the interview and builds one page with a switcher between the options and made-up data, for a product decision that blocks a ticket. Never merges; only the owner chooses. Use when the owner types "explore", "try a few ways to", "prototype some options for" or "spike", when a large or unclear piece of work needs options before it is shaped, or when the build coordinator needs the owner to choose between options.'
+description: 'Explores one open question by building rival prototypes: a short interview (at most 5 questions in two screens, each with a recommended answer), then 2 or 3 genuinely different prototypes built as runtime jobs in throwaway worktrees, a one-page note per prototype and a side-by-side comparison saved as Markdown files that /ax:shape can take as input. A quick decision form ("decide: <decision> | <option> | <option>") skips the interview and builds one page with a switcher between the options and made-up data, for a product decision that blocks a ticket. Never merges; only the owner chooses. Use when the owner types "explore", "try a few ways to", "prototype some options for" or "spike", when a large or unclear piece of work needs options before it is shaped, or when the build coordinator needs the owner to choose between options.'
 argument-hint: '<question>'
 disable-model-invocation: true
 ---
@@ -66,13 +66,12 @@ Fixed paths, so `/ax:shape` and a later session can find them (details in comman
    library, an API, current practice), queue one `research` job with the question
    (commands.md, "Research job") and use its sourced answer. Stop reading once you can
    name the approaches, so the owner is not kept waiting.
-4. **Interview** (interview.md): at most 5 questions, **one per message**, each with your
-   recommended answer, then wait. Skip anything the question or the code already
-   answers. "go" at any point ends the interview and takes your recommendations for the
-   rest, so the owner can start the build at any moment.
+4. **Interview** (interview.md): at most 5 questions in two calls, each with your
+   recommended answer first, then wait. Skip anything the question or the code already
+   answers, so the owner only decides what the repo can't tell.
 5. **Pick 2 or 3 genuinely different approaches** (interview.md, "Genuinely different").
-   The last interview question shows them for a change or a "go", so no prototype is
-   built on an approach the owner would have struck out.
+   The last interview call shows them for a change or a yes, so no prototype is built
+   on an approach the owner would have struck out.
 6. **Choose the slug and letters** (commands.md, "Names"), and check that no
    `proto/<slug>-<letter>` branch exists yet, so a new round never overwrites an older
    prototype.
@@ -91,8 +90,8 @@ Fixed paths, so `/ax:shape` and a later session can find them (details in comman
     `comparison.md`, each through the `write note` verb and re-read. Copy screenshots out
     of the worktrees first, because removed worktrees take uncommitted files with them.
 11. **Show the comparison** in chat in the layout of comparison.md: outcome and your pick
-    first, the table, how to try each, then one question: **pick**, **combine** (say
-    what), **another round** (say what to change) or **stop**.
+    first, the table, how to try each, then one question (comparison.md): **pick**,
+    **combine** (say what), **another round** (say what to change) or **stop**.
 12. **On pick:** give the note path and the next command (below); for small work say
     that Shape may be skipped and the prototype hardened into one ticket (W2, small
     route), so a one-change idea is not planned like a feature. Then clean up (step 15).
@@ -112,6 +111,9 @@ The next command after a pick is `/ax:shape <note path>`. <!-- cc -->
 
 ## Rules
 
+- **Ask with the `AskUserQuestion` tool**, recommended option first ending in " (Recommended)", up to 4 independent questions per call, so the owner answers in clicks, not a chat protocol. <!-- cc -->
+- Without a question tool, ask in plain text, one question at a time, recommendation first.
+
 - **Never merge, push, open a PR, create tickets or write decisions.** Explore only
   proposes; Shape and Build act, after the owner chooses.
 - **Prototype and research jobs report only through their branch and their job
@@ -127,11 +129,11 @@ The next command after a pick is `/ax:shape <note path>`. <!-- cc -->
 Owner: `/ax:explore How should support staff find an order?` (output trimmed): <!-- cc -->
 
 ```text
-interview -> 3 questions asked, owner typed "go" at the 4th
+interview -> 3 questions in one call, then the approaches; recommendations taken
 approaches-> a search box on the list, b dedicated search page, c command palette
 queue     -> 3 prototype jobs, proto/order-search-a..c from dev
 notes     -> docs/explore/2026-11-11-order-search/{a-list-search,b-search-page,c-palette}.md
              docs/explore/2026-11-11-order-search/comparison.md
-owner     -> pick b
+owner     -> Pick b
 next      -> /ax:shape docs/explore/2026-11-11-order-search/b-search-page.md
 ```

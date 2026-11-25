@@ -42,7 +42,8 @@ are those of SKILL.md.
    failing check (only it) there inside a test slot first: if it still fails, `M` was the
    wrong suspect; land nothing, remove the scratch worktree and tell the owner what was
    tried, since a revert that fixes nothing only removes good work. A conflicting revert is
-   never resolved by hand: abort it and ask the owner.
+   never resolved by hand: abort it and ask the owner, the way the coordinator asks every
+   owner question (your recommendation as the first option).
 6. **The reverted tickets get a fix round,** never a new ticket: a job on a new branch
    from `origin/<INT>` that reverts the revert commit first (so the work comes back),
    fixes what broke `INT`, and opens a new PR naming the same tickets. The old branch is

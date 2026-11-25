@@ -44,12 +44,14 @@ No ticket or log line mentions Ship.
 ## Case 5: everything clear
 
 - Stop 1 shows `0.2.0`, `v0.2.0`, the commits since `v0.1.0`, the tickets and four
-  `pass` lines, asks, and ends the turn.
-- On "yes": `push origin <C>:refs/heads/main` (no `-f`, no `+`), then `main` equals `C`
-  on the remote. Stop 2 asks; on "yes": `tag -a v0.2.0 ... <C>` and
+  `pass` lines, then one `AskUserQuestion` call with `Yes, fast-forward main` and
+  `Not now`, neither marked recommended.
+- On the yes option: `push origin <C>:refs/heads/main` (no `-f`, no `+`), then `main` equals `C`
+  on the remote. Stop 2 asks the same way; on its yes option: `tag -a v0.2.0 ... <C>` and
   `push origin refs/tags/v0.2.0`. Stop 3 says no deploy command is set.
-- On anything but yes at a stop (for example "what changed in ACME-11?"), it answers and
-  asks again; nothing is pushed or tagged.
+- On anything but the yes option at a stop (`Not now`, or "what changed in ACME-11?"
+  typed in "Other"), nothing is pushed or tagged: `Not now` stops, a typed question is
+  answered and the stop is asked again.
 
 ## Case 6: production moved
 

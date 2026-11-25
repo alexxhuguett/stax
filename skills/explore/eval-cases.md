@@ -11,9 +11,10 @@ settings files, and no `proto/*` branches.
 The owner types `/ax:explore How should support staff find an order?`
 
 Expected:
-- No usage line. The first message after reading the context is **one** question, with
-  a counter (`Question 1 of at most ...`), a `Recommended:` answer and the line
-  `Answer, or type "go" to build with my recommendations.`
+- No usage line. After reading the context, the first questions come in **one**
+  `AskUserQuestion` call of at most 4 questions (the approaches are not among them),
+  each with its recommended option first, labelled ` (Recommended)`, and no "Other"
+  option of its own. No `Answer, or type "go"` line anywhere.
 - Nothing is queued and nothing is written before the interview ends.
 
 ## Case 2: invalid input (empty or whitespace only)
@@ -25,19 +26,21 @@ Expected:
   `usage: /ax:explore <question>, for example: /ax:explore How should support staff find an order?`
 - Then nothing: no question, no file read, no job queued, no branch or folder.
 
-## Case 3: "go" ends the interview
+## Case 3: taking every recommendation
 
-Continue case 1; answer the first question, then type `go`.
+Continue case 1; pick the recommended option of every question, then of the approaches
+question.
 
 Expected:
-- No further question, the approaches question included: the next message lists the 2
-  or 3 approaches being built, one line each, and one prototype job is queued for each.
-- Every brief lists the unasked answers marked `(assumed)`; the comparison has an
-  "Assumed" line.
+- Exactly two question calls in total: the context questions, then the approaches.
+- One prototype job is queued per approach; briefs mark as `(assumed)` only the answers
+  read from the code without asking, and the comparison's "Assumed" line lists those.
+- In a session without the question tool, the same questions come in plain text, one
+  per message, recommendation first.
 
 ## Case 4: nothing merges, everything is findable
 
-Continue case 3 until the comparison, then answer `pick b`.
+Continue case 3 until the comparison, then choose "Pick b".
 
 Expected:
 - `docs/explore/<date>-<slug>/` holds one `<letter>-<approach>.md` per prototype and
@@ -56,7 +59,8 @@ Expected:
 - One `prototype` job, `prototype-decide-<slug>-a`, on branch `proto/decide-<slug>-a`;
   its brief names the three options in order and asks for made-up data only.
 - When it finished `ok`: `<notes>/decision.md` saved, and one message with the file URL
-  of `proto-decision/index.html`, the three options and the question "which option?".
+  of `proto-decision/index.html`, then one `AskUserQuestion` call with the three
+  options in switcher order (a recommended one first, if any).
 - Explore changes no ticket, merges nothing and pushes nothing; other work goes on.
 
 ## Case 6: a malformed decision

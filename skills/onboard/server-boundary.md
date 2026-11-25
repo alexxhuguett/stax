@@ -67,26 +67,30 @@ these commands are GitHub-only.
 
 ## The question
 
-Ask after showing the two checks and their results, at most five lines:
+Show the two checks and their results first, in a fenced block of at most four lines:
 
 ```text
 Server-side boundary
-Hooks catch our agents' mistakes; the code host enforces the rest. main: protected
-(ruleset). Token: classic (ghp_), reaches every repo you can.
-Recommended: done once main is protected and the token is fine-grained.
-Reply done, skip or later.
+Hooks catch our agents' mistakes; the code host enforces the rest.
+main: protected (ruleset).
+Token: classic (ghp_), reaches every repo you can.
 ```
 
-| Answer | Meaning |
-|---|---|
-| `done` | both are in place (or the owner has just set them up) |
-| `skip` | the owner decides not to set them up for this project |
-| `later` | not yet; the closing page lists what is missing |
+Then ask it (header `Boundary`, in the same call as S1 of the questions file): "Is the
+server-side boundary in place?" The first option is `Done (Recommended)` when both checks
+passed, otherwise `Later (Recommended)`, so the recommendation never claims a setup the
+checks didn't see:
 
-Anything else, including `ok` and `go`, gets one line, "Reply done, skip or later.", and
-the same question again, so that an unclear reply is never read as consent to a
-weaker setup. `go` from earlier questions does not answer this one, because the
-recommendation depends on what the owner does outside onboarding.
+| Option | Description | Meaning |
+|---|---|---|
+| `Done` | "Production is protected and the token is scoped." | both are in place (or the owner has just set them up) |
+| `Later` | "Listed under To fix first on the closing page." | not yet; the closing page lists what is missing |
+| `Skip` | "Hooks stay the only guard for this project." | the owner decides not to set them up for this project |
+
+A typed answer, whatever it says, gets one line, "Pick Done, Later or Skip.", and the
+same question again, so that an unclear reply is never read as consent to a weaker
+setup. "Take all recommendations" does not answer this one, because the right answer
+depends on what the owner does outside onboarding.
 
 ## Recording the answer
 
@@ -94,8 +98,8 @@ No project setting holds this answer yet, so it is not written to any settings f
 (writing an unknown key would fail the settings check). Put it on the closing page
 instead:
 
-- `done`: "Server boundary: production protected, token scoped (checked <today>)."
-- `skip`: "Server boundary: skipped by the owner; hooks are the only guard."
-- `later`: "Server boundary: not set up yet.", plus a "To fix first" line naming what is missing
+- `Done`: "Server boundary: production protected, token scoped (checked <today>)."
+- `Skip`: "Server boundary: skipped by the owner; hooks are the only guard."
+- `Later`: "Server boundary: not set up yet.", plus a "To fix first" line naming what is missing
   (production unprotected, token not scoped), so the owner sees it before the first
   build.

@@ -8,11 +8,23 @@ never has to decode a new one.
 
 The first line is `<size>: <reason>` (sizing.md, "The reason line"). Then:
 
-| Size | Route line | Confirm line |
-|---|---|---|
-| `tiny` | `Route: fixed in a direct session, no ticket; still verified and merged through the checklist.` | `Confirm "tiny", or answer "small", "large" or "no".` |
-| `small` | `Route: one prototype, then hardened into one proposed ticket; Shape skipped.` | `Confirm "small", or answer "tiny", "large" or "no".` |
-| `large` | `Route: Explore (rival prototypes), then Shape (design note and tickets).` | `Confirm "large", or answer "tiny", "small" or "no".` |
+| Size | Route line |
+|---|---|
+| `tiny` | `Route: fixed in a direct session, no ticket; still verified and merged through the checklist.` |
+| `small` | `Route: one prototype, then hardened into one proposed ticket; Shape skipped.` |
+| `large` | `Route: Explore (rival prototypes), then Shape (design note and tickets).` |
+
+## The confirm question
+
+One question with the `AskUserQuestion` tool, header `Route`, question "Take this <!-- cc -->
+route?", and exactly these four options, the proposed size first, so the owner can only
+answer with a route the plugin has a path for:
+
+| Option | Description |
+|---|---|
+| `<Size> (Recommended)` (`Tiny`, `Small` or `Large`, the proposed one) | its route line, shortened |
+| `<Other size> instead` | that size's route, one per remaining size, smallest first |
+| `Leave as is` | nothing is created |
 
 ## On confirm
 
@@ -33,17 +45,20 @@ The first line is `<size>: <reason>` (sizing.md, "The reason line"). Then:
   brief from it, then the owner approves the ticket. The ticket stays `proposed` until
   then, so a draft brief is never built.
 
-Before creating, ask the owner one question, with a recommended answer, because the
-`create` verb needs a parent and no verb lists the parents:
+Before creating, ask the owner one question, because the `create` verb needs a parent
+and no verb lists the parents:
 
 ```text
-Which parent ticket and wave should it go under?
-Recommended: <the parent id the owner or the item names>, wave <n>.
-Answer "<id> <wave>", or "none" to keep it as a draft in this chat.
+header:   Parent
+question: Which parent ticket and wave should it go under? (another one: type "<id> <wave>")
+options:  <id>, wave <n> (Recommended): the parent the owner or the item names
+          Keep as a draft: print the brief here, create nothing
 ```
 
-On "none", or with no parent ticket to name, print the brief below in chat and create
-nothing; never make up a parent, since a wrong parent puts the ticket in another plan.
+With no parent to recommend, ask nothing: keep it as a draft and say that a reply of
+"<id> <wave>" files it, since a question with one real option is noise. A typed answer that is not an id and a whole-number wave gets one line
+saying so and the same question. On "Keep as a draft", print the brief below in chat and
+create nothing; never make up a parent, since a wrong parent puts the ticket in another plan.
 
 Run `create` through the `tickets` skill with:
 

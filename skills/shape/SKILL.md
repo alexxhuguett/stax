@@ -1,6 +1,6 @@
 ---
 name: shape
-description: 'Turns a chosen prototype into an approved ticket set: interviews the owner one question at a time with a recommended answer, writes a short design note and the decisions for the project''s decision log, plans tickets in waves with exclusive file ownership, surfaces and every brief field, checks the plan for parallel safety, and asks the owner to approve the whole set at once. Use when the owner types "shape", "shape this prototype", "turn the prototype into tickets" or "plan the tickets", after Explore picked a prototype.'
+description: 'Turns a chosen prototype into an approved ticket set: interviews the owner in a few screens of questions, each with a recommended answer, writes a short design note and the decisions for the project''s decision log, plans tickets in waves with exclusive file ownership, surfaces and every brief field, checks the plan for parallel safety, and asks the owner to approve the whole set at once. Use when the owner types "shape", "shape this prototype", "turn the prototype into tickets" or "plan the tickets", after Explore picked a prototype.'
 argument-hint: '[<prototype branch> | <path/to/prototype-note.md>]'
 disable-model-invocation: true
 ---
@@ -52,9 +52,8 @@ so a near miss is never guessed into a reference.
 4. **List the open decisions** (interview.md, "Open decisions to look for"). Leave out
    whatever the prototype, the decision log or the settings already settle, so the
    owner is never asked twice.
-5. **Interview, one question at a time,** each with your recommended answer and why
-   (interview.md, "How to ask"), and wait for the answer before the next. Several
-   questions at once get half-answered, and the unanswered half gets decided silently.
+5. **Interview** (interview.md, "How to ask"): independent decisions batched, dependent
+   ones in a later call, so no question rests on a premise the owner is about to change.
 6. **Make the staging folder and draft the design note there** (commands.md, "Staging
    folder"; interview.md, "Design note"), not yet in the docs, so nothing is published
    before approval.
@@ -87,8 +86,8 @@ so a near miss is never guessed into a reference.
     cases), checkable "done when", out of scope naming each owner, no secrets.
 12. **Show the whole set in one message:** the design note, the decision entries, a
     table of waves (id, title, owns, blocked by, surface, size, risk, taste), every
-    brief in full, and the last lines of the three checks. Ask for one answer:
-    **approve**, **change** (what), **save as proposed**, or **drop**.
+    brief in full, and the last lines of the three checks. Then ask: **Approve all
+    (Recommended)**, **Save as proposed**, **Drop**, or a change typed in "Other".
 13. **On change:** apply it, then repeat steps 9 to 12 and show the whole set again, so
     the owner approves exactly what will be created.
 14. **On approve:**
@@ -121,6 +120,9 @@ The next command after approval is `/ax:build <parent id>`. <!-- cc -->
 
 ## Rules
 
+- **Ask with the `AskUserQuestion` tool**, recommended option first ending in " (Recommended)", up to 4 independent questions per call, so the owner answers in clicks, not a chat protocol. <!-- cc -->
+- Without a question tool, ask in plain text, one question at a time, recommendation first.
+
 - **Nothing reaches the tracker or the docs before approval.** Drafts live in the
   staging folder only, so a dropped plan leaves no trace to clean up.
 - **The owner approves the set, not single tickets.** Never approve or create part of a
@@ -143,6 +145,6 @@ stage     -> ACME-20 parent; ACME-21 (w0 API), ACME-22 (w1 search box, surface
              orders page), ACME-23 (w1 empty state, surface orders page, blocked by 22)
 checks    -> get: 4 ok; plan: OK, parent ACME-20, 3 children in waves 0, 1;
              parallel-safety: plan: OK
-owner     -> approve
+owner     -> Approve all
 write     -> docs/designs/2026-11-10-order-search.md; 2 decisions; 4 tickets approved
 ```

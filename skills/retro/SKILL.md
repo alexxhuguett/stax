@@ -76,12 +76,16 @@ usage: /ax:retro [--since YYYY-MM-DD], for example: /ax:retro --since 2026-11-04
 10. **Find doc drift** (checks.md, "Doc drift"): where practice and the contracts or
     decisions disagree, with the line numbers that show it.
 11. **Report** in the layout of layout.md, every item numbered and marked
-    **(proposed)**, ending with the one question: which items to turn into proposals.
+    **(proposed)**, then the one question (layout.md, "The question"): which items to
+    turn into proposals.
 12. **On the owner's pick** (layout.md, "On a pick"): project items become `proposed`
     tickets through `create`, stack items become draft pull requests shown as text.
     Nothing else is written.
 
 ## Rules
+
+- **Ask with the `AskUserQuestion` tool** (several items in one `multiSelect` answer), so the owner picks in clicks, not a chat protocol. <!-- cc -->
+- Without a question tool, ask in plain text, one question at a time.
 
 - **Read only until the owner picks.** No run-log line, ticket, doc, branch or commit
   from steps 1 to 11, so that a retro over the wrong window costs nothing.
@@ -104,5 +108,5 @@ Retro 2026-11-04 to 2026-11-11: 364 run-log lines, 57 verdicts (56% failed), 18 
 Skills worth drafting: "queue for free slots" decisions (8 lines) -> part of /ax:build
 Start-here: 69 of 80 lines, ok
 Doc drift: 7 decided-for-you lines break the run-log grammar (L243 L249 ...)
-Which items should I turn into proposals? (numbers, "all" or "none")
+question  -> Proposals (multiSelect): 1. Hidden gates / 2. Open-ended briefs / ...
 ```

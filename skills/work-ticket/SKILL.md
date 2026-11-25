@@ -103,7 +103,8 @@ targeted checks; CI runs everything; an independent verifier decides whether it 
     write or update the hand-off note ("Not built" says what is open), commit it with
     your work in progress and push, so the next job starts from the branch and the note.
     Then `set state ID blocked BRANCH` with a one-line reason (required) stating the
-    question and your recommended answer, and send the report. Never widen the scope.
+    question and your recommended answer, and send the report, its "Needs the owner"
+    line with 2 to 4 answers ([handoff.md](handoff.md)). Never widen the scope.
 
 ## Interruptions and later rounds
 

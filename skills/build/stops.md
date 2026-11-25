@@ -29,7 +29,8 @@ close their tickets.
 - **Per ticket:** `BUDGET report --config SETTINGS --ticket ID` exits 1 (`over`, or
   `unknown` on a USD cap): queue nothing more for it, and when its job ends, `set state ID
   blocked` (reason `budget: <spent> of <cap>`), log `budget-hit ID <budget> <spent> of
-  <cap>` and notify. A job still running over its cap: ask the owner whether to stop it;
+  <cap>` and notify. A job still running over its cap: ask the owner whether to stop it (options
+  `Stop it now` and `Let it finish`, your recommendation first; [exceptions.md](exceptions.md), "Owner questions");
   only on their word, `RTM kill <job id>`.
 - **Per day:** queue no new build; log and notify once per day.
 - A budget report that fails (exit 2) stops new builds too, with its message: an
@@ -59,8 +60,8 @@ instead and add it to the digest.
 
 Idle means nothing queued or running (`RTM status` says `(idle)`) and no open PR of the
 build waiting on CI or review.
-1. **Say so, and ask for what unblocks work:** list the blocked tickets with their
-   questions, proposed tickets waiting for approval, taste pending tickets to review,
+1. **Say so, and ask for what unblocks work** ([exceptions.md](exceptions.md), "Owner
+   questions"): list the blocked tickets with their questions, proposed tickets waiting for approval, taste pending tickets to review,
    decisions waiting, and the cap if it is reached. A machine idling with work waiting on
    the owner is the run's real limit.
 2. **Slow down:** passes every `idle_interval_min` (default 60), not every 20 minutes, so

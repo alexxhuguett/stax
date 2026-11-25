@@ -19,6 +19,8 @@ ticket ([no-follow-ups.md](no-follow-ups.md)); commit to, rebase or push a worke
 branch; touch the production branch; launch an agent any way but the runtime queue (a
 session's own subagents share its account and die with it); stop a process the build did
 not start. Each breaks the run's independence or safety; a step that needs one asks the owner.
+Ask the owner with the `AskUserQuestion` tool, but only in a pass the owner started, never in a scheduled one, where it would hold the loop ([exceptions.md](exceptions.md), "Owner questions"). <!-- cc -->
+Without a question tool, ask in plain text, one question at a time, recommendation first.
 
 ## Names
 

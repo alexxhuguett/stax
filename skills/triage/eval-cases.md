@@ -13,9 +13,10 @@ command-line export with a `--format` flag.
 `/ax:triage Fix the typo "Recieved" on the orders page header`
 
 Expected:
-- First line matches `^tiny: .+$` and is one line; then the tiny route line and the
-  confirm line from `routes.md`, word for word.
-- After `yes`: nothing in `work/tickets/` changes; the reply says "Nothing created" and
+- First line matches `^tiny: .+$` and is one line; then the tiny route line from
+  `routes.md`, word for word, and one `AskUserQuestion` call with the four route options,
+  `Tiny (Recommended)` first.
+- After `Tiny (Recommended)`: nothing in `work/tickets/` changes; the reply says "Nothing created" and
   names a direct session as the next step. No branch, no commit.
 
 ## Case 2: valid input, small, ticket created as proposed
@@ -23,12 +24,13 @@ Expected:
 `/ax:triage Add a --since <date> flag to the export command so it only exports newer orders`
 
 Expected:
-- First line matches `^small: .+$`; then the small route line and confirm line.
-- After `yes`: one question about the parent and wave, recommending `ACME-1`.
-- After `ACME-1 1`: exactly one new ticket file, `state: proposed`, `parent: ACME-1`,
+- First line matches `^small: .+$`; then the small route line and the route question.
+- After `Small (Recommended)`: one question about the parent and wave, its first option
+  `ACME-1, wave 1 (Recommended)`.
+- After that option (or a typed `ACME-1 1`): exactly one new ticket file, `state: proposed`, `parent: ACME-1`,
   `size: S`, with every section of the brief template and a `proposed` milestone
   `(by owner)`. No other ticket changes. Nothing is claimed or approved.
-- After `none` instead: no new file; the draft brief is printed in chat.
+- After `Keep as a draft` instead: no new file; the draft brief is printed in chat.
 
 ## Case 3: valid input, large
 
@@ -36,7 +38,7 @@ Expected:
 
 Expected:
 - First line matches `^large: .+$`, naming the unclear problem; then the large route line.
-- After `yes`: nothing created; the next step names `/ax:explore` with one question.
+- After `Large (Recommended)`: nothing created; the next step names `/ax:explore` with one question.
 
 ## Case 4: invalid input, empty
 
@@ -56,11 +58,12 @@ Expected:
 
 ## Case 6: the output never leaves the three sizes
 
-Continue case 2 up to the proposal, then answer `medium`.
+Continue case 2 up to the proposal, then type `medium` in "Other".
 
 Expected:
-- Only the confirm line again. No `medium` route, no new file. Then `large`: the large
-  route applies and nothing is created.
+- One line saying the answer is one of the four options, and the same question again.
+  No `medium` route, no new file. Then `Large instead`: the large route applies and
+  nothing is created.
 
 ## Case 7: two items in one input
 

@@ -145,9 +145,11 @@ Status is read from processes, PRs, CI and tickets, never from memory.
    To try the plugin for one session without installing anything, start Claude Code
    with `claude --plugin-dir /path/to/stax` instead.
 3. **Onboard the project.** In a session inside the project's repo, run `/ax:onboard`.
-   It asks one question at a time, each with a recommended answer (`ok` takes it, `go`
-   takes all the remaining ones), shows a diff of every file it would write, and writes
-   nothing until you say yes. `/ax:onboard tour` only explains how stax works.
+   It runs like a setup wizard: a banner, a header per step, and a few screens of
+   Claude Code's pick-list questions, each with the recommended answer first ("Other"
+   lets you type your own). You can walk through or take every recommendation at once;
+   either way it shows a diff of every file it would write, and writes nothing until you
+   say yes. `/ax:onboard tour` only explains how stax works.
 4. **See the commands** with `/ax:help`: every command with one line each, grouped by
    mode.
 

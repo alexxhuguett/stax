@@ -1,8 +1,9 @@
 # Tour
 
-What `/ax:onboard tour` shows. Print it as written, in this order, with no questions
-and no commands (reading this file is the only tool call), so the tour can't change
-anything. The owner can ask about any part afterwards.
+What `/ax:onboard tour` shows. Print the banner of banner.md first, then this as
+written, in this order, with no questions and no commands (reading this file, the banner
+and the plugin version are the only tool calls), so the tour can't change anything. The
+owner can ask about any part afterwards.
 
 ---
 
@@ -14,7 +15,7 @@ integration branch. Production only moves when you say so.
 - **Explore** (`/ax:explore <question>`): a few questions, then 2–3 rival prototypes in
   throwaway branches. You pick one. Nothing merges.
 - **Shape** (`/ax:shape`): turns the chosen prototype into a short design and tickets,
-  one question at a time. You approve the set.
+  after a few questions with recommended answers. You approve the set.
 - **Build** (`/ax:build <parent ticket>`): a coordinator runs workers on ready tickets,
   a verifier checks each one, and passing work merges into the integration branch.
 - **Ship** (`/ax:ship`): integration to production, with your approval at each step.
@@ -27,6 +28,7 @@ holds a lease, renewed by heartbeats) → verifying → merged. Also: taste pend
 waiting for you to try it), blocked (with a question for you), paused, dropped.
 
 **3. Where you are needed**
+- Questions come as a pick list with the recommended answer first; "Other" types your own.
 - Approving tickets and Shape plans; choosing between prototypes.
 - Taste: anything a user sees or reads waits for you before production.
 - Anything on the always-stop list: deploys, pushing to production, rewriting shared

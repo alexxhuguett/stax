@@ -41,11 +41,24 @@ go on; never edit a ticket file by hand.
 
 ## The question about worktrees
 
+The list, printed first:
+
 ```text
 These worktrees belong to the cleaned run:
 - /src/app-wt/acme-14  t/acme-14-filters  ACME-14  uncommitted files
 - /src/app-wt/acme-15  t/acme-15-totals   ACME-15  clean
-Remove all, some (say which), or none? Uncommitted files in a removed worktree are lost.
 ```
 
-Only an answer naming worktrees (or "all") removes anything; anything else removes none.
+Then the question:
+
+```text
+header:   Worktrees
+question: Remove which worktrees? Uncommitted files in a removed worktree are lost. (Some: type their paths)
+options:  Remove clean ones (Recommended): acme-15; acme-14 keeps its uncommitted files
+          Remove all: acme-14's uncommitted files are lost
+          Keep all: nothing is removed
+```
+
+When every worktree is clean, the options are `Remove all (Recommended)` and `Keep all`.
+Only an option that removes, or typed paths naming listed worktrees, removes anything;
+any other typed answer removes none, so a vague reply never deletes work.

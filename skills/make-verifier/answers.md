@@ -13,6 +13,25 @@ named, so that a wrong guess fails at render time instead of in a verifier run.
 "Infer" means read it from the repo; "Ask" means it is a question for the owner when the
 repo doesn't settle it. The recommended answer is what you offer with the question.
 
+### How to ask
+
+With the `AskUserQuestion` tool, up to 4 fields per call when no answer changes another's <!-- cc -->
+options (`type` comes before `launch` and `drive`, since the type decides them), so the
+owner answers a few screens instead of one message per field. Each question: a `header`
+named after the field (`Type`, `Ports`, `Browser`), the question in one sentence, and 2
+to 4 options, your recommendation first with its label ending in ` (Recommended)` and its
+reason in the description. Free-text fields (a URL, a command, a name) offer the inferred
+value first and rely on the tool's "Other" for anything typed; never add an "Other"
+option yourself. A typed answer the renderer would reject gets one line saying why and
+the same question again.
+
+```text
+header:   Ports
+question: Which port should the first test slot's server use?
+options:  4300 (Recommended): the dev port 3300 + 1000, so tests never take the dev server's port
+          3301: right next to the dev port
+```
+
 | Field | What it is | Infer from | Ask when unclear; recommend |
 |---|---|---|---|
 | `version` | always `1` | | |

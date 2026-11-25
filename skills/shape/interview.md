@@ -24,23 +24,28 @@ on it; otherwise decide it in the design note and say so.
 
 ## How to ask
 
-One question per message, then wait. Each question has:
+Ask with the `AskUserQuestion` tool. Decisions that don't depend on each other go in one <!-- cc -->
+call, up to 4; a decision whose options depend on an earlier answer waits for the next
+call, so no question is asked on a premise the owner is about to change. Each question has:
+- a `header` of at most 12 characters (`Filtering`, `Empty state`);
 - the question, in one sentence;
-- **Recommended:** your answer, and why in one line;
-- the alternatives worth naming, when there are any.
+- 2 to 4 options: your recommendation first, its label ending in ` (Recommended)` and its
+  description saying why in one line, then the alternatives worth naming, each with its
+  trade-off. Never an "Other" option: the tool adds one for typed answers.
 
 Example:
 
 ```text
-Question 3 of about 6: should search filter on the server or in the browser?
-Recommended: on the server, because the orders table is paged and a browser filter
-would only see the current page.
-Alternative: in the browser, simpler, if the table stays under one page.
+header:   Filtering
+question: Should search filter on the server or in the browser?
+options:  On the server (Recommended): the table is paged; a browser filter sees one page
+          In the browser: simpler, if the table stays under one page
 ```
 
-If the owner answers "your call", take the recommendation and record it as decided with
-the owner. If an answer opens a new decision, add it to the list rather than settling
-it silently.
+A contract or code shape is easier to judge seen than described: put it in each option's
+`preview` (the two `GET` signatures, two empty-state mockups). A typed answer that means
+"your call" takes the recommendation, recorded as decided with the owner. If an answer
+opens a new decision, add it to the list rather than settling it silently.
 
 ## Design note
 

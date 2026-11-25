@@ -39,6 +39,7 @@ const cases = [
   ['broken-link', 1, [/^skills\/broken-link\/SKILL\.md:9: error: link target "missing\.md" does not exist$/]],
   ['bad-yaml', 1, [/^skills\/bad-yaml\/SKILL\.md:3: error: .*block scalars/]],
   ['missing-skill-file', 1, [/^skills\/empty-folder\/SKILL\.md:1: error: missing SKILL\.md in a skill folder$/]],
+  ['no-question-tool', 1, [/^skills\/asks\/SKILL\.md:1: error: skill asks the owner questions \("\(Recommended\)" in questions\.md\) but SKILL\.md has no AskUserQuestion line marked <!-- cc -->$/]],
 ];
 
 describe('skill lint fixtures', () => {
@@ -110,6 +111,33 @@ describe('descriptions outside the plain-scalar grammar', () => {
     assert.equal(r.status, 1);
     assert.equal(r.problems.length, 1);
     assert.match(r.problems[0], /^skills\/commas\/SKILL\.md:3: error: .*quote it$/);
+  });
+});
+
+// Decision 2026-11-25: a skill that asks the owner names the question tool on a cc line.
+describe('skills that ask the owner name the question tool', () => {
+  const head = '---\nname: asks\ndescription: Asks one question. Use when testing.\n---\n# Asks\n';
+  const lint = (body, extra = {}) => check(tempRoot({ 'skills/asks/SKILL.md': head + body, ...extra }), '--lint-only');
+
+  test('a marked line passes', () => {
+    const r = lint('Ask with the `AskUserQuestion` tool, `Yes (Recommended)` first. <!-- cc -->\n');
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.problems.length, 0);
+  });
+
+  test('a line inside a cc block passes', () => {
+    const r = lint('<!-- cc:begin -->\nAsk with AskUserQuestion.\n<!-- cc:end -->\n', { 'skills/asks/ref/q.md': '`Go (Recommended)`\n' });
+    assert.equal(r.status, 0, r.stdout);
+  });
+
+  test('an unmarked mention fails, naming the file with the recommendation', () => {
+    const r = lint('Ask with AskUserQuestion.\n', { 'skills/asks/ref/q.md': '`Go (Recommended)`\n' });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.problems, ['skills/asks/SKILL.md:1: error: skill asks the owner questions ("(Recommended)" in ref/q.md) but SKILL.md has no AskUserQuestion line marked <!-- cc -->']);
+  });
+
+  test('a skill that recommends nothing needs no mention', () => {
+    assert.equal(lint('Reports only.\n').status, 0);
   });
 });
 

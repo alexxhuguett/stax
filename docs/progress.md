@@ -119,6 +119,14 @@ Known limits (written off, from the last verification):
 
 Not yet done: a real run on a project (the smoke test now covers v2), and `claude plugin eval`.
 
+## Native questions and the onboarding wizard (2026-11-25, branch `feat/native-questions`)
+
+Every owner question now uses Claude Code's question tool (rules in `conventions.md`,
+"Asking the owner"; lint-checked); onboarding's `ok`/`go` is replaced by a setup-mode
+question, and onboarding has a banner, step headers and a closing summary
+(`skills/onboard/banner.md`). Not yet tried in a real session: check how the banner, the
+bars and the question screens render in the terminal on the next onboard.
+
 ## Next
 
 1. Owner smoke test (below), and the taste tries of T30, T31, T33, T37, T54.

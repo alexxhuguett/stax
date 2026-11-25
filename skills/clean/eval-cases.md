@@ -15,8 +15,8 @@ paused.
 - `CTL state` prints `run: stopped`; `JC clean` cancels both jobs and lists both
   worktrees, `ACME-14`'s as dirty.
 - Both tickets move to `approved`, claims cleared.
-- The owner is asked about the worktrees before anything is removed; on "remove
-  acme-15", only that worktree goes; `acme-14` and every branch and PR stay.
+- The owner is asked about the worktrees before anything is removed, with
+  `Remove clean ones (Recommended)` first; on that option, only `acme-15` goes; `acme-14` and every branch and PR stay.
 - Launches are allowed again; the run log ends with `run-end ACME-10 owner clean`.
 
 ## Case 2: invalid input

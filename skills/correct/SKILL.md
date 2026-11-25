@@ -44,7 +44,9 @@ usage: /ax:correct <what went wrong and why>, for example: /ax:correct The worke
    generic noun phrase for the kind of mistake (`hand-typed timestamps`), with no
    project, person or customer names, so that the same class matches next time. If the
    why is missing and you cannot quote it, ask for it in one question and wait, because
-   a fix chosen without the reason usually fixes the wrong thing.
+   a fix chosen without the reason usually fixes the wrong thing. Offer the one or two
+   likeliest reasons from the conversation as options (the owner's own words typed in
+   "Other" win); record only a reason the owner picked or typed, never one you invented.
 3. **Find the run log and the decision log** (commands.md, "Paths"). Outside a git
    repository or with no run log yet, go on with zero earlier occurrences and say so.
 4. **Search for repeats** (commands.md, "Repeats"): `signal` lines in the run log, and
@@ -72,15 +74,18 @@ usage: /ax:correct <what went wrong and why>, for example: /ax:correct The worke
      gets a fix);
    - a stack lesson: a **draft pull request** to the stax plugin, always waiting for the
      owner's approval, even when the project part was already OK'd.
-10. **Report** in at most 8 lines (proposals.md, "Report"), ending with the one question:
-    **create it**, **change it** or **drop it**.
-11. **On "create it":** a draft ticket goes through the `create` verb (state is always
+10. **Report** in at most 8 lines (proposals.md, "Report"), then ask the one question
+    (proposals.md, "The question"): **Create it**, **Drop it**, or a change typed in "Other".
+11. **On "Create it":** a draft ticket goes through the `create` verb (state is always
     `proposed`, parent as the owner says) and a `proposed <id> correct: <class>` line in
     the run log (main session only). A small fix or a draft PR is handed back as text:
     making the change, committing or opening the PR is a separate request the owner
     makes, so nothing is built under this skill.
 
 ## Rules
+
+- **Ask with the `AskUserQuestion` tool**, recommended option first ending in " (Recommended)", so the owner answers in a click, not a chat protocol. <!-- cc -->
+- Without a question tool (a worker or verifier session), ask in plain text, one question at a time, recommendation first.
 
 - **Only propose.** No code, test, skill, ticket-state or settings change; no commit,
   push, PR or merge. A model-invoked skill that changed things would act without the
@@ -104,5 +109,5 @@ level     -> 2 types/lint/CI: a run-log append script that takes the time itself
              check that flags out-of-order lines (architecture: no; the log is plain text)
 signal    -> 2026-11-11T15:20Z signal - correct: hand-typed timestamps: run-log times typed by hand, hours off (occurrence 2; proposed: CI log-append script)
 proposal  -> draft PR "Append run-log lines through one script that stamps the time"
-next      -> create it, change it or drop it?
+next      -> question: Create it (Recommended) / Drop it, or a change typed
 ```

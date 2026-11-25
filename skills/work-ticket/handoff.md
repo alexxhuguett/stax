@@ -83,10 +83,15 @@ The final message of the session, read by the coordinator. Outcome first:
 Branch: <BRANCH>, base <base>; PR <url>, CI <pass|fail|none>
 Checked locally: <targeted commands> <pass|fail>; app driven: <pass|not needed>
 Not done: None. | <item>: <why>        (one line each)
-Needs the owner: <question, recommended answer>   (only when blocked)
+Needs the owner: <question> | <recommended answer> | <alternative> [| <alternative>]   (only when blocked)
 ```
 Say anything not done or not verified plainly; a report that sounds finished when it is
 not leads to a merge of unfinished work.
+
+"Needs the owner" lists 2 to 4 answers, separated by ` | `, your recommendation first,
+each a few words (`use the server filter`), so the coordinator can put them to the owner
+as the options of one question unchanged. You run headless: never ask the owner directly,
+since no one can answer and the job would hang.
 
 **A fix round or catch-up** ends its report with one more line, the very last:
 `Pushed: <full SHA of the head you pushed>` or `Pushed: none`. The runtime credits the round

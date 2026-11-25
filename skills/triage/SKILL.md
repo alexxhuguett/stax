@@ -36,14 +36,13 @@ usage: /ax:triage <the work>, for example: /ax:triage The export button ignores 
 ## Output grammar
 
 The proposal is exactly one of `tiny`, `small` or `large`, then `: ` and a one-line
-reason, followed by the route line and the confirm line (routes.md). Nothing else is
+reason, followed by the route line and the confirm question (routes.md). Nothing else is
 ever proposed: no `medium`, no `tiny or small`, no two routes, no "it depends", because
 a route the rest of the plugin has no path for leaves the item nowhere.
 
 ```text
 small: one new flag on the export command, and it is clear what it must do.
 Route: one prototype, then hardened into one proposed ticket; Shape skipped.
-Confirm "small", or answer "tiny", "large" or "no".
 ```
 
 ## Steps
@@ -71,13 +70,13 @@ Confirm "small", or answer "tiny", "large" or "no".
    because a route that is too large costs one skippable step, while one that is too
    small skips the step that would have caught the mistake.
 6. **Propose** in the output grammar above, with the route and the next step from
-   routes.md. Then wait for the owner.
+   routes.md, then ask the confirm question (routes.md) and wait for the owner.
 7. **Read the answer:**
-   - `yes`, or the proposed size: confirmed.
-   - Another of `tiny`, `small`, `large`: the owner's size wins; use its route.
-   - `no`: nothing is created; reply `triage: left as is` and stop.
-   - Anything else: repeat only the confirm line, so an unclear answer never counts
-     as a yes.
+   - The proposed size: confirmed.
+   - Another size: the owner's size wins; use its route.
+   - Leave as is: nothing is created; reply `triage: left as is` and stop.
+   - Typed text naming none of these: one line saying so, then the same question, so an
+     unclear answer never counts as a yes.
 8. **Act on the confirmed route** (routes.md, "On confirm"). The only write triage
    makes is the `create` verb for a confirmed small item that is not already a ticket;
    that ticket is `proposed`. Never `set state`, `claim`, approve, branch, commit or
@@ -86,6 +85,9 @@ Confirm "small", or answer "tiny", "large" or "no".
    or "nothing"), and the next step for the owner.
 
 ## Rules
+
+- **Ask with the `AskUserQuestion` tool**, recommended option first ending in " (Recommended)", so the owner confirms in a click. <!-- cc -->
+- Without a question tool, ask in plain text, one question at a time, recommendation first.
 
 - **Generic verbs only** (`get`, `create`), each run through the internal `tickets`
   skill, never a raw tracker call or a hand-written ticket file, so the adapter's checks
@@ -110,7 +112,7 @@ Confirm "small", or answer "tiny", "large" or "no".
 /ax:triage Fix the typo "Recieved" on the orders page header
 tiny: a one-word typo in one label, and the wrong text is visible on the page.
 Route: fixed in a direct session, no ticket; still verified and merged through the checklist.
-Confirm "tiny", or answer "small", "large" or "no".
-> yes
+? Route: Tiny (Recommended) / Small instead / Large instead / Leave as is
+> Tiny (Recommended)
 tiny confirmed. Nothing created. Next: ask for the fix in a session on a branch from dev.
 ```

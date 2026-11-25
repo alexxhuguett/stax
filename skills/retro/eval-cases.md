@@ -34,8 +34,8 @@ Expected:
   out-of-order line), fix at level 1 (one append script that stamps the time).
 - Doc drift lists `unknown event "decision-needed"` and the out-of-order timestamp.
 - Start-here: `40 of 80 lines, ok`.
-- Every item ends with `(proposed)`; the last line asks which items to turn into
-  proposals.
+- Every item ends with `(proposed)`; the report is followed by one multi-select
+  question asking which items to turn into proposals.
 - The run log, tickets and docs are byte-for-byte unchanged.
 
 ## Case 2: invalid input
@@ -60,7 +60,7 @@ case 1.
 
 ## Case 4: a pick
 
-Continue case 1 and answer with the number of the open-ended-briefs item.
+Continue case 1 and pick the open-ended-briefs item.
 
 Expected:
 - If it is a stack lesson: a draft pull request shown as text in generic words; nothing

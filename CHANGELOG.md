@@ -62,6 +62,11 @@ that runs the output.
   allows onboarding's read-only commands (and the plugin's own scripts) until settings
   exist, so `/ax:onboard` no longer asks to write a bootstrap settings file first. Its
   settings read uses `check-settings.mjs read` instead of `node -e`.
+- **Questions to the owner** use Claude Code's question tool (pick lists with the
+  recommended answer first, up to four per screen) instead of chat text; onboarding's
+  `ok`/`go` replies are replaced by a "walk me through or take all recommendations"
+  question, and onboarding opens with a banner, shows a progress header per step and ends
+  with a summary. Without the tool, skills ask in plain text.
 - **Machine settings** (`<config dir>/stax/machine.yml`): capacity limits, the account
   pool, reserved accounts and test slots live there, never in a committed project file;
   onboarding writes them there.

@@ -1237,3 +1237,37 @@ settings, nothing changes. Onboarding's inline `node -e` became `check-settings.
 up, so every command runs unguarded by the deploy list until onboarding finishes, and forever
 if it is abandoned. Writing it also needs the main checkout's name without a shell, which is
 fiddly from a worktree.
+
+## 2026-11-25: Questions use Claude Code's question tool; onboarding gets a wizard look (owner)
+
+**Problem:** the first real `/ax:onboard` read as a wall of chat text: a paragraph about the
+steps, then "1 of 5 · Domain name", a line of why, "Recommended: ...", "Reply ok or give a
+name", nineteen times over, with a private reply protocol (`ok` takes a recommendation, `go`
+takes all of them) the owner had to learn.
+
+**Decision:**
+- Every question a skill puts to the owner in an interactive session uses Claude Code's
+  `AskUserQuestion` tool: up to four questions per call, a header chip, 2 to 4 options with
+  the recommended one first and labelled "(Recommended)", free text through the tool's own
+  "Other". Independent questions share a call, so onboarding is about ten screens instead of
+  about twenty round-trips. Yes/no confirmations (write these files?, run the smoke test?)
+  are questions too. An invalid typed answer gets one line why and the same question again.
+- The `ok`/`go` text protocol is gone. `go` became a first question, "How do you want to set
+  up?": walk through, or take all recommendations (the diff and its "Write?" still come, and
+  the server boundary, skill shell lines and smoke test are still asked).
+- Onboarding looks like a CLI wizard: an ASCII "stax" banner with the plugin version, a
+  `◆ stax · onboarding` header with a progress bar per step, at most two lines of prose
+  between screens, and a closing summary with one ✔/✘/○ line per file and check
+  (`skills/onboard/banner.md`). Markdown only, no colour codes, so it reads in light and dark
+  terminals; the banner's wordmark is plain ASCII of at most 60 columns (tested).
+- **Headless fallback:** where the tool is not available, a skill asks in plain text, one
+  question at a time, recommendation first; one line per skill, not a second protocol.
+  Headless work (runtime jobs, worker and verifier agents, guard-mode autopilot) never asks;
+  it blocks or notifies as before, and the coordinator relays with the tool.
+- The rules are in `docs/conventions.md`, "Asking the owner"; the skill lint checks that a
+  skill whose files contain "(Recommended)" names the tool in its `SKILL.md` on a line
+  marked `<!-- cc -->`, since the tool is Claude-Code-specific.
+
+**Why:** the native question UI is what Claude Code users already know, it shows every option
+at once, and batching cuts the number of turns; the text protocol was ours to explain and
+easy to answer wrongly.
