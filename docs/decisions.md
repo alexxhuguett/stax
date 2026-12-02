@@ -1271,3 +1271,7 @@ takes all of them) the owner had to learn.
 **Why:** the native question UI is what Claude Code users already know, it shows every option
 at once, and batching cuts the number of turns; the text protocol was ours to explain and
 easy to answer wrongly.
+
+## 2026-12-02: v2 is rebuilt from the build setup that works; pstack improvements listed (owner)
+
+The spec for v2 is `docs/spec-v2.md`. Its base is the build setup that ran a real delivery day and night (overseer, one builder per ticket for the PR's whole life, draft PRs and scarce CI, merge label pinned to the read head, check rounds with a blind critic, pause and resume). Improvements from pstack are listed with the owner's decision: an hourly audit pass and a decision trail per builder (yes, implementation open until we decide how the system runs), a files-per-ticket overlap check, independent verification before merge with a live real-model lane (switched off in that setup only for compute), smarter catch-ups, unrelated failures don't block but get their own ticket, a stuck-after time per kind, a morning catch-up (format later), parked follow-ups as today, and an optional overnight stack mode. Also decided: new tickets during a build go through `shape` (clear check-round bugs may be filed as approved); independent verification for all PRs at two depths (gates and diff for every PR, live real-model lane for user-facing ones); the catch-up policy is in the spec, the merge loop in the design notes.
